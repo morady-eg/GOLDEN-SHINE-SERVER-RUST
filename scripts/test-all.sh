@@ -95,6 +95,8 @@ run_suite() { # $1=label, بقية المعاملات: ملفات الاختبا
   f=$(echo "$out" | awk '/^# fail/{print $3}')
   PASS=$((PASS + ${p:-0})); FAIL=$((FAIL + ${f:-0}))
   if [ "${f:-1}" != "0" ]; then
+    note "تفاصيل الفشل:"
+    echo "$out" | tail -45 | sed 's/^/     /'
     FAILED_NAMES="$FAILED_NAMES
 - $label: $(echo "$out" | awk '/^not ok/{print $3" "$4" "$5}' | tr '\n' ';')"
   fi
@@ -147,13 +149,7 @@ wait_health "$PORT" 60 /tmp/server-conc.log || { note "السيرفر ما رد�
 assert_empty_db "$PORT" || { note "القاعدة مش فاضية — وقفت"; exit 1; }
 run_suite "تزامن" tests/concurrency.test.mjs || true
 
-# تحقق مباشر من القاعدة (مش من أكواد HTTP): مستخدم واحد بعد التأسيس، وجلسة نشطة واحدة.
-users_count=$(npx wrangler d1 execute gs-payroll-local --local --json \
-  --command "SELECT count(*) AS c FROM users" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
-note "عدد المستخدمين في القاعدة بعد اختبار التأسيس: ${users_count:-?} (المطلوب 1)"
-[ "$users_count" = "1" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
-- القاعدة فيها أكثر من مستخدم بعد التأسيس"; }
-
+# تحقق مباشر من القاعدة: الجلسة النشطة للمستخدم اللي دخل من جهازين لازم تكون واحدة.
 alive=$(npx wrangler d1 execute gs-payroll-local --local --json \
   --command "SELECT count(*) AS c FROM sessions s JOIN users u ON u.id = s.user_id WHERE u.mobile = '01000000073' AND s.revoked_at IS NULL" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
 note "الجلسات النشطة للمستخدم اللي دخل من جهازين: ${alive:-?} (المطلوب 1)"

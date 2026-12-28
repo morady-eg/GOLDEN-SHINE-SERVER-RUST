@@ -42,7 +42,8 @@ test("في الإنتاج: هيدر x-fault بيتجاهل تمامًا", async 
     mobile: "01000000202", password: "Employee-Pass-1", device_fingerprint: "device-prod-0000000002",
   }, { "x-fault": "permissions" });
   assert.equal(userLogin.status, 200);
-}
+});
+
 test("في الإنتاج: إعادة التعيين ما بترجّعش كود في الاستجابة", async () => {
   const res = await post("/v1/auth/reset", { mobile: "01000000202" });
   assert.equal(res.status, 200);

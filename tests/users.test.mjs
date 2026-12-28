@@ -142,3 +142,32 @@ test("كود إعادة التعيين بيتستخدم مرة واحدة بس",
   });
   assert.equal(second.status, 422);
 });
+
+test("حساب مقفول: جلسته القديمة بتبطل فورًا (فحص الحالة جوه الاستعلام)", async () => {
+  const token = await opsToken();
+  const created = await post("/v1/users", {
+    mobile: "01000000081", role_code: "employee", password: "Employee-Pass-1",
+  }, { authorization: `Bearer ${token}` });
+  assert.equal(created.status, 201);
+  const userId = (await created.json()).user_id;
+
+  const login = await post("/v1/auth/login", {
+    mobile: "01000000081", password: "Employee-Pass-1", device_fingerprint: "device-locked-00000001",
+  });
+  assert.equal(login.status, 200);
+  const employeeToken = (await login.json()).token;
+
+  const before = await fetch(`${BASE}/v1/me/permissions`, {
+    headers: { authorization: `Bearer ${employeeToken}` },
+  });
+  assert.equal(before.status, 200);
+
+  const blocked = await post(`/v1/users/${userId}/block`, { reason: "اختبار" }, { authorization: `Bearer ${token}` });
+  assert.equal(blocked.status, 200);
+
+  // نفس التوكن، بعد القفل: لازم يترفض من غير ما نلغي الجلسة يدويًا
+  const after = await fetch(`${BASE}/v1/me/permissions`, {
+    headers: { authorization: `Bearer ${employeeToken}` },
+  });
+  assert.equal(after.status, 401);
+});

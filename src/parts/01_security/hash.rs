@@ -105,14 +105,15 @@ fn pepper_password(pepper: &str, password: &str) -> Vec<u8> {
             mac.update(password.as_bytes());
             mac.finalize().into_bytes().to_vec()
         }
-        // pepper فاضي أو مفتاح مش صالح: بنرجع كلمة المرور كما هي، والمقارنة هتفشل في الاستخدام.
-        Err(_) => password.as_bytes().to_vec(),
+        // مفتاح مش صالح: مفيش مسار احتياطي بيرجّع كلمة المرور كما هي.
+        // الـpepper بيتفحص قبل الاستخدام (`pepper()` بترفض الفاضي)، وده خط دفاع تاني.
+        Err(_) => Vec::new(),
     }
 }
 
 /// بيولّد هاش جديد لكلمة مرور.
 pub fn hash_password(pepper: &str, password: &str, iterations: u32) -> Result<StoredHash, crate::error::ApiError> {
-    let iterations = iterations.min(MAX_ITERATIONS);
+    let iterations = checked_iterations(iterations as i64)?;
     let salt = random_bytes_or_error(SALT_LEN)?;
     let peppered = pepper_password(pepper, password);
     let mut output = [0u8; HASH_LEN];
@@ -122,6 +123,15 @@ pub fn hash_password(pepper: &str, password: &str, iterations: u32) -> Result<St
         hash_hex: to_hex(&output),
         iterations,
     })
+}
+
+/// عدد التكرارات المقبول: من ١ إلى `MAX_ITERATIONS`. أي قيمة تانية خطأ،
+/// ومفيش «تظبيط صامت» لرقم مخزّن غلط.
+pub fn checked_iterations(iterations: i64) -> Result<u32, crate::error::ApiError> {
+    if iterations <= 0 || iterations > MAX_ITERATIONS as i64 {
+        return Err(crate::error::ApiError::Internal("stored password iterations out of range"));
+    }
+    Ok(iterations as u32)
 }
 
 /// مقارنة كلمة مرور بهاش مخزّن، بزمن ثابت.

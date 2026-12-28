@@ -148,11 +148,11 @@ struct SettingRow {
     value: String,
 }
 
-async fn permissions_for(env: &Env, user_id: &str) -> Vec<String> {
-    let db = match env.d1("DB") {
-        Ok(db) => db,
-        Err(_) => return Vec::new(),
-    };
+async fn permissions_for(env: &Env, user_id: &str) -> Result<Vec<String>, ApiError> {
+    // فشل قراءة الصلاحيات = خطأ خدمة، مش قائمة فارغة (قائمة فاضية بتخفي العطل).
+    let db = env
+        .d1("DB")
+        .map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
     let query = "SELECT permission_key AS key FROM role_permissions
                  WHERE role_id = (SELECT role_id FROM users WHERE id = ?1)
                    AND permission_key NOT IN (
@@ -162,16 +162,16 @@ async fn permissions_for(env: &Env, user_id: &str) -> Vec<String> {
                  SELECT permission_key AS key FROM user_permissions
                  WHERE user_id = ?1 AND effect = 'grant'
                  ORDER BY key";
-    match bound(&db, query, &[wasm_bindgen::JsValue::from_str(user_id)]) {
-        Ok(statement) => match statement.all().await {
-            Ok(rows) => rows
-                .results::<KeyRow>()
-                .map(|rows| rows.into_iter().map(|row| row.key).collect())
-                .unwrap_or_default(),
-            Err(_) => Vec::new(),
-        },
-        Err(_) => Vec::new(),
-    }
+    let statement = bound(&db, query, &[wasm_bindgen::JsValue::from_str(user_id)])
+        .map_err(|_| ApiError::Internal("failed to read permissions"))?;
+    let rows = statement
+        .all()
+        .await
+        .map_err(|_| ApiError::Internal("failed to read permissions"))?;
+    let keys = rows
+        .results::<KeyRow>()
+        .map_err(|_| ApiError::Internal("failed to decode permissions"))?;
+    Ok(keys.into_iter().map(|row| row.key).collect())
 }
 
 #[derive(Deserialize)]
@@ -268,9 +268,15 @@ pub async fn bootstrap(mut req: Request, env: &Env, cfg: &Config) -> Result<Resp
 }
 
 fn pepper(env: &Env) -> Result<String, ApiError> {
-    env.secret("PASSWORD_PEPPER")
+    let secret = env
+        .secret("PASSWORD_PEPPER")
         .map(|secret| secret.to_string())
-        .map_err(|_| ApiError::Internal("PASSWORD_PEPPER is not configured"))
+        .map_err(|_| ApiError::Internal("PASSWORD_PEPPER is not configured"))?;
+    // ممنوع pepper فاضي: مفتاح فارغ = كل الهاشات بلا حماية إضافية.
+    if secret.trim().is_empty() {
+        return Err(ApiError::Internal("PASSWORD_PEPPER is empty"));
+    }
+    Ok(secret)
 }
 
 /// `POST /v1/auth/login`
@@ -324,7 +330,7 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
                 &body.password,
                 &user.password_salt,
                 &user.password_hash,
-                user.password_iterations.max(1000) as u32,
+                hash::checked_iterations(user.password_iterations)?,
             );
             (valid, Some(user))
         }
@@ -418,7 +424,7 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
 
     record_attempt(&db, &body.mobile, Some(&user.id), &ip, true, "ok").await;
     audit(&db, &user.id, "auth.login", "user", &user.id).await;
-    let permissions = permissions_for(env, &user.id).await;
+    let permissions = permissions_for(env, &user.id).await?;
     let _ = cfg;
 
     http::json(
@@ -513,7 +519,8 @@ pub async fn current_user(env: &Env, token: &str) -> Result<Option<UserRow>, Api
          FROM sessions s
          JOIN users u ON u.id = s.user_id
          JOIN roles r ON r.id = u.role_id
-         WHERE s.token_hash = ?1 AND s.revoked_at IS NULL AND s.expires_at > ?2",
+         WHERE s.token_hash = ?1 AND s.revoked_at IS NULL AND s.expires_at > ?2
+           AND u.status = 'active'",
         &[
             wasm_bindgen::JsValue::from_str(&session::sha256_hex(token)),
             wasm_bindgen::JsValue::from_str(&session::now_iso()),
@@ -543,7 +550,9 @@ pub async fn logout(req: &Request, env: &Env) -> Result<Response, ApiError> {
     .await
     .map_err(|_| ApiError::Internal("failed to revoke session"))?;
 
-    audit(&db, "", "auth.logout", "session", &session::sha256_hex(&token)).await;
+    // التدقيق بمعرّف صاحب الجلسة، مش فاضي.
+    let actor = current_user(env, &token).await?.map(|user| user.id);
+    audit(&db, actor.as_deref().unwrap_or(""), "auth.logout", "session", &session::sha256_hex(&token)).await;
     http::json(&OkBody { ok: true }, 200)
 }
 
@@ -556,7 +565,7 @@ struct OkBody {
 pub async fn my_permissions(req: &Request, env: &Env) -> Result<Response, ApiError> {
     let token = bearer(req).ok_or(ApiError::Unauthorized)?;
     let user = current_user(env, &token).await?.ok_or(ApiError::Unauthorized)?;
-    let permissions = permissions_for(env, &user.id).await;
+    let permissions = permissions_for(env, &user.id).await?;
     http::json(
         &PermissionView {
             role: user.role_code,
@@ -587,7 +596,7 @@ pub async fn change_password(mut req: Request, env: &Env) -> Result<Response, Ap
         &body.current_password,
         &user.password_salt,
         &user.password_hash,
-        user.password_iterations.max(1000) as u32,
+        hash::checked_iterations(user.password_iterations)?,
     );
     if !valid {
         return Err(ApiError::Unauthorized);
@@ -663,7 +672,7 @@ struct PermissionBody {
 async fn require(req: &Request, env: &Env, permission: &str) -> Result<UserRow, ApiError> {
     let token = bearer(req).ok_or(ApiError::Unauthorized)?;
     let user = current_user(env, &token).await?.ok_or(ApiError::Unauthorized)?;
-    let permissions = permissions_for(env, &user.id).await;
+    let permissions = permissions_for(env, &user.id).await?;
     if !permissions.iter().any(|key| key == permission) {
         return Err(ApiError::Forbidden("missing permission"));
     }
@@ -811,7 +820,7 @@ pub async fn set_permission(mut req: Request, env: &Env, user_id: &str) -> Resul
         return Err(ApiError::Validation("نوع الصلاحية لازم grant أو revoke"));
     }
     // المانح ما يمنحش إلا صلاحية عنده هو نفسه (أو اللي دوره بيملكها)
-    let actor_permissions = permissions_for(env, &actor.id).await;
+    let actor_permissions = permissions_for(env, &actor.id).await?;
     if !actor_permissions.iter().any(|key| key == &body.key) {
         return Err(ApiError::Forbidden("cannot grant a permission you do not hold"));
     }

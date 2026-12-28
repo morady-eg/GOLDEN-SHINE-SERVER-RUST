@@ -222,7 +222,19 @@ pub async fn bootstrap(mut req: Request, env: &Env, cfg: &Config) -> Result<Resp
     let stored = hash::hash_password(&pepper, &body.password, hash::ITERATIONS)?;
     let user_id = session::uuid_like()?;
 
-    bound(
+    // نقطة الحسم: صف واحد في `system_bootstrap`. اللي يسبق بيكسب، والتاني بياخد 409.
+    let claimed = bound(
+        &db,
+        "INSERT INTO system_bootstrap (id, user_id) VALUES (1, ?1)",
+        &[wasm_bindgen::JsValue::from_str(&user_id)],
+    )?
+    .run()
+    .await;
+    if claimed.is_err() {
+        return Err(ApiError::Conflict("النظام متأسس بالفعل"));
+    }
+
+    let created = bound(
         &db,
         "INSERT INTO users (id, mobile, role_id, employee_id, password_hash, password_salt,
                             password_algo, password_iterations, must_change, status)
@@ -237,8 +249,12 @@ pub async fn bootstrap(mut req: Request, env: &Env, cfg: &Config) -> Result<Resp
         ],
     )?
     .run()
-    .await
-    .map_err(|_| ApiError::Internal("failed to create the first user"))?;
+    .await;
+    if created.is_err() {
+        // فشل إنشاء المستخدم: نسيب المحاولة تتكرر بدل ما النظام يفضل مقفول.
+        run_quiet(&db, "DELETE FROM system_bootstrap WHERE id = 1", &[]).await;
+        return Err(ApiError::Internal("failed to create the first user"));
+    }
 
     let _ = body.full_name;
     http::json(
@@ -367,9 +383,8 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
         .map_err(|_| ApiError::Internal("failed to revoke previous sessions"))?;
 
     // قاعدة ٢٣ ديسمبر: الجلسة تفضل مفتوحة وتنتهي بس لما كلمة المرور تتغير
-    // أو الحساب ينتقل لجهاز تاني. عشان كده المدة طويلة جدًا، والإبطال بيحصل
-    // بـrevoke مش بالوقت. إعداد security.session_ttl_hours بقى غير مستخدم لهذا الغرض.
-    let _ = settings_int(env, "security.session_ttl_hours", 12).await;
+    // أو الحساب ينتقل لجهاز تاني. عشان كده المدة طويلة جدًا (حد تقني)، والإبطال
+    // بيحصل بـrevoke مش بالوقت. مفيش إعداد لمدة الجلسة بعد كده.
     let token = session::random_token()?;
     let expires_at = session::iso_after_hours(session::LONG_SESSION_HOURS);
     let session_id = session::uuid_like()?;

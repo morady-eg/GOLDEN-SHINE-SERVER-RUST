@@ -8,10 +8,9 @@ INSERT OR IGNORE INTO settings(key, value, value_type, section, label_ar, editab
   ('payroll.paid_days_cap',         '30',  'int', 'payroll',  'أقصى أيام مدفوعة في الشهر',                       'ops'),
   ('money.expense_cap_percent',     '100', 'int', 'money',    'سقف المصاريف كنسبة من الأساسي (٪)',               'ops'),
   ('jobs.receipt_reminder_hours',   '30',  'int', 'jobs',     'ساعات بعد الاعتماد قبل تذكير استلام المصاريف',    'ops'),
-  ('security.session_ttl_hours',    '12',  'int', 'security', 'مدة الجلسة بالساعات',                             'ops'),
   ('security.password_min_length',  '12',  'int', 'security', 'أقل طول لكلمة المرور',                            'ops');
--- ملاحظة: الصفين الأخيرين بيتقروا من `src/lib/security.ts` و`src/lib/password.ts`
--- عبر `settingInt`، مش ثوابت.
+-- ملاحظة: `security.password_min_length` بيتقرأ من `settingInt`، مش ثابت.
+-- (مدة الجلسة مش إعداد: الجلسة بتنتهي بتغيير كلمة المرور أو جهاز جديد — قرار ٢٣ ديسمبر.)
 
 -- صلاحية تعديل الإعدادات
 INSERT OR IGNORE INTO permissions(key, section, label_ar, is_sensitive)

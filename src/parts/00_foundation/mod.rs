@@ -9,6 +9,8 @@ use crate::error::ApiError;
 use crate::http;
 use crate::secure;
 
+pub mod db_check;
+
 const SERVICE: &str = "golden-shine-payroll";
 
 #[derive(Serialize)]

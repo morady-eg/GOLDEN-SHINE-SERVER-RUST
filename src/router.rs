@@ -25,7 +25,7 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
 
     let allowed: &[&str] = match path.as_str() {
         "/" | "/v1/health" => &["GET"],
-        "/v1/admin/migrate" => &["POST"],
+        "/v1/admin/migrate" | "/v1/admin/db-check" => &["POST"],
         _ => return Err(ApiError::NotFound),
     };
 
@@ -37,6 +37,7 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         "/" => foundation::index(),
         "/v1/health" => foundation::health(cfg),
         "/v1/admin/migrate" => foundation::migrate(&req, env, cfg).await,
+        "/v1/admin/db-check" => foundation::db_check::run(&req, env, cfg).await,
         _ => Err(ApiError::NotFound),
     }
 }

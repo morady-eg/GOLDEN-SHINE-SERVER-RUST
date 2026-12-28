@@ -156,7 +156,7 @@ test("جهاز محظور ما بيدخلش", async () => {
     fingerprint: "device-blockme-0000001", name: "جهاز", platform: "android",
   }, { authorization: `Bearer ${employeeToken}` });
   assert.equal(device.status, 201);
-  const deviceId = (await device.json()).user_id;
+  const deviceId = (await device.json()).device_id;
 
   const blocked = await post(`/v1/devices/${deviceId}/block`, {}, { authorization: `Bearer ${token}` });
   assert.equal(blocked.status, 200);

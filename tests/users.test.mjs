@@ -119,7 +119,7 @@ test("تسجيل الجهاز بيرجّع معرّف", async () => {
     fingerprint: "device-ops-0000000000", name: "جهاز الاختبار", platform: "android",
   }, { authorization: `Bearer ${token}` });
   assert.equal(res.status, 201);
-  assert.match((await res.json()).user_id, /^[0-9a-f-]{36}$/);
+  assert.match((await res.json()).device_id, /^[0-9a-f-]{36}$/);
 });
 
 test("كود إعادة التعيين بيتستخدم مرة واحدة بس", async () => {

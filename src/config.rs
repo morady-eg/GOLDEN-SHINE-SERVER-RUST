@@ -12,10 +12,18 @@ pub struct Config {
 impl Config {
     pub fn from_env(env: &Env) -> Self {
         Config {
+            // في بناء الإنتاج (من غير ميزة حقن الأعطال) الغياب بيتعامل كـproduction،
+            // مش كـlocal: إعداد ناقص ما يفتحش باب الميزات التطويرية بصمت.
             environment: env
                 .var("ENVIRONMENT")
                 .map(|value| value.to_string())
-                .unwrap_or_else(|_| "local".to_string()),
+                .unwrap_or_else(|_| {
+                    if cfg!(feature = "fault-injection") {
+                        "local".to_string()
+                    } else {
+                        "production".to_string()
+                    }
+                }),
             app_version: env
                 .var("APP_VERSION")
                 .map(|value| value.to_string())

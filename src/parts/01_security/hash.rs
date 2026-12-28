@@ -99,23 +99,19 @@ fn from_hex(text: &str) -> Option<Vec<u8>> {
 }
 
 /// HMAC-SHA256 على كلمة المرور بمفتاح الـpepper.
-fn pepper_password(pepper: &str, password: &str) -> Vec<u8> {
-    match HmacSha256::new_from_slice(pepper.as_bytes()) {
-        Ok(mut mac) => {
-            mac.update(password.as_bytes());
-            mac.finalize().into_bytes().to_vec()
-        }
-        // مفتاح مش صالح: مفيش مسار احتياطي بيرجّع كلمة المرور كما هي.
-        // الـpepper بيتفحص قبل الاستخدام (`pepper()` بترفض الفاضي)، وده خط دفاع تاني.
-        Err(_) => Vec::new(),
-    }
+fn pepper_password(pepper: &str, password: &str) -> Result<Vec<u8>, crate::error::ApiError> {
+    // مفيش مسار احتياطي: فشل HMAC = خطأ، مش متابعة بكلمة المرور زي ما هي.
+    let mut mac = HmacSha256::new_from_slice(pepper.as_bytes())
+        .map_err(|_| crate::error::ApiError::Internal("pepper key is invalid"))?;
+    mac.update(password.as_bytes());
+    Ok(mac.finalize().into_bytes().to_vec())
 }
 
 /// بيولّد هاش جديد لكلمة مرور.
 pub fn hash_password(pepper: &str, password: &str, iterations: u32) -> Result<StoredHash, crate::error::ApiError> {
     let iterations = checked_iterations(iterations as i64)?;
     let salt = random_bytes_or_error(SALT_LEN)?;
-    let peppered = pepper_password(pepper, password);
+    let peppered = pepper_password(pepper, password)?;
     let mut output = [0u8; HASH_LEN];
     pbkdf2_hmac::<Sha256>(&peppered, &salt, iterations, &mut output);
     Ok(StoredHash {
@@ -147,7 +143,7 @@ pub fn verify_password(pepper: &str, password: &str, salt_hex: &str, hash_hex: &
     if iterations == 0 || iterations > MAX_ITERATIONS {
         return false;
     }
-    let peppered = pepper_password(pepper, password);
+    let peppered = match pepper_password(pepper, password) { Ok(value) => value, Err(_) => return false };
     let mut output = [0u8; HASH_LEN];
     pbkdf2_hmac::<Sha256>(&peppered, &salt, iterations, &mut output);
     secure::ct_eq(&to_hex(&output), &to_hex(&expected))
@@ -160,7 +156,7 @@ pub fn verify_password(pepper: &str, password: &str, salt_hex: &str, hash_hex: &
 /// هاش كود قصير: PBKDF2 بـpepper وملح لكل كود، ومخزّن كـ`<salt hex><hash hex>` بطول ٦٤.
 pub fn hash_short_code(pepper: &str, code: &str) -> Result<String, crate::error::ApiError> {
     let salt = random_bytes_or_error(SALT_LEN)?;
-    let peppered = pepper_password(pepper, code);
+    let peppered = pepper_password(pepper, code)?;
     let mut output = [0u8; HASH_LEN];
     pbkdf2_hmac::<Sha256>(&peppered, &salt, ITERATIONS, &mut output);
     Ok(format!("{}{}", to_hex(&salt), to_hex(&output[..16])))
@@ -176,7 +172,7 @@ pub fn verify_short_code(pepper: &str, code: &str, stored: &str) -> bool {
         Some(salt) => salt,
         None => return false,
     };
-    let peppered = pepper_password(pepper, code);
+    let peppered = match pepper_password(pepper, code) { Ok(value) => value, Err(_) => return false };
     let mut output = [0u8; HASH_LEN];
     pbkdf2_hmac::<Sha256>(&peppered, &salt, ITERATIONS, &mut output);
     secure::ct_eq(&to_hex(&output[..16]), hash_hex)

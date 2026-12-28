@@ -1,0 +1,45 @@
+/**
+ * إثبات إن حقن الأعطال ما بيشتغلش في وضع الإنتاج.
+ * بيشتغل على سيرفر تاني مرفوع بـ ENVIRONMENT=production وبناء **من غير** ميزة
+ * `fault-injection` (نفس بناء النشر).
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+
+const BASE = process.env.PROD_BASE_URL ?? "http://127.0.0.1:8788";
+const MIGRATE = process.env.MIGRATE_TOKEN ?? "local-dev-migrate-token";
+const BOOTSTRAP = process.env.BOOTSTRAP_TOKEN ?? "local-dev-bootstrap-token";
+const PASSWORD = "Staging-Pass-1";
+
+const post = (path, body, headers = {}) =>
+  fetch(`${BASE}${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...headers },
+    body: JSON.stringify(body),
+  });
+
+test("في الإنتاج: هيدر x-fault بيتجاهل تمامًا", async () => {
+  await post("/v1/admin/migrate", {}, { "x-migrate-token": MIGRATE });
+
+  // عطل التأسيس: لازم يتجاهل ويعمل التأسيس عادي
+  const bootstrap = await post("/v1/bootstrap", { mobile: "01000000201", password: PASSWORD },
+    { "x-bootstrap-token": BOOTSTRAP, "x-fault": "bootstrap" });
+  assert.equal(bootstrap.status, 201);
+
+  const login = await post("/v1/auth/login", {
+    mobile: "01000000201", password: PASSWORD, device_fingerprint: "device-prod-0000000001",
+  }, { "x-fault": "attempts" });
+  assert.equal(login.status, 200, "عطل العدّاد لازم يتجاهل في الإنتاج");
+  const token = (await login.json()).token;
+
+  // عطل التدقيق: لازم يتجاهل ويتعمل المستخدم
+  const created = await post("/v1/users", {
+    mobile: "01000000202", role_code: "employee", password: "Employee-Pass-1",
+  }, { authorization: `Bearer ${token}`, "x-fault": "audit" });
+  assert.equal(created.status, 201);
+
+  const userLogin = await post("/v1/auth/login", {
+    mobile: "01000000202", password: "Employee-Pass-1", device_fingerprint: "device-prod-0000000002",
+  }, { "x-fault": "permissions" });
+  assert.equal(userLogin.status, 200);
+});

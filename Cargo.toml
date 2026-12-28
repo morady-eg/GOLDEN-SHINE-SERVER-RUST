@@ -19,6 +19,12 @@ sha2 = "0.10"
 hmac = "0.12"
 argon2 = "0.5"
 
+[features]
+default = []
+# حقن الأعطال (هيدر x-fault) للاختبار فقط. البناء الافتراضي — وده اللي بيتنشر —
+# مش بيدخل الكود ده أصلاً، فالهيدر مفيش حاجة بتقراه في الإنتاج.
+fault-injection = []
+
 [profile.release]
 opt-level = "s"
 lto = true

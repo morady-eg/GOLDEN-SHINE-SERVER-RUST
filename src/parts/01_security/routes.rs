@@ -38,18 +38,51 @@ async fn run_batch(
     Ok(())
 }
 
-/// حقن أعطال للاختبار: بيشتغل في بيئة غير الإنتاج بس.
-fn fault(req: &Request, cfg: &Config, name: &str) -> bool {
+/// حقن أعطال للاختبار.
+///
+/// الكود ده موجود **بس** لو اتبنى بـ`--features fault-injection` (بناء الاختبار).
+/// البناء الافتراضي — اللي بيتنشر — بياخد النسخة التانية اللي بترجّع `false` ثابتة،
+/// والهيدر ما بيتقراش أصلاً: مش إن القيمة بتتفحص وبتتجاهل، لكن مفيش كود بيقرا الهيدر.
+/// وحتى في بناء الاختبار، أي بيئة اسمها `production` بتتجاهله.
+#[cfg(feature = "fault-injection")]
+fn fault(req: &Request, cfg: &Config, name: &str) -> Result<bool, ApiError> {
     if cfg.environment == "production" {
-        return false;
+        return Ok(false);
     }
-    req.headers()
-        .get("x-fault")
-        .ok()
-        .flatten()
-        .map(|value| value.split(',').any(|item| item.trim() == name))
-        .unwrap_or(false)
+    let header = match req.headers().get("x-fault") {
+        Ok(Some(value)) => value,
+        _ => return Ok(false),
+    };
+    let mut matched = false;
+    for item in header.split(',') {
+        let item = item.trim();
+        if item.is_empty() {
+            continue;
+        }
+        // أي قيمة مش في القايمة المعلومة = خطأ صريح، مش تجاهل صامت.
+        if !FAULT_NAMES.contains(&item) {
+            return Err(ApiError::Validation("قيمة x-fault غير معروفة"));
+        }
+        if item == name {
+            matched = true;
+        }
+    }
+    Ok(matched)
 }
+
+#[cfg(not(feature = "fault-injection"))]
+fn fault(_req: &Request, _cfg: &Config, _name: &str) -> Result<bool, ApiError> {
+    Ok(false)
+}
+
+/// الأسماء المسموحة في `x-fault`. أي اسم تاني بيترفض.
+const FAULT_NAMES: &[&str] = &[
+    "attempts",
+    "permissions",
+    "audit",
+    "bootstrap",
+    "password_update",
+];
 
 /// طول كلمة المرور الأدنى: من الإعدادات، محصور بين ١٢ و١٢٨. أي قيمة غلط بترجع للأرضية.
 async fn password_min_length(env: &Env) -> i64 {
@@ -281,7 +314,7 @@ pub async fn bootstrap(mut req: Request, env: &Env, cfg: &Config) -> Result<Resp
         return Err(ApiError::Forbidden("bad bootstrap token"));
     }
 
-    if fault(&req, cfg, "bootstrap") {
+    if fault(&req, cfg, "bootstrap")? {
         return Err(ApiError::Internal("bootstrap write failed"));
     }
 
@@ -375,7 +408,7 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
 
     // المحاولة بتتحجز **قبل** التحقق، في جملة واحدة ذرية: الفحص والتسجيل بقوا حاجة واحدة.
     // فشل الحجز (قاعدة مش متاحة) = خطأ خدمة، مش محاولة من غير تسجيل.
-    if fault(&req, cfg, "attempts") {
+    if fault(&req, cfg, "attempts")? {
         return Err(ApiError::Internal("attempt counter unavailable"));
     }
     let attempt_id = reserve_attempt(
@@ -529,7 +562,7 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
     )
     .await?;
     audit(Some(&req), cfg, &db, &user.id, "auth.login", "user", &user.id).await?;
-    if fault(&req, cfg, "permissions") {
+    if fault(&req, cfg, "permissions")? {
         return Err(ApiError::Internal("permissions read failed"));
     }
     let permissions = permissions_for(env, &user.id).await?;
@@ -629,7 +662,8 @@ pub async fn current_user(env: &Env, token: &str) -> Result<Option<UserRow>, Api
          JOIN roles r ON r.id = u.role_id
          WHERE s.token_hash = ?1 AND s.revoked_at IS NULL AND s.expires_at > ?2
            AND u.status = 'active'
-           AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.id = s.device_id AND d.blocked = 1)",
+           AND NOT EXISTS (SELECT 1 FROM devices d
+                            WHERE d.id = s.device_id AND (d.blocked = 1 OR d.approved <> 1))",
         &[
             wasm_bindgen::JsValue::from_str(&session::sha256_hex(token)),
             wasm_bindgen::JsValue::from_str(&session::now_iso()),
@@ -729,9 +763,9 @@ pub async fn change_password(mut req: Request, env: &Env, cfg: &Config) -> Resul
         .map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
     let now = session::now_iso();
     // تحديث كلمة المرور وإلغاء الجلسات في batch واحد (ذري)
-    run_batch(
+    run_batch_n(
         &db,
-        (
+        vec![(
             "UPDATE users SET password_hash = ?1, password_salt = ?2, password_iterations = ?3,
                               must_change = 0, updated_at = ?4 WHERE id = ?5",
             vec![
@@ -750,10 +784,13 @@ pub async fn change_password(mut req: Request, env: &Env, cfg: &Config) -> Resul
                 wasm_bindgen::JsValue::from_str(&user.id),
             ],
         ),
+        (
+            "INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, old_value, new_value)
+             VALUES (?1, 'auth.password_change', 'user', ?1, 'password:old', 'password:new')",
+            vec![wasm_bindgen::JsValue::from_str(&user.id)],
+        )],
     )
     .await?;
-
-    audit(Some(&req), cfg, &db, &user.id, "auth.password_change", "user", &user.id).await?;
     http::json(&OkBody { ok: true }, 200)
 }
 
@@ -822,7 +859,7 @@ pub async fn create_user(mut req: Request, env: &Env, cfg: &Config) -> Result<Re
     let stored = hash::hash_password(&pepper, &body.password, hash::ITERATIONS)?;
     let user_id = session::uuid_like()?;
 
-    if fault(&req, cfg, "audit") {
+    if fault(&req, cfg, "audit")? {
         return Err(ApiError::Internal("audit write failed"));
     }
     run_batch_n(
@@ -858,6 +895,11 @@ struct CreatedView {
     user_id: String,
 }
 
+#[derive(Serialize)]
+struct DeviceView {
+    device_id: String,
+}
+
 /// `POST /v1/users/:id/block`
 pub async fn block_user(req: Request, env: &Env, cfg: &Config, user_id: &str) -> Result<Response, ApiError> {
     let actor = require(&req, env, "permissions.edit").await?;
@@ -869,7 +911,7 @@ pub async fn block_user(req: Request, env: &Env, cfg: &Config, user_id: &str) ->
 
     // القفل + إلغاء الجلسات + التدقيق في batch واحد ذري.
     let now = session::now_iso();
-    if fault(&req, cfg, "audit") {
+    if fault(&req, cfg, "audit")? {
         return Err(ApiError::Internal("audit write failed"));
     }
     run_batch_n(
@@ -925,15 +967,38 @@ pub async fn unblock_user(req: Request, env: &Env, cfg: &Config, user_id: &str) 
         .d1("DB")
         .map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
 
+    if fault(&req, cfg, "audit")? {
+        return Err(ApiError::Internal("audit write failed"));
+    }
+    let now = session::now_iso();
+    run_batch_n(
+        &db,
+        vec![
+            (
+                "UPDATE users SET status = 'active', blocked_at = NULL, blocked_reason = NULL,
+                                  blocked_by_user_id = NULL, updated_at = ?1
+                 WHERE id = ?2",
+                vec![
+                    wasm_bindgen::JsValue::from_str(&now),
+                    wasm_bindgen::JsValue::from_str(user_id),
+                ],
+            ),
+            (
+                "INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id)
+                 VALUES (?1, 'user.unblock', 'user', ?2)",
+                vec![
+                    wasm_bindgen::JsValue::from_str(&actor.id),
+                    wasm_bindgen::JsValue::from_str(user_id),
+                ],
+            ),
+        ],
+    )
+    .await?;
+
     let affected = bound(
         &db,
-        "UPDATE users SET status = 'active', blocked_at = NULL, blocked_reason = NULL,
-                          blocked_by_user_id = NULL, updated_at = ?1
-         WHERE id = ?2 RETURNING id",
-        &[
-            wasm_bindgen::JsValue::from_str(&session::now_iso()),
-            wasm_bindgen::JsValue::from_str(user_id),
-        ],
+        "SELECT id FROM users WHERE id = ?1 AND status = 'active'",
+        &[wasm_bindgen::JsValue::from_str(user_id)],
     )?
     .all()
     .await
@@ -945,7 +1010,6 @@ pub async fn unblock_user(req: Request, env: &Env, cfg: &Config, user_id: &str) 
         return Err(ApiError::NotFound);
     }
 
-    audit(Some(&req), cfg, &db, &actor.id, "user.unblock", "user", user_id).await?;
     let _ = req;
     http::json(&OkBody { ok: true }, 200)
 }
@@ -1016,23 +1080,51 @@ pub async fn set_permission(mut req: Request, env: &Env, cfg: &Config, user_id: 
         }
     }
 
-    bound(
+    if fault(&req, cfg, "audit")? {
+        return Err(ApiError::Internal("audit write failed"));
+    }
+    // الصلاحية + سطر التدقيق (بالقيمة القديمة والجديدة) في batch واحد.
+    let previous = bound(
         &db,
-        "INSERT INTO user_permissions (user_id, permission_key, effect, granted_by_user_id)
-         VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT(user_id, permission_key) DO UPDATE SET effect = ?3, granted_by_user_id = ?4",
+        "SELECT effect AS key FROM user_permissions WHERE user_id = ?1 AND permission_key = ?2",
         &[
             wasm_bindgen::JsValue::from_str(user_id),
             wasm_bindgen::JsValue::from_str(&body.key),
-            wasm_bindgen::JsValue::from_str(&body.effect),
-            wasm_bindgen::JsValue::from_str(&actor.id),
         ],
     )?
-    .run()
+    .first::<KeyRow>(None)
+    .await
+    .map_err(|_| ApiError::Internal("failed to read previous permission"))?
+    .map(|row| row.key)
+    .unwrap_or_else(|| "none".to_string());
+    run_batch_n(
+        &db,
+        vec![
+            (
+                "INSERT INTO user_permissions (user_id, permission_key, effect, granted_by_user_id)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(user_id, permission_key) DO UPDATE SET effect = ?3, granted_by_user_id = ?4",
+                vec![
+                    wasm_bindgen::JsValue::from_str(user_id),
+                    wasm_bindgen::JsValue::from_str(&body.key),
+                    wasm_bindgen::JsValue::from_str(&body.effect),
+                    wasm_bindgen::JsValue::from_str(&actor.id),
+                ],
+            ),
+            (
+                "INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, old_value, new_value)
+                 VALUES (?1, 'user.permission', 'user', ?2, ?3, ?4)",
+                vec![
+                    wasm_bindgen::JsValue::from_str(&actor.id),
+                    wasm_bindgen::JsValue::from_str(user_id),
+                    wasm_bindgen::JsValue::from_str(&format!("{}:{}", body.key, previous)),
+                    wasm_bindgen::JsValue::from_str(&format!("{}:{}", body.key, body.effect)),
+                ],
+            ),
+        ],
+    )
     .await
     .map_err(|_| ApiError::Validation("مفتاح الصلاحية غير معروف"))?;
-
-    audit(Some(&req), cfg, &db, &actor.id, "user.permission", "user", user_id).await?;
     http::json(&OkBody { ok: true }, 200)
 }
 
@@ -1069,7 +1161,7 @@ async fn audit(
     entity_id: &str,
 ) -> Result<(), ApiError> {
     if let Some(req) = req {
-        if fault(req, cfg, "audit") {
+        if fault(req, cfg, "audit")? {
             return Err(ApiError::Internal("audit write failed"));
         }
     }
@@ -1098,9 +1190,6 @@ async fn audit(
 #[derive(Deserialize)]
 struct ResetRequestBody {
     mobile: String,
-    /// الرقم القومي: الطريق اللي بيرجّع الكود على الشاشة لما مفيش جهاز مسجل.
-    #[serde(default)]
-    national_id: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -1129,25 +1218,6 @@ pub async fn reset_password(mut req: Request, env: &Env, cfg: &Config) -> Result
         .map_err(|_| ApiError::Internal("failed to read user"))?;
 
     let mut dev_code = None;
-    // مفيش SMS (برسوم). الطريق المعتمد: جهاز مسجل → إشعار، وإلا رقم قومي مطابق
-    // → الكود بيترجع في الرد ويتعرض على الشاشة.
-    let national_id_ok = match &body.national_id {
-        Some(national_id) => {
-            match bound(
-                &db,
-                "SELECT e.national_id AS id FROM users u JOIN employees e ON e.id = u.employee_id
-                 WHERE u.mobile = ?1 AND e.national_id = ?2",
-                &[
-                    wasm_bindgen::JsValue::from_str(&body.mobile),
-                    wasm_bindgen::JsValue::from_str(national_id),
-                ],
-            ) {
-                Ok(statement) => statement.first::<IdRow>(None).await.ok().flatten().is_some(),
-                Err(_) => false,
-            }
-        }
-        None => false,
-    };
 
     if let Some(user) = user {
         // حد إصدار الأكواد: ٣ طلبات لكل رقم في ١٥ دقيقة، والحجز ذري.
@@ -1194,8 +1264,10 @@ pub async fn reset_password(mut req: Request, env: &Env, cfg: &Config) -> Result
             ],
         )
         .await?;
-        // الكود بيترجع لما الرقم القومي يطابق (طريق الشاشة)، أو في بيئة التطوير للاختبار.
-        if national_id_ok || cfg.environment == "local" {
+        // الكود ما بيرجعش في الاستجابة أبدًا في الإنتاج (قرار ٢٩ ديسمبر ٢٠٢٦):
+        // بيتبعت إشعار للجهاز المسجل، ولو مفيش جهاز مسجل مفيش كود ومدير التشغيل
+        // هو اللي بيعمل إعادة التعيين. الاستثناء الوحيد: بيئة التطوير للاختبار.
+        if cfg.environment == "local" {
             dev_code = Some(code);
         }
     }
@@ -1228,7 +1300,7 @@ pub async fn reset_password_confirm(mut req: Request, env: &Env, cfg: &Config) -
     }
 
     // ١ب) محاكاة فشل تحديث كلمة المرور: قبل أي استهلاك للكود.
-    if fault(&req, cfg, "password_update") {
+    if fault(&req, cfg, "password_update")? {
         return Err(ApiError::Internal("password update failed"));
     }
 
@@ -1413,7 +1485,7 @@ pub async fn register_device(mut req: Request, env: &Env, cfg: &Config) -> Resul
         .map(|row| row.id)
         .ok_or(ApiError::Internal("device upsert returned no row"))?;
 
-    http::json(&CreatedView { user_id: device_id }, 201)
+    http::json(&DeviceView { device_id }, 201)
 }
 
 /// `POST /v1/devices/:id/block` — حظر جهاز: بيوقف جلساته فورًا وبيمنع الدخول منه.
@@ -1423,7 +1495,7 @@ pub async fn block_device(req: Request, env: &Env, cfg: &Config, device_id: &str
         .d1("DB")
         .map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
     let now = session::now_iso();
-    if fault(&req, cfg, "audit") {
+    if fault(&req, cfg, "audit")? {
         return Err(ApiError::Internal("audit write failed"));
     }
     run_batch_n(

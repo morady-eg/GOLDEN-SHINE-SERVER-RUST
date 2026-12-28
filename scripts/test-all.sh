@@ -127,11 +127,24 @@ PASS=$((PASS + ${unit_pass:-0})); FAIL=$((FAIL + ${unit_fail:-0}))
 [ "${unit_fail:-1}" = "0" ] || FAILED_NAMES="$FAILED_NAMES
 - اختبارات وحدة Rust فشلت"
 
-say "٣) اختبارات التزامن على قاعدة فاضية"
+say "٣) التأسيس المتزامن على قاعدة فاضية خاصة بيه + تحقق مباشر من القاعدة"
 wipe_state || { note "المسح فشل: مجلد الحالة لسه موجود بعد ٢٠ محاولة"; exit 1; }
 start_server wrangler.test.toml "$PORT" /tmp/server-conc.log
 wait_health "$PORT" 60 /tmp/server-conc.log || { note "السيرفر ما ردّش"; exit 1; }
 assert_empty_db "$PORT" || { note "القاعدة مش فاضية — وقفت بدل ما أشغّل على حالة قديمة"; exit 1; }
+run_suite "تأسيس" tests/bootstrap_race.test.mjs || true
+users_count=$(npx wrangler d1 execute gs-payroll-local --local --json \
+  --command "SELECT count(*) AS c FROM users" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+note "عدد المستخدمين في القاعدة بعد المحاولتين المتزامنتين: ${users_count:-?} (المطلوب 1)"
+[ "$users_count" = "1" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- بعد التأسيس المتزامن عدد المستخدمين مش 1"; }
+kill_all; wait_gone || true
+
+say "٣ب) اختبارات التزامن على قاعدة فاضية"
+wipe_state || { note "المسح فشل: مجلد الحالة لسه موجود بعد ٢٠ محاولة"; exit 1; }
+start_server wrangler.test.toml "$PORT" /tmp/server-conc.log
+wait_health "$PORT" 60 /tmp/server-conc.log || { note "السيرفر ما ردّش"; exit 1; }
+assert_empty_db "$PORT" || { note "القاعدة مش فاضية — وقفت"; exit 1; }
 run_suite "تزامن" tests/concurrency.test.mjs || true
 
 # تحقق مباشر من القاعدة (مش من أكواد HTTP): مستخدم واحد بعد التأسيس، وجلسة نشطة واحدة.

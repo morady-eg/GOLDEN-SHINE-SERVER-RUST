@@ -24,7 +24,9 @@ let opsToken = null;
 async function ops() {
   if (opsToken) return opsToken;
   await post("/v1/admin/migrate", {}, { "x-migrate-token": MIGRATE });
-  const candidates = [opsMobile, "01000000001", "01000000002"].filter(Boolean);
+  const candidates = ["01000000001", "01000000002"];
+  // لو القاعدة فاضية (الملف بيتشغّل لوحده) بنأسس مدير التشغيل الأول.
+  await post("/v1/bootstrap", { mobile: "01000000001", password: PASSWORD }, { "x-bootstrap-token": BOOTSTRAP });
   for (const mobile of candidates) {
     const res = await post("/v1/auth/login", {
       mobile, password: PASSWORD, device_fingerprint: "device-ops-0000000000",
@@ -36,30 +38,6 @@ async function ops() {
   }
   throw new Error("مفيش حساب تشغيل بعد اختبار التأسيس");
 }
-
-test("تأسيسين متزامنين: واحد بس بينجح", async () => {
-  await post("/v1/admin/migrate", {}, { "x-migrate-token": MIGRATE });
-  const attempts = await Promise.all([
-    post("/v1/bootstrap", { mobile: "01000000001", password: PASSWORD }, { "x-bootstrap-token": BOOTSTRAP }),
-    post("/v1/bootstrap", { mobile: "01000000002", password: PASSWORD }, { "x-bootstrap-token": BOOTSTRAP }),
-  ]);
-  const codes = attempts.map((res) => res.status).sort();
-  assert.deepEqual(codes, [201, 409], `النتايج كانت ${codes}`);
-
-  const winner = attempts.find((res) => res.status === 201);
-  const body = await winner.json();
-  assert.equal(body.role, "ops");
-  // الرقم الفائز من جسم الاستجابة نفسه، مش تخمينًا من ترتيب الطلبات.
-  opsMobile = body.user?.mobile;
-  assert.ok(opsMobile, "لازم رقم الفائز يبقى في جسم الاستجابة");
-
-  // المتسابق التاني ما أنشأش مستخدم: الدخول بالرقم التاني لازم يفشل
-  const loserMobile = opsMobile === "01000000001" ? "01000000002" : "01000000001";
-  const loser = await post("/v1/auth/login", {
-    mobile: loserMobile, password: PASSWORD, device_fingerprint: "device-loser-000000000",
-  });
-  assert.equal(loser.status, 401);
-});
 
 test("نفس كود إعادة التعيين بيتأكد مرتين في نفس اللحظة: واحد بس بينجح", async () => {
   const token = await ops();

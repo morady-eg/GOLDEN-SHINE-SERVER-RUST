@@ -11,6 +11,8 @@ use crate::parts::security::hash::random_bytes;
 
 pub const SESSION_TOKEN_LEN: usize = 32;
 pub const DEVICE_TOKEN_DAYS: i64 = 365;
+/// مدة الجلسة: طويلة جدًا، والإبطال بيحصل بقرار (تغيير كلمة مرور أو جهاز جديد) مش بالوقت.
+pub const LONG_SESSION_HOURS: i64 = 24 * 365 * 10;
 
 pub fn random_token() -> String {
     random_bytes(SESSION_TOKEN_LEN)

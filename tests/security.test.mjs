@@ -51,7 +51,9 @@ test("الدخول بيرجّع توكن وصلاحيات", async () => {
   assert.equal(body.token.length, 64);
   assert.equal(body.user.role, "ops");
   assert.ok(body.permissions.includes("audit.view"));
-  assert.ok(body.expires_at > new Date().toISOString());
+  // قاعدة ٢٣ ديسمبر: الجلسة مفتوحة لحد تغيير كلمة المرور أو جهاز جديد، مش ١٢ ساعة
+  const yearAhead = new Date(Date.now() + 365 * 24 * 3600 * 1000).toISOString();
+  assert.ok(body.expires_at > yearAhead, "الجلسة لازم تكون طويلة الأجل");
 });
 
 test("جلسة واحدة لكل حساب: الدخول من جهاز تاني بيلغي الأولى", async () => {

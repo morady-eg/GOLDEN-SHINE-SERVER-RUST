@@ -326,9 +326,12 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
         .await
         .map_err(|_| ApiError::Internal("failed to revoke previous sessions"))?;
 
-    let ttl_hours = settings_int(env, "security.session_ttl_hours", 12).await;
+    // قاعدة ٢٣ ديسمبر: الجلسة تفضل مفتوحة وتنتهي بس لما كلمة المرور تتغير
+    // أو الحساب ينتقل لجهاز تاني. عشان كده المدة طويلة جدًا، والإبطال بيحصل
+    // بـrevoke مش بالوقت. إعداد security.session_ttl_hours بقى غير مستخدم لهذا الغرض.
+    let _ = settings_int(env, "security.session_ttl_hours", 12).await;
     let token = session::random_token();
-    let expires_at = session::iso_after_hours(ttl_hours);
+    let expires_at = session::iso_after_hours(session::LONG_SESSION_HOURS);
     let session_id = session::uuid_like();
 
     bound(
@@ -775,6 +778,9 @@ async fn audit(db: &worker::D1Database, actor: &str, action: &str, entity: &str,
 #[derive(Deserialize)]
 struct ResetRequestBody {
     mobile: String,
+    /// الرقم القومي: الطريق اللي بيرجّع الكود على الشاشة لما مفيش جهاز مسجل.
+    #[serde(default)]
+    national_id: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -803,6 +809,26 @@ pub async fn reset_password(mut req: Request, env: &Env, cfg: &Config) -> Result
         .map_err(|_| ApiError::Internal("failed to read user"))?;
 
     let mut dev_code = None;
+    // مفيش SMS (برسوم). الطريق المعتمد: جهاز مسجل → إشعار، وإلا رقم قومي مطابق
+    // → الكود بيترجع في الرد ويتعرض على الشاشة.
+    let national_id_ok = match &body.national_id {
+        Some(national_id) => {
+            match bound(
+                &db,
+                "SELECT e.national_id AS id FROM users u JOIN employees e ON e.id = u.employee_id
+                 WHERE u.mobile = ?1 AND e.national_id = ?2",
+                &[
+                    wasm_bindgen::JsValue::from_str(&body.mobile),
+                    wasm_bindgen::JsValue::from_str(national_id),
+                ],
+            ) {
+                Ok(statement) => statement.first::<IdRow>(None).await.ok().flatten().is_some(),
+                Err(_) => false,
+            }
+        }
+        None => false,
+    };
+
     if let Some(user) = user {
         let code = session::random_token().chars().take(8).collect::<String>();
         let reset_id = session::uuid_like();
@@ -818,7 +844,8 @@ pub async fn reset_password(mut req: Request, env: &Env, cfg: &Config) -> Result
             ],
         )
         .await;
-        if cfg.environment == "local" {
+        // الكود بيترجع لما الرقم القومي يطابق (طريق الشاشة)، أو في بيئة التطوير للاختبار.
+        if national_id_ok || cfg.environment == "local" {
             dev_code = Some(code);
         }
     }

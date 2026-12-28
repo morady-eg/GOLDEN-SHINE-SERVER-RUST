@@ -211,3 +211,33 @@
 | الدفع push عبر FCM HTTP v1 بحساب خدمة متخزن في secret اسمه `FCM_SERVICE_ACCOUNT` — مفيش مفاتيح سيرفر قديمة ولا مفاتيح في الريبو | قرار صاحب النظام، ٢٨ ديسمبر ٢٠٢٦ | مؤكدة |
 | أي رقم بيحرك فلوس لازم يتقرا من `effectiveSettings(env)` — المصدر الوحيد؛ ممنوع أي مسار يحتفظ بنسخته | الجزء ٩، ٢٨ ديسمبر ٢٠٢٦ | مؤكدة |
 | تعديل أي رقم من الأدمن بيسري فورًا (الكاش بيتبطل)، بيتفحص نوعه ومداه برسالة عربية، وبيتسجل في `audit_log` بالقيمة القديمة والجديدة | الجزء ٩، ٢٨ ديسمبر ٢٠٢٦ | مؤكدة |
+
+## قائمة الـ١٣ رقم اللي بيحركوا فلوس (مرجع المراجعة)
+
+القراءة الموحّدة: `GET /v1/settings` بترجع كل القيم الفعالة (أرقام الإعدادات + قواعد الوقت العامة + كتالوج الجزاءات + مكان قيم الموظف). أي رقم في الجدول ده بيتقرا من مكانه المكتوب، ومفيش مسار بيحتفظ بنسخة تانية منه.
+
+**العدّ الحالي: ٧ أرقام منهم إعدادات من قبل (معدل التأخير وشرائحه بقوا إعدادات من الجزء ٦)، و٤ بقوا إعدادات في الجزء ٩، ورقمين لسه كانوا ثابتين واتحوّلوا في تصحيح المراجعة (`0027`).**
+
+| # | الرقم | بيتقرا منين النهاردة | قابل للتعديل؟ | المسار اللي بيعدّله |
+| --- | --- | --- | --- | --- |
+| ١ | سماح بداية الوردية (`grace_minutes`) | `attendance_rules.grace_minutes` عبر `resolveRules` | أيوه (إعداد من الجزء ٣) | `PATCH /v1/attendance-rules` + استثناءات المواقع `rule_overrides` |
+| ٢ | نافذة البصم قبل الوردية (`window_open_minutes`) | `attendance_rules` | أيوه (من الجزء ٣) | نفس المسار |
+| ٣ | نافذة البصم بعد الوردية (`window_close_minutes`) | `attendance_rules` | أيوه (من الجزء ٣) | نفس المسار |
+| ٤ | سويتش خصم التأخير (`late_deduction_enabled`) | `attendance_rules` | أيوه (من الجزء ٣) | نفس المسار |
+| ٥ | أيام الراحة في الشهر (`rest_days_per_month`) | `attendance_rules` | أيوه (من الجزء ٣) | نفس المسار |
+| ٦ | معدل دقيقة التأخير (`late_minute_rate_piasters`) | `attendance_rules` | **أيوه — إعداد من الجزء ٦** | نفس المسار |
+| ٧ | شرائح خصم التأخير (`late_deduction_tiers_json`) | `attendance_rules` | **أيوه — إعداد من الجزء ٦** | نفس المسار |
+| ٨ | قيم الجزاءات | `penalty_catalog.amount_piasters` | أيوه | `POST /v1/penalty-catalog` و`PATCH /v1/penalty-catalog/:id` |
+| ٩ | سعر التطبيق | `employee_salaries.extra_shift_price_piasters` — **سعر لكل موظف في سجل مرتبه، مش سعر افتراضي عام** | أيوه (لكل موظف) | `PUT /v1/employees/:id/salary` |
+| ١٠ | الأساسي | `employee_salaries.basic_piasters` | أيوه (لكل موظف) | نفس المسار |
+| ١١ | أيام الشهر في الحساب (`payroll.month_days`) | `settings` عبر `effectiveSettings` | أيوه (الجزء ٩) | `PUT /v1/settings/payroll.month_days` |
+| ١٢ | أقصى أيام مدفوعة (`payroll.paid_days_cap`) | `settings` | أيوه (الجزء ٩) | `PUT /v1/settings/payroll.paid_days_cap` |
+| ١٣ | سقف المصاريف كنسبة من الأساسي (`expense_cap_percent`) | `settings` | أيوه (الجزء ٩) | `PUT /v1/settings/money.expense_cap_percent` |
+
+**اتنين كانوا ثابتين في الكود واتحوّلوا إعدادات في تصحيح المراجعة (`0027`):**
+- **عمر قراءة البصمة** (`attendance.max_reading_age_seconds`، كان ١٢٠ ثانية في `attendance.ts`) — `PUT /v1/settings/attendance.max_reading_age_seconds`.
+- **سماح تذكير البصم** (`jobs.checkin_grace_minutes`، كان ١٥ دقيقة في `jobs.ts`) — `PUT /v1/settings/jobs.checkin_grace_minutes`.
+
+**مش رقم، ومسجل هنا عشان ما يتحولش لإعداد:** «مين يعتمد قفل الشهر» صلاحية (`payroll.lock` / `final.expenses`)، مش قيمة في شاشة. وأرقام مش فلوس بقت إعدادات برضه: `jobs.receipt_reminder_hours`، `security.session_ttl_hours`، `security.password_min_length`.
+
+**صلاحية تعديل الإعدادات (`settings.edit`):** مدير التشغيل بس. المدير العام بيقرا الإعدادات ويعتمد الشهر، لكن ما بيعدّلش الأرقام اللي الشهر بيتحسب منها (قرار صاحب النظام، ١٤ ديسمبر — تصحيح `0027`).

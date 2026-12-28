@@ -51,6 +51,15 @@ pub fn iso_after_hours(hours: i64) -> String {
         .unwrap_or_default()
 }
 
+pub fn iso_after_minutes(minutes: i64) -> String {
+    let now = js_sys::Date::now();
+    let future = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(now + (minutes as f64) * 60_000.0));
+    future
+        .to_iso_string()
+        .as_string()
+        .unwrap_or_default()
+}
+
 pub fn now_iso() -> String {
     js_sys::Date::new_0()
         .to_iso_string()

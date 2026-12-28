@@ -383,7 +383,8 @@ async fn count_failures(db: &worker::D1Database, column: &str, value: &str) -> i
         "SELECT count(*) AS c FROM login_attempts
          WHERE {column} = ?1 AND success = 0 AND at >= ?2"
     );
-    let since = session::iso_after_hours(-1);
+    // القفل مؤقت: ١٥ دقيقة، ومابيغيّرش حالة الحساب (قرار ٢٨ ديسمبر).
+    let since = session::iso_after_minutes(-15);
     match bound(
         &db,
         &query,
@@ -417,7 +418,11 @@ async fn record_attempt(
          VALUES (?1, ?2, ?3, ?4, ?5)",
         &[
             wasm_bindgen::JsValue::from_str(mobile),
-            wasm_bindgen::JsValue::from_str(user_id.unwrap_or("")),
+            // NULL مش نص فاضي: العمود مفتاح أجنبي، والنص الفاضي بيكسر الإدخال
+            match user_id {
+                Some(id) => wasm_bindgen::JsValue::from_str(id),
+                None => wasm_bindgen::JsValue::NULL,
+            },
             wasm_bindgen::JsValue::from_str(ip),
             wasm_bindgen::JsValue::from_f64(if success { 1.0 } else { 0.0 }),
             wasm_bindgen::JsValue::from_str(reason),
@@ -553,4 +558,397 @@ pub async fn change_password(mut req: Request, env: &Env) -> Result<Response, Ap
         .map_err(|_| ApiError::Internal("failed to revoke sessions"))?;
 
     http::json(&OkBody { ok: true }, 200)
+}
+
+// ---------------------------------------------------------------------------
+// إدارة المستخدمين
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct CreateUserBody {
+    mobile: String,
+    role_code: String,
+    password: String,
+    #[serde(default)]
+    employee_id: Option<String>,
+    #[serde(default)]
+    must_change: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct BlockBody {
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct PermissionBody {
+    key: String,
+    effect: String,
+}
+
+/// بيتأكد إن المستخدم الحالي معاه صلاحية، ويرجّع المستخدم.
+async fn require(req: &Request, env: &Env, permission: &str) -> Result<UserRow, ApiError> {
+    let token = bearer(req).ok_or(ApiError::Unauthorized)?;
+    let user = current_user(env, &token).await?.ok_or(ApiError::Unauthorized)?;
+    let permissions = permissions_for(env, &user.id).await;
+    if !permissions.iter().any(|key| key == permission) {
+        return Err(ApiError::Forbidden("missing permission"));
+    }
+    Ok(user)
+}
+
+/// `POST /v1/users`
+pub async fn create_user(mut req: Request, env: &Env) -> Result<Response, ApiError> {
+    let actor = require(&req, env, "permissions.edit").await?;
+    let body: CreateUserBody = req
+        .json()
+        .await
+        .map_err(|_| ApiError::Validation("بيانات المستخدم غير صحيحة"))?;
+
+    let min_length = settings_int(env, "security.password_min_length", 12).await;
+    if (body.password.chars().count() as i64) < min_length {
+        return Err(ApiError::Validation("كلمة المرور قصيرة"));
+    }
+
+    let db = env
+        .d1("DB")
+        .map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
+
+    let role = bound(&db, "SELECT id FROM roles WHERE code = ?1", &[wasm_bindgen::JsValue::from_str(&body.role_code)])?
+        .first::<IdRow>(None)
+        .await
+        .map_err(|_| ApiError::Internal("failed to read role"))?;
+    let role = role.ok_or(ApiError::Validation("الدور غير معروف"))?;
+
+    let pepper = pepper(env)?;
+    let stored = hash::hash_password(&pepper, &body.password, hash::ITERATIONS);
+    let user_id = session::uuid_like();
+
+    bound(
+        &db,
+        "INSERT INTO users (id, mobile, role_id, employee_id, password_hash, password_salt,
+                            password_algo, password_iterations, must_change, status)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pbkdf2-sha256', ?7, ?8, 'active')",
+        &[
+            wasm_bindgen::JsValue::from_str(&user_id),
+            wasm_bindgen::JsValue::from_str(&body.mobile),
+            wasm_bindgen::JsValue::from_str(&role.id),
+            wasm_bindgen::JsValue::from_str(body.employee_id.as_deref().unwrap_or("")),
+            wasm_bindgen::JsValue::from_str(&stored.hash_hex),
+            wasm_bindgen::JsValue::from_str(&stored.salt_hex),
+            wasm_bindgen::JsValue::from_f64(stored.iterations as f64),
+            wasm_bindgen::JsValue::from_f64(if body.must_change.unwrap_or(true) { 1.0 } else { 0.0 }),
+        ],
+    )?
+    .run()
+    .await
+    .map_err(|_| ApiError::Conflict("رقم الموبايل مستخدم بالفعل"))?;
+
+    audit(&db, &actor.id, "user.create", "user", &user_id).await;
+    http::json(&CreatedView { user_id }, 201)
+}
+
+#[derive(Serialize)]
+struct CreatedView {
+    user_id: String,
+}
+
+/// `POST /v1/users/:id/block`
+pub async fn block_user(req: Request, env: &Env, user_id: &str) -> Result<Response, ApiError> {
+    let actor = require(&req, env, "permissions.edit").await?;
+    let db = env
+        .d1("DB")
+        .map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
+    let mut req = req;
+    let body: BlockBody = req.json().await.unwrap_or(BlockBody { reason: None });
+
+    bound(
+        &db,
+        "UPDATE users SET status = 'blocked', blocked_at = ?1, blocked_reason = ?2,
+                          blocked_by_user_id = ?3, updated_at = ?1
+         WHERE id = ?4",
+        &[
+            wasm_bindgen::JsValue::from_str(&session::now_iso()),
+            wasm_bindgen::JsValue::from_str(body.reason.as_deref().unwrap_or("")),
+            wasm_bindgen::JsValue::from_str(&actor.id),
+            wasm_bindgen::JsValue::from_str(user_id),
+        ],
+    )?
+    .run()
+    .await
+    .map_err(|_| ApiError::Internal("failed to block user"))?;
+
+    session::revoke_all(&db, user_id, "blocked")
+        .await
+        .map_err(|_| ApiError::Internal("failed to revoke sessions"))?;
+    audit(&db, &actor.id, "user.block", "user", user_id).await;
+
+    http::json(&OkBody { ok: true }, 200)
+}
+
+/// `POST /v1/users/:id/unblock`
+pub async fn unblock_user(req: Request, env: &Env, user_id: &str) -> Result<Response, ApiError> {
+    let actor = require(&req, env, "permissions.edit").await?;
+    let db = env
+        .d1("DB")
+        .map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
+
+    bound(
+        &db,
+        "UPDATE users SET status = 'active', blocked_at = NULL, blocked_reason = NULL,
+                          blocked_by_user_id = NULL, updated_at = ?1
+         WHERE id = ?2",
+        &[
+            wasm_bindgen::JsValue::from_str(&session::now_iso()),
+            wasm_bindgen::JsValue::from_str(user_id),
+        ],
+    )?
+    .run()
+    .await
+    .map_err(|_| ApiError::Internal("failed to unblock user"))?;
+
+    audit(&db, &actor.id, "user.unblock", "user", user_id).await;
+    let _ = req;
+    http::json(&OkBody { ok: true }, 200)
+}
+
+/// `PUT /v1/users/:id/permissions`
+pub async fn set_permission(mut req: Request, env: &Env, user_id: &str) -> Result<Response, ApiError> {
+    let actor = require(&req, env, "permissions.edit").await?;
+    let body: PermissionBody = req
+        .json()
+        .await
+        .map_err(|_| ApiError::Validation("بيانات الصلاحية غير صحيحة"))?;
+    if body.effect != "grant" && body.effect != "revoke" {
+        return Err(ApiError::Validation("نوع الصلاحية لازم grant أو revoke"));
+    }
+
+    let db = env
+        .d1("DB")
+        .map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
+
+    bound(
+        &db,
+        "INSERT INTO user_permissions (user_id, permission_key, effect, granted_by_user_id)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(user_id, permission_key) DO UPDATE SET effect = ?3, granted_by_user_id = ?4",
+        &[
+            wasm_bindgen::JsValue::from_str(user_id),
+            wasm_bindgen::JsValue::from_str(&body.key),
+            wasm_bindgen::JsValue::from_str(&body.effect),
+            wasm_bindgen::JsValue::from_str(&actor.id),
+        ],
+    )?
+    .run()
+    .await
+    .map_err(|_| ApiError::Validation("مفتاح الصلاحية غير معروف"))?;
+
+    audit(&db, &actor.id, "user.permission", "user", user_id).await;
+    http::json(&OkBody { ok: true }, 200)
+}
+
+#[derive(Deserialize)]
+struct IdRow {
+    id: String,
+}
+
+async fn audit(db: &worker::D1Database, actor: &str, action: &str, entity: &str, entity_id: &str) {
+    run_quiet(
+        db,
+        "INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id)
+         VALUES (?1, ?2, ?3, ?4)",
+        &[
+            wasm_bindgen::JsValue::from_str(actor),
+            wasm_bindgen::JsValue::from_str(action),
+            wasm_bindgen::JsValue::from_str(entity),
+            wasm_bindgen::JsValue::from_str(entity_id),
+        ],
+    )
+    .await;
+}
+
+// ---------------------------------------------------------------------------
+// إعادة تعيين كلمة المرور والأجهزة
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct ResetRequestBody {
+    mobile: String,
+}
+
+#[derive(Serialize)]
+struct ResetResponse {
+    ok: bool,
+    /// بيتطبع في بيئة التطوير بس، عشان الاختبار. في الإنتاج بيتبعت للموظف بقناة تانية.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dev_code: Option<String>,
+}
+
+/// `POST /v1/auth/reset` — بيولّد كود إعادة تعيين صالح ١٥ دقيقة.
+pub async fn reset_password(mut req: Request, env: &Env, cfg: &Config) -> Result<Response, ApiError> {
+    let body: ResetRequestBody = req
+        .json()
+        .await
+        .map_err(|_| ApiError::Validation("بيانات غير صحيحة"))?;
+
+    let db = env
+        .d1("DB")
+        .map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
+
+    // نفس الرد سواء الحساب موجود أو لأ
+    let user = bound(&db, "SELECT id FROM users WHERE mobile = ?1", &[wasm_bindgen::JsValue::from_str(&body.mobile)])?
+        .first::<IdRow>(None)
+        .await
+        .map_err(|_| ApiError::Internal("failed to read user"))?;
+
+    let mut dev_code = None;
+    if let Some(user) = user {
+        let code = session::random_token().chars().take(8).collect::<String>();
+        let reset_id = session::uuid_like();
+        run_quiet(
+            &db,
+            "INSERT INTO password_resets (id, user_id, code_hash, expires_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            &[
+                wasm_bindgen::JsValue::from_str(&reset_id),
+                wasm_bindgen::JsValue::from_str(&user.id),
+                wasm_bindgen::JsValue::from_str(&session::sha256_hex(&code)),
+                wasm_bindgen::JsValue::from_str(&session::iso_after_minutes(15)),
+            ],
+        )
+        .await;
+        if cfg.environment == "local" {
+            dev_code = Some(code);
+        }
+    }
+
+    http::json(&ResetResponse { ok: true, dev_code }, 200)
+}
+
+#[derive(Deserialize)]
+struct ResetConfirmBody {
+    mobile: String,
+    code: String,
+    new_password: String,
+}
+
+/// `POST /v1/auth/reset/confirm`
+pub async fn reset_password_confirm(mut req: Request, env: &Env) -> Result<Response, ApiError> {
+    let body: ResetConfirmBody = req
+        .json()
+        .await
+        .map_err(|_| ApiError::Validation("بيانات غير صحيحة"))?;
+
+    let db = env
+        .d1("DB")
+        .map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
+
+    let row = bound(
+        &db,
+        "SELECT r.id AS reset_id, u.id AS user_id
+         FROM password_resets r JOIN users u ON u.id = r.user_id
+         WHERE u.mobile = ?1 AND r.code_hash = ?2 AND r.used_at IS NULL AND r.expires_at > ?3
+         ORDER BY r.created_at DESC LIMIT 1",
+        &[
+            wasm_bindgen::JsValue::from_str(&body.mobile),
+            wasm_bindgen::JsValue::from_str(&session::sha256_hex(&body.code)),
+            wasm_bindgen::JsValue::from_str(&session::now_iso()),
+        ],
+    )?
+    .first::<ResetRow>(None)
+    .await
+    .map_err(|_| ApiError::Internal("failed to read reset code"))?;
+
+    let row = row.ok_or(ApiError::Validation("الكود غير صحيح أو منتهي"))?;
+
+    let min_length = settings_int(env, "security.password_min_length", 12).await;
+    if (body.new_password.chars().count() as i64) < min_length {
+        return Err(ApiError::Validation("كلمة المرور الجديدة قصيرة"));
+    }
+
+    let pepper = pepper(env)?;
+    let stored = hash::hash_password(&pepper, &body.new_password, hash::ITERATIONS);
+
+    bound(
+        &db,
+        "UPDATE users SET password_hash = ?1, password_salt = ?2, password_iterations = ?3,
+                          must_change = 0, updated_at = ?4 WHERE id = ?5",
+        &[
+            wasm_bindgen::JsValue::from_str(&stored.hash_hex),
+            wasm_bindgen::JsValue::from_str(&stored.salt_hex),
+            wasm_bindgen::JsValue::from_f64(stored.iterations as f64),
+            wasm_bindgen::JsValue::from_str(&session::now_iso()),
+            wasm_bindgen::JsValue::from_str(&row.user_id),
+        ],
+    )?
+    .run()
+    .await
+    .map_err(|_| ApiError::Internal("failed to update password"))?;
+
+    run_quiet(
+        &db,
+        "UPDATE password_resets SET used_at = ?1 WHERE id = ?2",
+        &[
+            wasm_bindgen::JsValue::from_str(&session::now_iso()),
+            wasm_bindgen::JsValue::from_str(&row.reset_id),
+        ],
+    )
+    .await;
+
+    session::revoke_all(&db, &row.user_id, "password_reset")
+        .await
+        .map_err(|_| ApiError::Internal("failed to revoke sessions"))?;
+
+    http::json(&OkBody { ok: true }, 200)
+}
+
+#[derive(Deserialize)]
+struct ResetRow {
+    reset_id: String,
+    user_id: String,
+}
+
+#[derive(Deserialize)]
+struct DeviceBody {
+    fingerprint: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    platform: Option<String>,
+}
+
+/// `POST /v1/auth/devices` — تسجيل جهاز للمستخدم الحالي.
+pub async fn register_device(mut req: Request, env: &Env) -> Result<Response, ApiError> {
+    let token = bearer(&req).ok_or(ApiError::Unauthorized)?;
+    let user = current_user(env, &token).await?.ok_or(ApiError::Unauthorized)?;
+    let body: DeviceBody = req
+        .json()
+        .await
+        .map_err(|_| ApiError::Validation("بيانات الجهاز غير صحيحة"))?;
+
+    let db = env
+        .d1("DB")
+        .map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
+    let device_id = session::uuid_like();
+
+    bound(
+        &db,
+        "INSERT INTO devices (id, user_id, fingerprint, name, platform)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(user_id, fingerprint) DO UPDATE SET last_seen_at = ?6",
+        &[
+            wasm_bindgen::JsValue::from_str(&device_id),
+            wasm_bindgen::JsValue::from_str(&user.id),
+            wasm_bindgen::JsValue::from_str(&body.fingerprint),
+            wasm_bindgen::JsValue::from_str(body.name.as_deref().unwrap_or("")),
+            wasm_bindgen::JsValue::from_str(body.platform.as_deref().unwrap_or("android")),
+            wasm_bindgen::JsValue::from_str(&session::now_iso()),
+        ],
+    )?
+    .run()
+    .await
+    .map_err(|_| ApiError::Internal("failed to register device"))?;
+
+    http::json(&CreatedView { user_id: device_id }, 201)
 }

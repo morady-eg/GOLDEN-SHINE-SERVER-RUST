@@ -86,14 +86,16 @@ test("حساب مش موجود بيرجّع نفس الرد بالظبط", async
   assert.equal((await res.json()).error.code, "unauthorized");
 });
 
-test("٣ محاولات غلط بيقفلوا المحاولات بعدها", async () => {
+test("٣ محاولات غلط بيقفلوا المحاولات بعدها (قفل مؤقت ١٥ دقيقة)", async () => {
+  // بنستخدم حساب مش موجود عشان ما نقفلش حساب ops المستخدم في باقي الاختبارات
+  const mobile = "01000000099";
   for (let i = 0; i < 3; i += 1) {
     await post("/v1/auth/login", {
-      mobile: "01000000001", password: "Wrong-Pass-1", device_fingerprint: "device-ffffffffffff",
+      mobile, password: "Wrong-Pass-1", device_fingerprint: "device-ffffffffffff",
     });
   }
   const res = await post("/v1/auth/login", {
-    mobile: "01000000001", password: PASSWORD, device_fingerprint: "device-111111111111",
+    mobile, password: PASSWORD, device_fingerprint: "device-111111111111",
   });
   assert.equal(res.status, 429);
   assert.equal((await res.json()).error.code, "too_many_requests");

@@ -19,13 +19,31 @@ pub fn method_name(method: &Method) -> &'static str {
     }
 }
 
+async fn hash_bench(req: &Request, env: &Env, cfg: &Config) -> Result<Response, ApiError> {
+    let expected = cfg
+        .migrate_token
+        .as_deref()
+        .ok_or(ApiError::Forbidden("admin token is not configured"))?;
+    let provided = req
+        .headers()
+        .get("x-migrate-token")
+        .map_err(|_| ApiError::Internal("failed to read admin header"))?
+        .unwrap_or_default();
+    if !crate::secure::ct_eq(&provided, expected) {
+        return Err(ApiError::Forbidden("bad admin token"));
+    }
+    let _ = env;
+    let measurements = crate::parts::security::hash::run_all();
+    crate::http::json(&measurements, 200)
+}
+
 pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, ApiError> {
     let path = req.path();
     let method = method_name(&req.method());
 
     let allowed: &[&str] = match path.as_str() {
         "/" | "/v1/health" => &["GET"],
-        "/v1/admin/migrate" | "/v1/admin/db-check" => &["POST"],
+        "/v1/admin/migrate" | "/v1/admin/db-check" | "/v1/admin/hash-bench" => &["POST"],
         _ => return Err(ApiError::NotFound),
     };
 
@@ -38,6 +56,7 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         "/v1/health" => foundation::health(cfg),
         "/v1/admin/migrate" => foundation::migrate(&req, env, cfg).await,
         "/v1/admin/db-check" => foundation::db_check::run(&req, env, cfg).await,
+        "/v1/admin/hash-bench" => hash_bench(&req, env, cfg).await,
         _ => Err(ApiError::NotFound),
     }
 }

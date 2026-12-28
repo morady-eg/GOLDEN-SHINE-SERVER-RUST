@@ -2,3 +2,6 @@
 
 #[path = "00_foundation/mod.rs"]
 pub mod foundation;
+
+#[path = "01_security/mod.rs"]
+pub mod security;

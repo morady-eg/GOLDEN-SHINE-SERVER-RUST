@@ -14,6 +14,12 @@ pub enum ApiError {
     Internal(&'static str),
 }
 
+impl std::fmt::Display for ApiError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}", self.code())
+    }
+}
+
 impl ApiError {
     pub fn status(&self) -> u16 {
         match self {

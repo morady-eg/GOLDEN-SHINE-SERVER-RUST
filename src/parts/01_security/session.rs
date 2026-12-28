@@ -14,11 +14,25 @@ pub const DEVICE_TOKEN_DAYS: i64 = 365;
 /// مدة الجلسة: طويلة جدًا، والإبطال بيحصل بقرار (تغيير كلمة مرور أو جهاز جديد) مش بالوقت.
 pub const LONG_SESSION_HOURS: i64 = 24 * 365 * 10;
 
-pub fn random_token() -> String {
-    random_bytes(SESSION_TOKEN_LEN)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+/// توكن عشوائي. بيرجّع خطأ لو مصدر العشوائية فشل (fail-closed).
+pub fn random_token() -> Result<String, crate::error::ApiError> {
+    let bytes = crate::parts::security::hash::random_bytes_or_error(SESSION_TOKEN_LEN)?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// كود رقمي عشوائي بطول `digits` (للإعادة على الشاشة).
+pub fn random_digits(digits: usize) -> Result<String, crate::error::ApiError> {
+    let mut out = String::with_capacity(digits);
+    while out.len() < digits {
+        let bytes = crate::parts::security::hash::random_bytes_or_error(8)?;
+        for byte in bytes {
+            out.push(char::from(b'0' + (byte % 10)));
+            if out.len() == digits {
+                break;
+            }
+        }
+    }
+    Ok(out)
 }
 
 pub fn sha256_hex(text: &str) -> String {
@@ -31,8 +45,8 @@ pub fn sha256_hex(text: &str) -> String {
         .collect()
 }
 
-pub fn uuid_like() -> String {
-    let bytes = random_bytes(16);
+pub fn uuid_like() -> Result<String, crate::error::ApiError> {
+    let bytes = crate::parts::security::hash::random_bytes_or_error(16)?;
     let mut out = String::with_capacity(36);
     for (index, byte) in bytes.iter().enumerate() {
         if index == 4 || index == 6 || index == 8 || index == 10 {
@@ -40,7 +54,7 @@ pub fn uuid_like() -> String {
         }
         out.push_str(&format!("{byte:02x}"));
     }
-    out
+    Ok(out)
 }
 
 /// بيضيف عدد ساعات على الوقت الحالي ويرجّع ISO-8601 UTC.

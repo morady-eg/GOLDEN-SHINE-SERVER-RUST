@@ -121,3 +121,24 @@ test("تسجيل الجهاز بيرجّع معرّف", async () => {
   assert.equal(res.status, 201);
   assert.match((await res.json()).user_id, /^[0-9a-f-]{36}$/);
 });
+
+test("كود إعادة التعيين بيتستخدم مرة واحدة بس", async () => {
+  const token = await opsToken();
+  await post("/v1/users", {
+    mobile: "01000000061", role_code: "employee", password: "Employee-Pass-1",
+  }, { authorization: `Bearer ${token}` });
+
+  const reset = await (await post("/v1/auth/reset", { mobile: "01000000061" })).json();
+  assert.equal(typeof reset.dev_code, "string");
+  assert.equal(reset.dev_code.length, 8);
+
+  const first = await post("/v1/auth/reset/confirm", {
+    mobile: "01000000061", code: reset.dev_code, new_password: "Brand-New-Pass-9",
+  });
+  assert.equal(first.status, 200);
+
+  const second = await post("/v1/auth/reset/confirm", {
+    mobile: "01000000061", code: reset.dev_code, new_password: "Another-Pass-99",
+  });
+  assert.equal(second.status, 422);
+});

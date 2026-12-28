@@ -23,6 +23,8 @@ pub const ITERATIONS: u32 = 5_000;
 pub const SALT_LEN: usize = 16;
 /// طول الهاش الناتج بالبايت.
 pub const HASH_LEN: usize = 32;
+/// حد أعلى للتكرارات: أي هاش مخزّن برقم أكبر من ده بيترفض (حماية من قيم مشوهة).
+pub const MAX_ITERATIONS: u32 = 1_000_000;
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -40,22 +42,37 @@ pub struct StoredHash {
     pub iterations: u32,
 }
 
-/// بايتات عشوائية من `crypto.getRandomValues` (مصدر عشوائية الـWorker).
-pub fn random_bytes(length: usize) -> Vec<u8> {
+/// بايتات عشوائية من `crypto.getRandomValues`.
+///
+/// **Fail-closed**: أي فشل في مصدر العشوائية بيرجّع `None`. ممنوع نرجّع أصفار
+/// أو أي قيمة متوقعة في أي مسار — ده كان هيكسر كل التوكنات والأكواد.
+pub fn random_bytes(length: usize) -> Option<Vec<u8>> {
+    if length == 0 {
+        return None;
+    }
     let array = js_sys::Uint8Array::new_with_length(length as u32);
     let global = js_sys::global();
-    let crypto = js_sys::Reflect::get(&global, &wasm_bindgen::JsValue::from_str("crypto"));
-    if let Ok(crypto) = crypto {
-        if !crypto.is_undefined() {
-            let fill = js_sys::Reflect::get(&crypto, &wasm_bindgen::JsValue::from_str("getRandomValues"));
-            if let Ok(fill) = fill {
-                if let Ok(function) = fill.dyn_into::<js_sys::Function>() {
-                    let _ = function.call1(&crypto, &array);
-                }
-            }
-        }
+    let crypto = js_sys::Reflect::get(&global, &wasm_bindgen::JsValue::from_str("crypto")).ok()?;
+    if crypto.is_undefined() || crypto.is_null() {
+        return None;
     }
-    array.to_vec()
+    let fill = js_sys::Reflect::get(&crypto, &wasm_bindgen::JsValue::from_str("getRandomValues")).ok()?;
+    let function = fill.dyn_into::<js_sys::Function>().ok()?;
+    function.call1(&crypto, &array).ok()?;
+
+    let bytes = array.to_vec();
+    // لو كل البايتات صفر، المصدر مش شغال — بنعتبرها فشل.
+    if bytes.len() != length || bytes.iter().all(|byte| *byte == 0) {
+        return None;
+    }
+    Some(bytes)
+}
+
+/// بايتات عشوائية أو خطأ داخلي. تستخدمها كل المسارات الحساسة.
+pub fn random_bytes_or_error(length: usize) -> Result<Vec<u8>, crate::error::ApiError> {
+    random_bytes(length).ok_or(crate::error::ApiError::Internal(
+        "secure random source failed",
+    ))
 }
 
 fn to_hex(bytes: &[u8]) -> String {
@@ -94,16 +111,17 @@ fn pepper_password(pepper: &str, password: &str) -> Vec<u8> {
 }
 
 /// بيولّد هاش جديد لكلمة مرور.
-pub fn hash_password(pepper: &str, password: &str, iterations: u32) -> StoredHash {
-    let salt = random_bytes(SALT_LEN);
+pub fn hash_password(pepper: &str, password: &str, iterations: u32) -> Result<StoredHash, crate::error::ApiError> {
+    let iterations = iterations.min(MAX_ITERATIONS);
+    let salt = random_bytes_or_error(SALT_LEN)?;
     let peppered = pepper_password(pepper, password);
     let mut output = [0u8; HASH_LEN];
     pbkdf2_hmac::<Sha256>(&peppered, &salt, iterations, &mut output);
-    StoredHash {
+    Ok(StoredHash {
         salt_hex: to_hex(&salt),
         hash_hex: to_hex(&output),
         iterations,
-    }
+    })
 }
 
 /// مقارنة كلمة مرور بهاش مخزّن، بزمن ثابت.
@@ -116,10 +134,42 @@ pub fn verify_password(pepper: &str, password: &str, salt_hex: &str, hash_hex: &
         Some(expected) => expected,
         None => return false,
     };
+    if iterations == 0 || iterations > MAX_ITERATIONS {
+        return false;
+    }
     let peppered = pepper_password(pepper, password);
     let mut output = [0u8; HASH_LEN];
     pbkdf2_hmac::<Sha256>(&peppered, &salt, iterations, &mut output);
     secure::ct_eq(&to_hex(&output), &to_hex(&expected))
+}
+
+// ---------------------------------------------------------------------------
+// أكواد قصيرة (إعادة تعيين كلمة المرور)
+// ---------------------------------------------------------------------------
+
+/// هاش كود قصير: PBKDF2 بـpepper وملح لكل كود، ومخزّن كـ`<salt hex><hash hex>` بطول ٦٤.
+pub fn hash_short_code(pepper: &str, code: &str) -> Result<String, crate::error::ApiError> {
+    let salt = random_bytes_or_error(SALT_LEN)?;
+    let peppered = pepper_password(pepper, code);
+    let mut output = [0u8; HASH_LEN];
+    pbkdf2_hmac::<Sha256>(&peppered, &salt, ITERATIONS, &mut output);
+    Ok(format!("{}{}", to_hex(&salt), to_hex(&output[..16])))
+}
+
+/// مقارنة كود قصير بالهاش المخزّن، بزمن ثابت.
+pub fn verify_short_code(pepper: &str, code: &str, stored: &str) -> bool {
+    if stored.len() != 64 {
+        return false;
+    }
+    let (salt_hex, hash_hex) = stored.split_at(32);
+    let salt = match from_hex(salt_hex) {
+        Some(salt) => salt,
+        None => return false,
+    };
+    let peppered = pepper_password(pepper, code);
+    let mut output = [0u8; HASH_LEN];
+    pbkdf2_hmac::<Sha256>(&peppered, &salt, ITERATIONS, &mut output);
+    secure::ct_eq(&to_hex(&output[..16]), hash_hex)
 }
 
 // ---------------------------------------------------------------------------
@@ -224,7 +274,7 @@ pub fn self_test(pepper: &str) -> SelfTestReport {
     // والقياس المعتمد هو الهاش بعد التسخين.
     let _ = hash_password(pepper, "warmup", ITERATIONS);
     let started = js_sys::Date::now();
-    let stored = hash_password(pepper, password, ITERATIONS);
+    let stored = match hash_password(pepper, password, ITERATIONS) { Ok(stored) => stored, Err(_) => { return SelfTestReport { checks: vec![SelfTestCheck { name: "random_source", passed: false, detail: "مصدر العشوائية فشل".to_string() }], timings: Vec::new(), passed: 0, failed: 1 }; } };
     let hash_millis = js_sys::Date::now() - started;
 
     let mut checks = Vec::new();
@@ -247,10 +297,10 @@ pub fn self_test(pepper: &str) -> SelfTestReport {
         detail: "نفس كلمة المرور بـpepper غلط بتترفض".to_string(),
     });
 
-    let second = hash_password(pepper, password, ITERATIONS);
+    let second = hash_password(pepper, password, ITERATIONS).ok();
     checks.push(SelfTestCheck {
         name: "unique_salt_per_hash",
-        passed: second.salt_hex != stored.salt_hex && second.hash_hex != stored.hash_hex,
+        passed: second.as_ref().map(|value| value.salt_hex != stored.salt_hex && value.hash_hex != stored.hash_hex).unwrap_or(false),
         detail: "نفس كلمة المرور مرتين بتدي ملح وهاش مختلفين".to_string(),
     });
 

@@ -1,0 +1,42 @@
+//! الموجّه: جدول مسارات رفيع. مفيش منطق هنا — بيختار المعالج وخلاص.
+
+use worker::{Env, Method, Request, Response};
+
+use crate::config::Config;
+use crate::error::ApiError;
+use crate::parts::foundation;
+
+pub fn method_name(method: &Method) -> &'static str {
+    match method {
+        Method::Get => "GET",
+        Method::Post => "POST",
+        Method::Put => "PUT",
+        Method::Patch => "PATCH",
+        Method::Delete => "DELETE",
+        Method::Head => "HEAD",
+        Method::Options => "OPTIONS",
+        _ => "OTHER",
+    }
+}
+
+pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, ApiError> {
+    let path = req.path();
+    let method = method_name(&req.method());
+
+    let allowed: &[&str] = match path.as_str() {
+        "/" | "/v1/health" => &["GET"],
+        "/v1/admin/migrate" => &["POST"],
+        _ => return Err(ApiError::NotFound),
+    };
+
+    if !allowed.contains(&method) {
+        return Err(ApiError::MethodNotAllowed(allowed));
+    }
+
+    match path.as_str() {
+        "/" => foundation::index(),
+        "/v1/health" => foundation::health(cfg),
+        "/v1/admin/migrate" => foundation::migrate(&req, env, cfg).await,
+        _ => Err(ApiError::NotFound),
+    }
+}

@@ -1,0 +1,42 @@
+//! سيرفر مرتبات جولدن شاين — نقطة الدخول.
+//!
+//! الجزء ٠ بس: الأرضية. مفيش منطق أعمال هنا.
+//! كل طلب بيمر على `router::route`، وأي خطأ بيتحوّل لرد JSON موحّد في المكان ده وحده.
+
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![deny(unsafe_code)]
+
+mod config;
+mod db;
+mod error;
+mod http;
+mod log;
+mod migrations;
+mod parts;
+mod router;
+mod secure;
+
+use worker::*;
+
+#[event(fetch)]
+pub async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
+    log::install_panic_hook();
+
+    let cfg = config::Config::from_env(&env);
+    let path = req.path();
+    let method = router::method_name(&req.method()).to_string();
+
+    match router::route(req, &env, &cfg).await {
+        Ok(response) => Ok(response),
+        Err(err) => {
+            if err.status() >= 500 {
+                log::record_error(&cfg, &path, &method, &err);
+            }
+            match http::error_response(&err) {
+                Ok(response) => Ok(response),
+                // آخر ملاذ: لو حتى بناء رد الخطأ فشل، رد بسيط بدل صفحة ١١٠١.
+                Err(_) => Response::error("internal error", 500),
+            }
+        }
+    }
+}

@@ -103,9 +103,20 @@ test("٣ محاولات غلط بيقفلوا المحاولات بعدها (ق�
   assert.equal((await res.json()).error.code, "too_many_requests");
 });
 
-test("الخروج بيلغي التوكن", async () => {
+test("الخروج: توكن غير موجود بيرجّع 401 مش نجاح كاذب", async () => {
   const res = await fetch(`${BASE}/v1/auth/logout`, { method: "POST", headers: { authorization: "Bearer deadbeef" } });
+  assert.equal(res.status, 401);
+});
+
+test("الخروج بيلغي التوكن الحقيقي", async () => {
+  const login = await post("/v1/auth/login", {
+    mobile: "01000000001", password: PASSWORD, device_fingerprint: "device-logout-00000001",
+  });
+  assert.equal(login.status, 200);
+  const token = (await login.json()).token;
+
+  const res = await fetch(`${BASE}/v1/auth/logout`, { method: "POST", headers: { authorization: `Bearer ${token}` } });
   assert.equal(res.status, 200);
-  const after = await fetch(`${BASE}/v1/me/permissions`, { headers: { authorization: "Bearer deadbeef" } });
+  const after = await fetch(`${BASE}/v1/me/permissions`, { headers: { authorization: `Bearer ${token}` } });
   assert.equal(after.status, 401);
 });

@@ -67,6 +67,16 @@ fn user_action(path: &str) -> Option<(&'static str, String)> {
     Some((action, id.to_string()))
 }
 
+/// `/v1/devices/<id>/block`
+fn device_action(path: &str) -> Option<(&'static str, String)> {
+    let rest = path.strip_prefix("/v1/devices/")?;
+    let (id, action) = rest.split_once('/')?;
+    match action {
+        "block" => Some(("block", id.to_string())),
+        _ => None,
+    }
+}
+
 fn is_user_action(path: &str, action: &str) -> bool {
     matches!(user_action(path), Some((found, _)) if found == action)
 }
@@ -89,6 +99,7 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         "/v1/me/permissions" => &["GET"],
         _ if is_user_action(&path, "block") || is_user_action(&path, "unblock") => &["POST"],
         _ if is_user_action(&path, "permissions") => &["PUT"],
+        _ if matches!(device_action(&path), Some((action, _)) if action == "block") => &["POST"],
         _ => return Err(ApiError::NotFound),
     };
 
@@ -105,17 +116,21 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         "/v1/admin/hash-selftest" => hash_selftest(&req, env, cfg).await,
         "/v1/bootstrap" => crate::parts::security::routes::bootstrap(req, env, cfg).await,
         "/v1/auth/login" => crate::parts::security::routes::login(req, env, cfg).await,
-        "/v1/auth/logout" => crate::parts::security::routes::logout(&req, env).await,
-        "/v1/auth/password" => crate::parts::security::routes::change_password(req, env).await,
+        "/v1/auth/logout" => crate::parts::security::routes::logout(&req, env, cfg).await,
+        "/v1/auth/password" => crate::parts::security::routes::change_password(req, env, cfg).await,
         "/v1/me/permissions" => crate::parts::security::routes::my_permissions(&req, env).await,
         "/v1/auth/reset" => crate::parts::security::routes::reset_password(req, env, cfg).await,
-        "/v1/auth/reset/confirm" => crate::parts::security::routes::reset_password_confirm(req, env).await,
-        "/v1/auth/devices" => crate::parts::security::routes::register_device(req, env).await,
-        "/v1/users" => crate::parts::security::routes::create_user(req, env).await,
+        "/v1/auth/reset/confirm" => crate::parts::security::routes::reset_password_confirm(req, env, cfg).await,
+        "/v1/auth/devices" => crate::parts::security::routes::register_device(req, env, cfg).await,
+        "/v1/users" => crate::parts::security::routes::create_user(req, env, cfg).await,
         _ => match user_action(&path) {
-            Some(("block", id)) => crate::parts::security::routes::block_user(req, env, &id).await,
-            Some(("unblock", id)) => crate::parts::security::routes::unblock_user(req, env, &id).await,
-            Some(("permissions", id)) => crate::parts::security::routes::set_permission(req, env, &id).await,
+            Some(("block", id)) => crate::parts::security::routes::block_user(req, env, cfg, &id).await,
+            Some(("unblock", id)) => crate::parts::security::routes::unblock_user(req, env, cfg, &id).await,
+            Some(("permissions", id)) => crate::parts::security::routes::set_permission(req, env, cfg, &id).await,
+            _ => match device_action(&path) {
+                Some(("block", id)) => crate::parts::security::routes::block_device(req, env, cfg, &id).await,
+                _ => Err(ApiError::NotFound),
+            },
             _ => Err(ApiError::NotFound),
         },
         _ => Err(ApiError::NotFound),

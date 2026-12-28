@@ -37,4 +37,5 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: "0028_roles_deputy_and_hash_floor", sql: include_str!("../migrations/0028_roles_deputy_and_hash_floor.sql") },
     Migration { version: "0029_sessions_single_active", sql: include_str!("../migrations/0029_sessions_single_active.sql") },
     Migration { version: "0030_bootstrap_once", sql: include_str!("../migrations/0030_bootstrap_once.sql") },
+    Migration { version: "0031_review2_hardening", sql: include_str!("../migrations/0031_review2_hardening.sql") },
 ];

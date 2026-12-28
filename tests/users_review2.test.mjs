@@ -1,0 +1,174 @@
+/**
+ * اختبارات الفشل والتزامن اللي طلبها المراجع التاني.
+ * كل اختبار هنا بيثبت سلوك كان مكسور قبل التصليح (حقن الأعطال عبر `x-fault`
+ * متاح في بيئة غير الإنتاج بس).
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+
+const BASE = process.env.BASE_URL ?? "http://127.0.0.1:8787";
+const MIGRATE = process.env.MIGRATE_TOKEN ?? "local-dev-migrate-token";
+const BOOTSTRAP = process.env.BOOTSTRAP_TOKEN ?? "local-dev-bootstrap-token";
+const OPS_MOBILE = "01000000001";
+const PASSWORD = "Staging-Pass-1";
+
+const post = (path, body, headers = {}) =>
+  fetch(`${BASE}${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...headers },
+    body: JSON.stringify(body),
+  });
+
+async function opsToken() {
+  await post("/v1/admin/migrate", {}, { "x-migrate-token": MIGRATE });
+  await post("/v1/bootstrap", { mobile: OPS_MOBILE, password: PASSWORD }, { "x-bootstrap-token": BOOTSTRAP });
+  const res = await post("/v1/auth/login", {
+    mobile: OPS_MOBILE, password: PASSWORD, device_fingerprint: "device-ops-0000000000",
+  });
+  return (await res.json()).token;
+}
+
+async function makeUser(token, mobile, role = "employee") {
+  const res = await post("/v1/users", { mobile, role_code: role, password: "Employee-Pass-1" },
+    { authorization: `Bearer ${token}` });
+  assert.equal(res.status, 201, `إنشاء ${mobile} فشل: ${res.status}`);
+  return (await res.json()).user_id;
+}
+
+test("١٠ محاولات فاشلة متزامنة ما بتعديش حد السياسة", async () => {
+  const token = await opsToken();
+  await makeUser(token, "01000000091");
+  const attempts = await Promise.all(Array.from({ length: 10 }, (_, index) =>
+    post("/v1/auth/login", {
+      mobile: "01000000091", password: "Wrong-Pass-1",
+      device_fingerprint: `device-flood-00000000${index}`,
+    })));
+  const codes = attempts.map((res) => res.status);
+  const allowed = codes.filter((code) => code === 401).length;
+  const limited = codes.filter((code) => code === 429).length;
+  assert.ok(allowed <= 3, `عدد المحاولات المسموحة كان ${allowed}`);
+  assert.equal(allowed + limited, 10);
+  assert.equal(limited, 10 - allowed);
+});
+
+test("فشل تسجيل المحاولة: مفيش دخول من غير تسجيل", async () => {
+  const token = await opsToken();
+  await makeUser(token, "01000000092");
+  const res = await post("/v1/auth/login", {
+    mobile: "01000000092", password: "Employee-Pass-1", device_fingerprint: "device-nofault-00000001",
+  }, { "x-fault": "attempts" });
+  assert.equal(res.status, 500);
+});
+
+test("فشل قراءة الصلاحيات: خطأ خدمة مش دخول بصلاحيات فاضية", async () => {
+  const token = await opsToken();
+  await makeUser(token, "01000000093");
+  const res = await post("/v1/auth/login", {
+    mobile: "01000000093", password: "Employee-Pass-1", device_fingerprint: "device-permfault-000001",
+  }, { "x-fault": "permissions" });
+  assert.equal(res.status, 500);
+});
+
+test("فشل التدقيق: العملية الحساسة ما بتعلنش نجاحها", async () => {
+  const token = await opsToken();
+  const res = await post("/v1/users", {
+    mobile: "01000000094", role_code: "employee", password: "Employee-Pass-1",
+  }, { authorization: `Bearer ${token}`, "x-fault": "audit" });
+  assert.equal(res.status, 500);
+
+  // المستخدم ما اتعملش فعلاً
+  const login = await post("/v1/auth/login", {
+    mobile: "01000000094", password: "Employee-Pass-1", device_fingerprint: "device-auditfault-000001",
+  });
+  assert.equal(login.status, 401);
+});
+
+test("فشل التأسيس: مفيش حجز يتيم ومفيش مستخدم", async () => {
+  const res = await post("/v1/bootstrap", {
+    mobile: "01000000095", password: PASSWORD,
+  }, { "x-bootstrap-token": BOOTSTRAP, "x-fault": "bootstrap" });
+  assert.equal(res.status, 500);
+
+  const login = await post("/v1/auth/login", {
+    mobile: "01000000095", password: PASSWORD, device_fingerprint: "device-bootfault-0000001",
+  });
+  assert.equal(login.status, 401, "ما ينفعش يبقى فيه مستخدم من محاولة فاشلة");
+});
+
+test("فشل تحديث كلمة المرور: الكود ما بيضيعش", async () => {
+  const token = await opsToken();
+  await makeUser(token, "01000000096");
+  const reset = await (await post("/v1/auth/reset", { mobile: "01000000096" })).json();
+  assert.equal(typeof reset.dev_code, "string");
+
+  const failed = await post("/v1/auth/reset/confirm", {
+    mobile: "01000000096", code: reset.dev_code, new_password: "Brand-New-Pass-9",
+  }, { "x-fault": "password_update" });
+  assert.equal(failed.status, 500);
+
+  const retry = await post("/v1/auth/reset/confirm", {
+    mobile: "01000000096", code: reset.dev_code, new_password: "Brand-New-Pass-9",
+  });
+  assert.equal(retry.status, 200, "الكود لازم يفضل صالح بعد فشل التحديث");
+});
+
+test("كودان: الجديد بيبطل القديم، والنجاح بيبطل الباقي", async () => {
+  const token = await opsToken();
+  await makeUser(token, "01000000097");
+  const first = await (await post("/v1/auth/reset", { mobile: "01000000097" })).json();
+  const second = await (await post("/v1/auth/reset", { mobile: "01000000097" })).json();
+  assert.equal(typeof first.dev_code, "string");
+  assert.equal(typeof second.dev_code, "string");
+  assert.notEqual(first.dev_code, second.dev_code);
+
+  const oldCode = await post("/v1/auth/reset/confirm", {
+    mobile: "01000000097", code: first.dev_code, new_password: "Brand-New-Pass-9",
+  });
+  assert.equal(oldCode.status, 422, "الكود القديم لازم يكون اتأبطل عند إصدار الجديد");
+
+  const newCode = await post("/v1/auth/reset/confirm", {
+    mobile: "01000000097", code: second.dev_code, new_password: "Brand-New-Pass-9",
+  });
+  assert.equal(newCode.status, 200);
+});
+
+test("موظف ما بياخدش صلاحية أعلى من رتبته", async () => {
+  const token = await opsToken();
+  const userId = await makeUser(token, "01000000098");
+  const res = await fetch(`${BASE}/v1/users/${userId}/permissions`, {
+    method: "PUT",
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+    body: JSON.stringify({ key: "settings.edit", effect: "grant" }),
+  });
+  assert.equal(res.status, 403);
+});
+
+test("جهاز محظور ما بيدخلش", async () => {
+  const token = await opsToken();
+  const userId = await makeUser(token, "01000000101");
+  const login = await post("/v1/auth/login", {
+    mobile: "01000000101", password: "Employee-Pass-1", device_fingerprint: "device-blockme-0000001",
+  });
+  assert.equal(login.status, 200);
+  const employeeToken = (await login.json()).token;
+
+  const device = await post("/v1/auth/devices", {
+    fingerprint: "device-blockme-0000001", name: "جهاز", platform: "android",
+  }, { authorization: `Bearer ${employeeToken}` });
+  assert.equal(device.status, 201);
+  const deviceId = (await device.json()).user_id;
+
+  const blocked = await post(`/v1/devices/${deviceId}/block`, {}, { authorization: `Bearer ${token}` });
+  assert.equal(blocked.status, 200);
+
+  const again = await post("/v1/auth/login", {
+    mobile: "01000000101", password: "Employee-Pass-1", device_fingerprint: "device-blockme-0000001",
+  });
+  assert.equal(again.status, 403);
+
+  // وجلسة الجهاز نفسها بقت مبطلة
+  const session = await fetch(`${BASE}/v1/me/permissions`, {
+    headers: { authorization: `Bearer ${employeeToken}` },
+  });
+  assert.equal(session.status, 401);
+});

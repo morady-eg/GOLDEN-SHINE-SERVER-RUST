@@ -6,6 +6,7 @@ pub struct Config {
     pub environment: String,
     pub app_version: String,
     pub migrate_token: Option<String>,
+    pub bootstrap_token: Option<String>,
 }
 
 impl Config {
@@ -20,6 +21,7 @@ impl Config {
                 .map(|value| value.to_string())
                 .unwrap_or_else(|_| "0.1.0".to_string()),
             migrate_token: env.secret("MIGRATE_TOKEN").ok().map(|value| value.to_string()),
+            bootstrap_token: env.secret("BOOTSTRAP_TOKEN").ok().map(|value| value.to_string()),
         }
     }
 }

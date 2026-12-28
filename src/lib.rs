@@ -18,6 +18,22 @@ mod secure;
 
 use worker::*;
 
+/// الـCron: تسخين دوري.
+///
+/// أول هاش في الـisolate بياخد ~١١ مللي (تسخين JIT وبدء crypto)، وده فوق حد الخطة
+/// المجانية (١٠ مللي). التسخين ده بيخلي أول دخول بعد سكون يلاقي الـisolate ساخن.
+#[event(scheduled)]
+pub async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
+    log::install_panic_hook();
+    if let Ok(pepper) = env.secret("PASSWORD_PEPPER") {
+        let _ = parts::security::hash::hash_password(
+            &pepper.to_string(),
+            "warmup-not-a-real-password",
+            parts::security::hash::ITERATIONS,
+        );
+    }
+}
+
 #[event(fetch)]
 pub async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     log::install_panic_hook();

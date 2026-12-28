@@ -61,6 +61,8 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
     let allowed: &[&str] = match path.as_str() {
         "/" | "/v1/health" => &["GET"],
         "/v1/admin/migrate" | "/v1/admin/db-check" | "/v1/admin/hash-bench" | "/v1/admin/hash-selftest" => &["POST"],
+        "/v1/bootstrap" | "/v1/auth/login" | "/v1/auth/logout" | "/v1/auth/password" => &["POST"],
+        "/v1/me/permissions" => &["GET"],
         _ => return Err(ApiError::NotFound),
     };
 
@@ -75,6 +77,11 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         "/v1/admin/db-check" => foundation::db_check::run(&req, env, cfg).await,
         "/v1/admin/hash-bench" => hash_bench(&req, env, cfg).await,
         "/v1/admin/hash-selftest" => hash_selftest(&req, env, cfg).await,
+        "/v1/bootstrap" => crate::parts::security::routes::bootstrap(req, env, cfg).await,
+        "/v1/auth/login" => crate::parts::security::routes::login(req, env, cfg).await,
+        "/v1/auth/logout" => crate::parts::security::routes::logout(&req, env).await,
+        "/v1/auth/password" => crate::parts::security::routes::change_password(req, env).await,
+        "/v1/me/permissions" => crate::parts::security::routes::my_permissions(&req, env).await,
         _ => Err(ApiError::NotFound),
     }
 }

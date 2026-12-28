@@ -101,11 +101,34 @@ say "٢) بناء الإصدار (مع ميزة حقن الأعطال للاخت
 worker-build --release --features fault-injection >/tmp/build.log 2>&1 || { tail -20 /tmp/build.log; exit 1; }
 note "البناء تمام"
 
+say "٢ب) اختبارات وحدة Rust (ct_eq وغيره)"
+unit_out=$(cargo test --lib 2>&1)
+echo "$unit_out" | grep -E '^test result:' | sed 's/^/   /'
+unit_pass=$(echo "$unit_out" | awk '/^test result:/{print $4}')
+unit_fail=$(echo "$unit_out" | awk '/^test result:/{print $6}')
+PASS=$((PASS + ${unit_pass:-0})); FAIL=$((FAIL + ${unit_fail:-0}))
+[ "${unit_fail:-1}" = "0" ] || FAILED_NAMES="$FAILED_NAMES
+- اختبارات وحدة Rust فشلت"
+
 say "٣) اختبارات التزامن على قاعدة فاضية"
 wipe_state || { note "المسح فشل"; exit 1; }
 start_server wrangler.test.toml "$PORT" /tmp/server-conc.log
 wait_health "$PORT" 60 /tmp/server-conc.log || { note "السيرفر ما ردّش"; exit 1; }
 run_suite "تزامن" tests/concurrency.test.mjs || true
+
+# تحقق مباشر من القاعدة (مش من أكواد HTTP): مستخدم واحد بعد التأسيس، وجلسة نشطة واحدة.
+users_count=$(npx wrangler d1 execute gs-payroll-local --local --json \
+  --command "SELECT count(*) AS c FROM users" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+note "عدد المستخدمين في القاعدة بعد اختبار التأسيس: ${users_count:-?} (المطلوب 1)"
+[ "$users_count" = "1" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- القاعدة فيها أكثر من مستخدم بعد التأسيس"; }
+
+alive=$(npx wrangler d1 execute gs-payroll-local --local --json \
+  --command "SELECT count(*) AS c FROM sessions s JOIN users u ON u.id = s.user_id WHERE u.mobile = '01000000073' AND s.revoked_at IS NULL" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+note "الجلسات النشطة للمستخدم اللي دخل من جهازين: ${alive:-?} (المطلوب 1)"
+[ "$alive" = "1" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- عدد الجلسات النشطة مش 1 بعد دخول جهازين"; }
+
 kill_all; wait_gone || true
 
 say "٤) المجموعة الأساسية على قاعدة فاضية"

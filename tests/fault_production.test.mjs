@@ -42,4 +42,17 @@ test("في الإنتاج: هيدر x-fault بيتجاهل تمامًا", async 
     mobile: "01000000202", password: "Employee-Pass-1", device_fingerprint: "device-prod-0000000002",
   }, { "x-fault": "permissions" });
   assert.equal(userLogin.status, 200);
+}
+test("في الإنتاج: إعادة التعيين ما بترجّعش كود في الاستجابة", async () => {
+  const res = await post("/v1/auth/reset", { mobile: "01000000202" });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.dev_code, undefined, "ممنوع أي كود يرجع في الاستجابة في الإنتاج");
+
+  // ومحاولة تأكيد بكود مخمّن بترفض
+  const confirm = await post("/v1/auth/reset/confirm", {
+    mobile: "01000000202", code: "12345678", new_password: "Brand-New-Pass-9",
+  });
+  assert.notEqual(confirm.status, 200);
 });

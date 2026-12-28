@@ -49,7 +49,9 @@ test("تأسيسين متزامنين: واحد بس بينجح", async () => {
   const winner = attempts.find((res) => res.status === 201);
   const body = await winner.json();
   assert.equal(body.role, "ops");
-  opsMobile = body.user?.mobile ?? (codes[0] === 201 ? "01000000001" : "01000000002");
+  // الرقم الفائز من جسم الاستجابة نفسه، مش تخمينًا من ترتيب الطلبات.
+  opsMobile = body.user?.mobile;
+  assert.ok(opsMobile, "لازم رقم الفائز يبقى في جسم الاستجابة");
 
   // المتسابق التاني ما أنشأش مستخدم: الدخول بالرقم التاني لازم يفشل
   const loserMobile = opsMobile === "01000000001" ? "01000000002" : "01000000001";

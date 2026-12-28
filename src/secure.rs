@@ -14,3 +14,42 @@ pub fn ct_eq(left: &str, right: &str) -> bool {
     }
     diff == 0
 }
+
+#[cfg(test)]
+mod tests {
+    use super::ct_eq;
+
+    #[test]
+    fn equal_strings_match() {
+        assert!(ct_eq("same-value", "same-value"));
+    }
+
+    #[test]
+    fn different_content_fails() {
+        assert!(!ct_eq("same-value", "same-valuE"));
+        assert!(!ct_eq("a", "b"));
+    }
+
+    #[test]
+    fn different_lengths_fail() {
+        assert!(!ct_eq("short", "longer-value"));
+        assert!(!ct_eq("", "x"));
+    }
+
+    /// الطول بيتفرق ٢٥٦ بالظبط: التحويل القديم لـu8 كان بيحوّل الفرق لصفر،
+    /// والمقارنة كانت بتعدّي لو المحتوى متطابق في الجزء المشترك.
+    #[test]
+    fn length_difference_of_256_is_detected() {
+        let short = "a".repeat(256);
+        let long = format!("{}b", short);
+        assert!(!ct_eq(&short, &long));
+        assert!(!ct_eq(&long, &short));
+    }
+
+    #[test]
+    fn length_difference_of_512_is_detected() {
+        let short = "x".repeat(100);
+        let long = format!("{}{}", short, "y".repeat(512));
+        assert!(!ct_eq(&short, &long));
+    }
+}

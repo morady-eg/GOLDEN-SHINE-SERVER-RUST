@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+# تشغيل كل الاختبارات بأمر واحد، بشكل حتمي: قتل العمليات، قاعدة نضيفة، بناء مرة واحدة،
+# تشغيل، انتظار جاهزية، اختبارات، تنظيف، وملخص. أي خطوة تفشل = خروج بخطأ واضح.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+ROOT=$(pwd)
+PORT="${PORT:-8787}"
+PROD_PORT="${PROD_PORT:-8788}"
+export PATH="$HOME/.cargo/bin:$PATH"
+export WASM_BINDGEN_BIN="${WASM_BINDGEN_BIN:-/workspace/bin/wasm-bindgen-0.2.131-x86_64-unknown-linux-musl/wasm-bindgen}"
+export WASM_OPT_BIN="${WASM_OPT_BIN:-/workspace/bin/binaryen-version_134.a/bin/wasm-opt}"
+export MIGRATE_TOKEN="${MIGRATE_TOKEN:-local-dev-migrate-token}"
+export BOOTSTRAP_TOKEN="${BOOTSTRAP_TOKEN:-local-dev-bootstrap-token}"
+
+PASS=0; FAIL=0; FAILED_NAMES=""
+say() { printf '\n== %s\n' "$*"; }
+note() { printf '   %s\n' "$*"; }
+
+pids_on() { ss -lptn "sport = :$1" 2>/dev/null | grep -oE 'pid=[0-9]+' | cut -d= -f2 | sort -u; }
+
+kill_all() {
+  for port in "$PORT" "$PROD_PORT"; do
+    for p in $(pids_on "$port"); do kill -9 "$p" 2>/dev/null; done
+  done
+  # أي workerd/wrangler متبقّي من تشغيل قديم (الاسم هنا مش بيتطابق مع السكربت نفسه)
+  pkill -f 'wrangler-dist' 2>/dev/null
+  pkill -f 'bin/wrangler' 2>/dev/null
+  pkill -x workerd 2>/dev/null
+}
+
+wait_gone() {
+  for _ in $(seq 1 40); do
+    busy=0
+    for port in "$PORT" "$PROD_PORT"; do
+      [ -n "$(pids_on "$port")" ] && busy=1
+      ss -lptn "sport = :$port" 2>/dev/null | grep -q LISTEN && busy=1
+    done
+    [ "$busy" = 0 ] && return 0
+    sleep 0.5
+  done
+  return 1
+}
+
+wipe_state() {
+  for _ in $(seq 1 15); do
+    rm -rf .wrangler 2>/dev/null
+    [ ! -d .wrangler ] && return 0
+    sleep 1
+  done
+  return 1
+}
+
+SERVER_PID=""
+start_server() { # $1=config $2=port $3=log
+  npx wrangler dev -c "$1" --port "$2" --ip 127.0.0.1 >"$3" 2>&1 &
+  SERVER_PID=$!
+}
+
+wait_health() { # $1=port $2=seconds $3=log
+  local deadline=$(( $(date +%s) + $2 ))
+  while [ "$(date +%s)" -lt "$deadline" ]; do
+    code=$(curl -s -m 3 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$1/v1/health" 2>/dev/null)
+    [ "$code" = "200" ] && return 0
+    sleep 1
+  done
+  note "آخر ٢٠ سطر من اللوج:"
+  tail -20 "$3" 2>/dev/null
+  return 1
+}
+
+run_suite() { # $1=label, بقية المعاملات: ملفات الاختبار
+  local label="$1"; shift
+  out=$(node --test --test-concurrency=1 "$@" 2>&1)
+  rc=$?
+  echo "$out" | grep -E '^(not ok|# (tests|pass|fail))' | sed 's/^/   /'
+  local p f
+  p=$(echo "$out" | awk '/^# pass/{print $3}')
+  f=$(echo "$out" | awk '/^# fail/{print $3}')
+  PASS=$((PASS + ${p:-0})); FAIL=$((FAIL + ${f:-0}))
+  if [ "${f:-1}" != "0" ]; then
+    FAILED_NAMES="$FAILED_NAMES
+- $label: $(echo "$out" | awk '/^not ok/{print $3" "$4" "$5}' | tr '\n' ';')"
+  fi
+  [ "$rc" = 0 ]
+}
+
+cleanup() {
+  kill_all
+  [ -n "$SERVER_PID" ] && kill -9 "$SERVER_PID" 2>/dev/null
+  wait 2>/dev/null
+}
+
+trap cleanup EXIT
+
+say "١) قتل أي عمليات قديمة والانتظار لحد ما تخرج فعلاً"
+kill_all
+wait_gone || { note "منافذ لسه مشغولة"; exit 1; }
+note "تمام"
+
+say "٢) بناء الإصدار (مع ميزة حقن الأعطال للاختبار)"
+worker-build --release --features fault-injection >/tmp/build.log 2>&1 || { tail -20 /tmp/build.log; exit 1; }
+note "البناء تمام"
+
+say "٣) اختبارات التزامن على قاعدة فاضية"
+wipe_state || { note "المسح فشل"; exit 1; }
+start_server wrangler.test.toml "$PORT" /tmp/server-conc.log
+wait_health "$PORT" 60 /tmp/server-conc.log || { note "السيرفر ما ردّش"; exit 1; }
+run_suite "تزامن" tests/concurrency.test.mjs || true
+kill_all; wait_gone || true
+
+say "٤) المجموعة الأساسية على قاعدة فاضية"
+wipe_state || { note "المسح فشل"; exit 1; }
+start_server wrangler.test.toml "$PORT" /tmp/server-main.log
+wait_health "$PORT" 60 /tmp/server-main.log || { note "السيرفر ما ردّش"; exit 1; }
+run_suite "أساسي" tests/foundation.test.mjs tests/security.test.mjs tests/users.test.mjs tests/users_review2.test.mjs || true
+kill_all; wait_gone || true
+
+say "٥) بناء الإنتاج (بدون ميزة حقن الأعطال) وإثبات إن الهيدر مش موجود في الملف"
+worker-build --release >/tmp/build-prod.log 2>&1 || { tail -20 /tmp/build-prod.log; exit 1; }
+COUNT=$(strings build/index_bg.wasm | grep -c 'x-fault')
+note "عدد مرات ظهور x-fault في wasm الإنتاج: $COUNT (المطلوب 0)"
+[ "$COUNT" = "0" ] || { note "الفشل: الهيدر موجود في بناء الإنتاج"; FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- بناء الإنتاج فيه x-fault"; }
+
+say "٦) اختبار الإنتاج: الهيدر بيتجاهل"
+wipe_state || { note "المسح فشل"; exit 1; }
+start_server wrangler.prod.toml "$PROD_PORT" /tmp/server-prod.log
+wait_health "$PROD_PORT" 60 /tmp/server-prod.log || { note "سيرفر الإنتاج ما ردّش"; exit 1; }
+PROD_BASE_URL="http://127.0.0.1:$PROD_PORT" run_suite "إنتاج" tests/fault_production.test.mjs || true
+kill_all; wait_gone || true
+
+say "الملخص النهائي"
+note "نجح: $PASS"
+note "فشل: $FAIL"
+[ -n "$FAILED_NAMES" ] && note "الفاشلون:$FAILED_NAMES"
+[ "$FAIL" = "0" ] && { note "النتيجة: كل الاختبارات ناجحة"; exit 0; }
+exit 1

@@ -37,13 +37,30 @@ async fn hash_bench(req: &Request, env: &Env, cfg: &Config) -> Result<Response, 
     crate::http::json(&measurements, 200)
 }
 
+async fn hash_selftest(req: &Request, env: &Env, cfg: &Config) -> Result<Response, ApiError> {
+    let pepper = match env.secret("PASSWORD_PEPPER") {
+        Ok(secret) => secret.to_string(),
+        Err(_) => {
+            return Err(ApiError::Forbidden(
+                "PASSWORD_PEPPER is not configured",
+            ))
+        }
+    };
+    if !crate::secure::ct_eq(&pepper, &pepper) {
+        return Err(ApiError::Internal("unreachable"));
+    }
+    let _ = (req, cfg);
+    let report = crate::parts::security::hash::self_test(&pepper);
+    crate::http::json(&report, 200)
+}
+
 pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, ApiError> {
     let path = req.path();
     let method = method_name(&req.method());
 
     let allowed: &[&str] = match path.as_str() {
         "/" | "/v1/health" => &["GET"],
-        "/v1/admin/migrate" | "/v1/admin/db-check" | "/v1/admin/hash-bench" => &["POST"],
+        "/v1/admin/migrate" | "/v1/admin/db-check" | "/v1/admin/hash-bench" | "/v1/admin/hash-selftest" => &["POST"],
         _ => return Err(ApiError::NotFound),
     };
 
@@ -57,6 +74,7 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         "/v1/admin/migrate" => foundation::migrate(&req, env, cfg).await,
         "/v1/admin/db-check" => foundation::db_check::run(&req, env, cfg).await,
         "/v1/admin/hash-bench" => hash_bench(&req, env, cfg).await,
+        "/v1/admin/hash-selftest" => hash_selftest(&req, env, cfg).await,
         _ => Err(ApiError::NotFound),
     }
 }

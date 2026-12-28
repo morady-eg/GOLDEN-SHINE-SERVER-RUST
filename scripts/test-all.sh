@@ -42,12 +42,29 @@ wait_gone() {
 }
 
 wipe_state() {
-  for _ in $(seq 1 15); do
+  for _ in $(seq 1 20); do
     rm -rf .wrangler 2>/dev/null
-    [ ! -d .wrangler ] && return 0
+    if [ ! -d .wrangler ]; then
+      # تأكيد حقيقي: مفيش مجلد ومفيش ملفات حالة متبقية
+      [ -z "$(find . -maxdepth 2 -name '.wrangler' -print -quit 2>/dev/null)" ] && return 0
+    fi
     sleep 1
   done
   return 1
+}
+
+# بيتأكد إن القاعدة فاضية فعلًا قبل أي مرحلة. لو الجدول لسه مش موجود = فاضية.
+assert_empty_db() { # $1=port (السيرفر لازم يكون شغال)
+  local count
+  count=$(npx wrangler d1 execute gs-payroll-local --local --json \
+    --command "SELECT count(*) AS c FROM users" 2>/dev/null \
+    | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+  if [ -z "$count" ]; then
+    note "القاعدة فاضية (لسه مفيش جدول مستخدمين)"
+    return 0
+  fi
+  note "عدد المستخدمين قبل المرحلة: $count (المطلوب 0)"
+  [ "$count" = "0" ]
 }
 
 SERVER_PID=""
@@ -111,9 +128,10 @@ PASS=$((PASS + ${unit_pass:-0})); FAIL=$((FAIL + ${unit_fail:-0}))
 - اختبارات وحدة Rust فشلت"
 
 say "٣) اختبارات التزامن على قاعدة فاضية"
-wipe_state || { note "المسح فشل"; exit 1; }
+wipe_state || { note "المسح فشل: مجلد الحالة لسه موجود بعد ٢٠ محاولة"; exit 1; }
 start_server wrangler.test.toml "$PORT" /tmp/server-conc.log
 wait_health "$PORT" 60 /tmp/server-conc.log || { note "السيرفر ما ردّش"; exit 1; }
+assert_empty_db "$PORT" || { note "القاعدة مش فاضية — وقفت بدل ما أشغّل على حالة قديمة"; exit 1; }
 run_suite "تزامن" tests/concurrency.test.mjs || true
 
 # تحقق مباشر من القاعدة (مش من أكواد HTTP): مستخدم واحد بعد التأسيس، وجلسة نشطة واحدة.
@@ -132,9 +150,10 @@ note "الجلسات النشطة للمستخدم اللي دخل من جهاز
 kill_all; wait_gone || true
 
 say "٤) المجموعة الأساسية على قاعدة فاضية"
-wipe_state || { note "المسح فشل"; exit 1; }
+wipe_state || { note "المسح فشل: مجلد الحالة لسه موجود بعد ٢٠ محاولة"; exit 1; }
 start_server wrangler.test.toml "$PORT" /tmp/server-main.log
 wait_health "$PORT" 60 /tmp/server-main.log || { note "السيرفر ما ردّش"; exit 1; }
+assert_empty_db "$PORT" || { note "القاعدة مش فاضية — وقفت بدل ما أشغّل على حالة قديمة"; exit 1; }
 run_suite "أساسي" tests/foundation.test.mjs tests/security.test.mjs tests/users.test.mjs tests/users_review2.test.mjs || true
 kill_all; wait_gone || true
 
@@ -146,9 +165,10 @@ note "عدد مرات ظهور x-fault في wasm الإنتاج: $COUNT (الم�
 - بناء الإنتاج فيه x-fault"; }
 
 say "٦) اختبار الإنتاج: الهيدر بيتجاهل"
-wipe_state || { note "المسح فشل"; exit 1; }
+wipe_state || { note "المسح فشل: مجلد الحالة لسه موجود بعد ٢٠ محاولة"; exit 1; }
 start_server wrangler.prod.toml "$PROD_PORT" /tmp/server-prod.log
 wait_health "$PROD_PORT" 60 /tmp/server-prod.log || { note "سيرفر الإنتاج ما ردّش"; exit 1; }
+assert_empty_db "$PROD_PORT" || { note "قاعدة الإنتاج مش فاضية — وقفت"; exit 1; }
 PROD_BASE_URL="http://127.0.0.1:$PROD_PORT" run_suite "إنتاج" tests/fault_production.test.mjs || true
 kill_all; wait_gone || true
 

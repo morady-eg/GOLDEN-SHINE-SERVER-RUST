@@ -219,13 +219,16 @@ test("مانع ٥: اعتماد المشرف ثم ops بينفّذ نفس الم
     mobile: `0100008${RUN}75`, role_code: "gs", password: PASSWORD, employee_id: supervisorWorker.employee.id,
   }, admin);
   assert.equal(userRes.status, 201, `إنشاء مشرف فشل: ${userRes.status}`);
-  const first = await (await post("/v1/auth/login", {
-    mobile: `0100008${RUN}75`, password: PASSWORD, device_fingerprint: `device-gs-${RUN}75`,
-  })).json();
-  await post("/v1/auth/password", { current_password: PASSWORD, new_password: "Gs-Block-2026!" },
+  const firstRes = await post("/v1/auth/login", {
+    mobile: `0100008${RUN}75`, password: PASSWORD, device_fingerprint: `device-gs-blockers-${RUN}75`,
+  });
+  assert.equal(firstRes.status, 200, `دخول المشرف الأول فشل: ${firstRes.status} ${await firstRes.clone().text()}`);
+  const first = await firstRes.json();
+  const rotated = await post("/v1/auth/password", { current_password: PASSWORD, new_password: "Gs-Block-2026!" },
     { authorization: `Bearer ${first.token}` });
+  assert.equal(rotated.status, 200, `تغيير كلمة المشرف فشل: ${rotated.status} ${await rotated.clone().text()}`);
   const gsLogin = await (await post("/v1/auth/login", {
-    mobile: `0100008${RUN}75`, password: "Gs-Block-2026!", device_fingerprint: `device-gs-${RUN}75`,
+    mobile: `0100008${RUN}75`, password: "Gs-Block-2026!", device_fingerprint: `device-gs-blockers-${RUN}75`,
   })).json();
   assert.ok(gsLogin.token, `دخول المشرف فشل: ${JSON.stringify(gsLogin)}`);
   const gs = { authorization: `Bearer ${gsLogin.token}` };

@@ -781,6 +781,20 @@ pub async fn apply_review(
             grant_rest_day(db, env, row, &mut statements).await?;
         }
     }
+    // حارس واحد للمسارين: لو البصمة ما اتحولتش من `pending` (قرار تاني سبق في نفس اللحظة)،
+    // المعاملة كلها ترجع — مفيش راحة ولا رصيد بديل ولا تدقيق بيتكتبوا لوحدهم.
+    statements.push((
+        "INSERT INTO audit_log (actor_user_id)
+         SELECT NULL WHERE NOT EXISTS (
+           SELECT 1 FROM attendance
+            WHERE id = ?1
+              AND review_status IN ('approved','edited','rejected')
+              AND reviewed_by_user_id = ?2)",
+        vec![
+            wasm_bindgen::JsValue::from_str(&row.id),
+            wasm_bindgen::JsValue::from_str(&actor.id),
+        ],
+    ));
     Ok(statements)
 }
 

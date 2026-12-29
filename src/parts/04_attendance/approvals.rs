@@ -200,10 +200,23 @@ async fn apply_request(
                 Some(_) => wasm_bindgen::JsValue::NULL,
                 None => return Err(ApiError::Validation("الطلب مفيهوش موقع")),
             };
+            let expected_site = site.clone();
+            // الوجهة لازم تكون لسه نشطة وقت الاعتماد: الموقع ممكن يتقفل والطلب معلّق.
             statements.push((
                 "UPDATE employees SET site_id = ?1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-                  WHERE id = ?2",
+                  WHERE id = ?2
+                    AND (?1 IS NULL OR EXISTS (SELECT 1 FROM sites WHERE id = ?1 AND status = 'active'))",
                 vec![site, wasm_bindgen::JsValue::from_str(&employee_id)],
+            ));
+            // حارس: لو التحديث ما نفذش (الموقع مقفول)، المعاملة كلها ترجع ٤٠٩.
+            statements.push((
+                "INSERT INTO audit_log (actor_user_id)
+                 SELECT NULL WHERE NOT EXISTS (
+                   SELECT 1 FROM employees WHERE id = ?1 AND site_id IS ?2)",
+                vec![
+                    wasm_bindgen::JsValue::from_str(&employee_id),
+                    expected_site,
+                ],
             ));
         }
         "work_time_change" => {
@@ -213,10 +226,20 @@ async fn apply_request(
                 .ok_or(ApiError::Validation("الطلب مفيهوش وردية"))?;
             statements.push((
                 "UPDATE employees SET shift_id = ?1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-                  WHERE id = ?2",
+                  WHERE id = ?2
+                    AND EXISTS (SELECT 1 FROM shifts WHERE id = ?1 AND active = 1)",
                 vec![
                     wasm_bindgen::JsValue::from_str(shift),
                     wasm_bindgen::JsValue::from_str(&employee_id),
+                ],
+            ));
+            statements.push((
+                "INSERT INTO audit_log (actor_user_id)
+                 SELECT NULL WHERE NOT EXISTS (
+                   SELECT 1 FROM employees WHERE id = ?1 AND shift_id = ?2)",
+                vec![
+                    wasm_bindgen::JsValue::from_str(&employee_id),
+                    wasm_bindgen::JsValue::from_str(shift),
                 ],
             ));
         }
@@ -433,7 +456,9 @@ async fn decide(
     }
     run_batch_n(&db, statements)
         .await
-        .map_err(|_| ApiError::Conflict("الطلب اتحسم في نفس اللحظة — أعد القراءة"))?;
+        .map_err(|_| {
+            ApiError::Conflict("الطلب ما اتنفذش: الوجهة مش نشطة أو الطلب اتحسم في نفس اللحظة")
+        })?;
 
     http::json(
         &serde_json::json!({

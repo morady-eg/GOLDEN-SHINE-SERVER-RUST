@@ -396,6 +396,7 @@ run_suite "إعدادات الجزء ٤" tests/settings_part4.test.mjs || true
 run_suite "راحة أسبوعية (الجزء ٤)" tests/leaves_part4.test.mjs || true
 run_suite "بصمة وتصنيف (الجزء ٤)" tests/attendance_part4.test.mjs || true
 run_suite "مصفوفة GPS (الجزء ٤)" tests/gps_matrix_part4.test.mjs || true
+run_suite "موانع مراجعة الإغلاق (الجزء ٤)" tests/blockers_part4.test.mjs || true
 # فشل محقون جوه معاملة الإنشاء: الحجز لازم يرجع معاه (مفيش كود محجوز من غير موظف).
 res_before=$(npx wrangler d1 execute gs-payroll-local --local --json \
   --command "SELECT count(*) AS c FROM employee_code_reservations" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)

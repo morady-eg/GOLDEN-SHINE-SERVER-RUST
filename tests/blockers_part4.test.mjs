@@ -394,3 +394,78 @@ test("مانع ٢: فشل محقون في معاملة الاعتماد مابي
   assert.equal(finalRest.day?.status, "attended", `الراحة بعد الاعتماد: ${finalRest.day?.status}`);
   assert.equal(finalRest.substitutes.length, 1, `الرصيد البديل بعد الاعتماد: ${finalRest.substitutes.length}`);
 });
+
+test("مراجعة الإغلاق ٢ — مانع ١: قرارين متعارضين على نفس البصمة = واحد بس بينفذ", async () => {
+  const worker = await makeWorker(`${RUN}97`);
+  const emp = { authorization: `Bearer ${worker.token}` };
+  const day = today();
+
+  const leave = await (await post("/v1/leaves", { date: day }, emp)).json();
+  await post(`/v1/leaves/${leave.id}/approve`, {}, await ops());
+
+  const attendance = await (await post("/v1/attendance/check-in", {
+    lat: worker.lat, lng: worker.lng, accuracy_m: 15, captured_at: isoUtc(), offline: true,
+  }, emp)).json();
+  assert.equal(attendance.needs_review, true, "أوفلاين = مراجعة");
+
+  const headers = await ops();
+  const [approveRes, rejectRes] = await Promise.all([
+    post(`/v1/attendance/${attendance.id}/review/approve`, {}, headers),
+    post(`/v1/attendance/${attendance.id}/review/reject`, { reason: "قرار متعارض" }, headers),
+  ]);
+  const codes = [approveRes.status, rejectRes.status].sort();
+  assert.deepEqual(codes, [200, 409], `قرارين متعارضين: ${codes}`);
+
+  const finalDay = await (await get(`/v1/attendance/day?employee_id=${worker.employee.id}&date=${day}`, await ops())).json();
+  const rest = await restDayState(worker.employee.id, day);
+  if (finalDay.review_status === "approved") {
+    assert.equal(rest.day?.status, "attended", "الاعتماد كسب: الراحة attended");
+    assert.equal(rest.substitutes.length, 1, "الاعتماد كسب: رصيد بديل واحد");
+  } else {
+    assert.equal(finalDay.review_status, "rejected", `حالة غير متوقعة: ${finalDay.review_status}`);
+    assert.equal(rest.day?.status, "approved", "الرفض كسب: الراحة زي ما كانت");
+    assert.equal(rest.substitutes.length, 0, "الرفض كسب: مفيش رصيد بديل");
+  }
+});
+
+test("مراجعة الإغلاق ٢ — مانع ٢: اعتماد نقل موقع مقفول = ٤٠٩ والملف مايتغيّرش", async () => {
+  const supervisorWorker = await makeWorker(`${RUN}98`);
+  const target = await makeWorker(`${RUN}99`, { supervisorId: supervisorWorker.employee.id });
+  const admin = await ops();
+  const userRes = await post("/v1/users", {
+    mobile: `0100008${RUN}98`, role_code: "gs", password: PASSWORD, employee_id: supervisorWorker.employee.id,
+  }, admin);
+  assert.equal(userRes.status, 201, `إنشاء مشرف فشل: ${userRes.status}`);
+  const gsUserId = (await userRes.json()).user_id;
+  // المشرف محتاج employees.edit عشان طلب نقل الموقع يتحول لطلب موافقة.
+  const grant = await put(`/v1/users/${gsUserId}/permissions`, { key: "employees.edit", effect: "grant" }, await ops());
+  assert.equal(grant.status, 200, `منح employees.edit فشل: ${grant.status} ${await grant.clone().text()}`);
+  const firstRes = await post("/v1/auth/login", {
+    mobile: `0100008${RUN}98`, password: PASSWORD, device_fingerprint: `device-gs-blockers-${RUN}98`,
+  });
+  const first = await firstRes.json();
+  await post("/v1/auth/password", { current_password: PASSWORD, new_password: "Gs-Close-2026!" },
+    { authorization: `Bearer ${first.token}` });
+  const gs = { authorization: `Bearer ${(await (await post("/v1/auth/login", {
+    mobile: `0100008${RUN}98`, password: "Gs-Close-2026!", device_fingerprint: `device-gs-blockers-${RUN}98`,
+  })).json()).token}` };
+
+  const headers = await ops();
+  const destination = await (await post("/v1/sites", {
+    name_ar: `موقع مقفول ${RUN}98`, lat: 30.9, lng: 29.5,
+  }, headers)).json();
+
+  const request = await call("PATCH", `/v1/employees/${target.employee.id}`, { site_id: destination.id }, gs);
+  assert.equal(request.status, 202, `طلب نقل الموقع لازم ٢٠٢: ${request.status} ${await request.clone().text()}`);
+  const requestId = (await request.json()).request_ids[0];
+
+  // الموقع يتقفل والطلب لسه معلّق.
+  const closed = await post(`/v1/sites/${destination.id}/close`, { reason: "الموقع اتقفل بعد الطلب" }, await ops());
+  assert.ok([200, 204].includes(closed.status), `قفل الموقع فشل: ${closed.status} ${await closed.clone().text()}`);
+
+  const approved = await post(`/v1/approvals/${requestId}/approve`, {}, await ops());
+  assert.equal(approved.status, 409, `اعتماد نقل لموقع مقفول لازم ٤٠٩: ${approved.status} ${await approved.clone().text()}`);
+
+  const profile = await (await get(`/v1/employees/${target.employee.id}`, await ops())).json();
+  assert.equal(profile.site_id, target.site.id, `موقع الموظف اتغيّر لموقع مقفول: ${profile.site_id}`);
+});

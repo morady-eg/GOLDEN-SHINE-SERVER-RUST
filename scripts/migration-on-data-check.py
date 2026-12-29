@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""يتأكد إن ترحيل معيّن بيمشي على قاعدة **فيها بيانات**، مش على قاعدة فاضية.
+
+الطريقة: نطبّق كل الترحيلات اللي قبله على ملف SQLite، ندخل بيانات نموذجية
+(وظيفة، موقع، وردية، موظف، مستخدم)، نطبّق الترحيل المستهدف، ونتأكد إن:
+  - الكائنات الجديدة (جداول/أعمدة) موجودة،
+  - وعدد الصفوف زي ما هو والصفوف سليمة.
+
+الاستخدام: python3 scripts/migration-on-data-check.py 0041_part2_employees
+"""
+import glob
+import os
+import sqlite3
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+MIGRATIONS = sorted(glob.glob(os.path.join(ROOT, "migrations", "*.sql")))
+DB = "/tmp/migration-on-data-check.sqlite"
+
+# الكائنات المتوقعة لكل ترحيل (يتوسّع مع كل بند).
+EXPECTED = {
+    "0041_part2_employees": {
+        "tables": ["employee_photos", "employee_profile_events"],
+        "columns": [("employees", "mobile_enc"), ("employees", "mobile_hash")],
+    },
+}
+
+
+def sample_data(conn):
+    conn.execute(
+        "INSERT INTO job_titles (id, name_ar, department) VALUES ('11111111-1111-4111-8111-111111111111', 'فرد أمن', 'الأمن')"
+    )
+    conn.execute(
+        "INSERT INTO sites (id, name_ar, lat, lng, radius_m) VALUES ('22222222-2222-4222-8222-222222222222', 'موقع ١', 31.2, 29.9, 150)"
+    )
+    conn.execute(
+        "INSERT INTO shifts (id, name_ar, start_time, duration_min) VALUES ('33333333-3333-4333-8333-333333333333', 'صباحي', '08:00', 480)"
+    )
+    conn.execute(
+        """INSERT INTO employees (id, code, name_ar, national_id, mobile, job_id, department,
+                                 site_id, shift_id, status, hired_at)
+           VALUES ('44444444-4444-4444-8444-444444444444', '1234', 'موظف تجريبي', '29001011234567', '01000000123',
+                   '11111111-1111-4111-8111-111111111111', 'الأمن', '22222222-2222-4222-8222-222222222222', '33333333-3333-4333-8333-333333333333', 'active', '2026-01-01T00:00:00.000Z')"""
+    )
+    conn.execute(
+        """INSERT INTO users (id, mobile, role_id, password_hash, password_salt, password_algo,
+                              password_iterations, must_change, status)
+           VALUES ('55555555-5555-4555-8555-555555555555', '01000000001', 'role-ops', ?, ?, 'pbkdf2-sha256', 100000, 0, 'active')""",
+        ("a" * 64, "b" * 32),
+    )
+    conn.commit()
+
+
+def main():
+    if len(sys.argv) != 2:
+        print("لازم اسم الترحيل، مثال: 0041_part2_employees")
+        return 2
+    target = sys.argv[1]
+    before = [f for f in MIGRATIONS if os.path.basename(f).split(".")[0] < target]
+    target_file = [f for f in MIGRATIONS if os.path.basename(f).split(".")[0] == target]
+    if not target_file:
+        print(f"الترحيل {target} مش موجود")
+        return 2
+    if os.path.exists(DB):
+        os.remove(DB)
+    conn = sqlite3.connect(DB)
+    for path in before:
+        conn.executescript(open(path, encoding="utf-8").read())
+        conn.commit()
+    sample_data(conn)
+    counts_before = {
+        "employees": conn.execute("SELECT count(*) FROM employees").fetchone()[0],
+        "users": conn.execute("SELECT count(*) FROM users").fetchone()[0],
+    }
+    row_before = conn.execute(
+        "SELECT code, name_ar, department, site_id, shift_id, status FROM employees WHERE id = '44444444-4444-4444-8444-444444444444'"
+    ).fetchone()
+    conn.executescript(open(target_file[0], encoding="utf-8").read())
+    conn.commit()
+
+    problems = []
+    spec = EXPECTED.get(target, {"tables": [], "columns": []})
+    for table in spec["tables"]:
+        found = conn.execute(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+        ).fetchone()[0]
+        if found != 1:
+            problems.append(f"الجدول {table} مش موجود بعد الترحيل")
+    for table, column in spec["columns"]:
+        columns = [row[1] for row in conn.execute(f"PRAGMA table_info({table})")]
+        if column not in columns:
+            problems.append(f"العمود {table}.{column} مش موجود بعد الترحيل")
+    counts_after = {
+        "employees": conn.execute("SELECT count(*) FROM employees").fetchone()[0],
+        "users": conn.execute("SELECT count(*) FROM users").fetchone()[0],
+    }
+    row_after = conn.execute(
+        "SELECT code, name_ar, department, site_id, shift_id, status FROM employees WHERE id = '44444444-4444-4444-8444-444444444444'"
+    ).fetchone()
+    if counts_before != counts_after:
+        problems.append(f"عدد الصفوف اتغير: {counts_before} → {counts_after}")
+    if row_before != row_after:
+        problems.append(f"صف الموظف اتغير: {row_before} → {row_after}")
+
+    if problems:
+        for problem in problems:
+            print("✘", problem)
+        return 1
+    print(
+        f"   الترحيل {target} مشي على قاعدة فيها بيانات: "
+        f"{len(spec['tables'])} جدول و{len(spec['columns'])} عمود اتضافوا، والصفوف زي ما هي"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

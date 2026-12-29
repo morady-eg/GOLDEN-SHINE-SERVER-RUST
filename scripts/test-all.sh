@@ -166,6 +166,18 @@ GROUP_ROWS="${GROUP_ROWS}| وحدة Rust | ${unit_pass:-0} | ${unit_fail:-0} |
 [ "${unit_fail:-1}" = "0" ] || FAILED_NAMES="$FAILED_NAMES
 - اختبارات وحدة Rust فشلت"
 
+say "٢ج) الترحيلات على قاعدة فيها بيانات (مش قاعدة فاضية بس)"
+DATA_MIGRATIONS="0041_part2_employees"
+for mig in $DATA_MIGRATIONS; do
+  if ! python3 scripts/migration-on-data-check.py "$mig"; then
+    FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- الترحيل $mig فشل على قاعدة فيها بيانات"
+  else
+    PASS=$((PASS+1)); GROUP_ROWS="${GROUP_ROWS}| ترحيل على بيانات ($mig) | 1 | 0 |
+"
+  fi
+done
+
 say "٣) التأسيس المتزامن على قاعدة فاضية خاصة بيه + تحقق مباشر من القاعدة"
 wipe_state || { note "المسح فشل: مجلد الحالة لسه موجود بعد ٢٠ محاولة"; exit 1; }
 start_server wrangler.test.toml "$PORT" /tmp/server-conc.log

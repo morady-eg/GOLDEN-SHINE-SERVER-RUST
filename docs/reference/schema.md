@@ -29,7 +29,7 @@
 ## الجزء ٢ — الموظفون (متبني في `0005`)
 
 **اللي اتبني فعلاً:** `employees`، `employee_salaries`، `job_titles`، `employee_status_history`، وزيادة `sites`، `shifts`، `site_shifts` (الجزء ٣).
-**الفرق عن الخريطة الأصلية:** `sites` **مفيهاش أي أعمدة عقد** (العقود مؤجلة بقرار `scope.md`)، وزيادة عليها `second_lat`/`second_lng` (قاعدة النقطتين) و`closed_at`/`closed_reason`. و`attendance_rules` و`site_rule_overrides` **مش مبنية** — مكانها الجزء ٤ وفيها تعارض مفتوح. و`employee_documents` لسه مؤجل.
+**الفرق عن الخريطة الأصلية:** `sites` **مفيهاش أي أعمدة عقد** (العقود مؤجلة بقرار `scope.md`)، وزيادة عليها `second_lat`/`second_lng` (قاعدة النقطتين) و`closed_at`/`closed_reason`. و`attendance_rules` و`rule_overrides` **مبنية في `0012`/`0021`** والمسارات بتاعتها في الجزء ٣ (`docs/api/03-time-rules.md`). و`employee_documents` لسه مؤجل.
 
 **جداول مساعدة اتضافت في 0007 و0008:**
 | الجدول | الغرض |
@@ -110,7 +110,7 @@
 |---|---|
 | `attendance_rules` | صف واحد `id='global'`: `grace_minutes`, `window_open_minutes`, `window_close_minutes`, `late_deduction_enabled`, `rest_days_per_month`, و`late_minute_rate_piasters` (معدل دقيقة التأخير بالقروش، افتراضي ٠) و`late_deduction_tiers_json` (شرائح اختيارية `[{up_to_minutes, amount_piasters}]`، `NULL` = مفيش) — زيادة `0019` |
 | `site_groups` | مجموعات مواقع بتتطبق عليها نفس القواعد |
-| `site_group_members` | (`group_id`, `site_id`) — الموقع في مجموعة واحدة |
+| `site_group_members` | (`group_id`, `site_id`) — **الموقع في مجموعة واحدة** (المسار بيرفض 409 لو تابع لمجموعة تانية)، ولو حصل أكتر من مجموعة لأي سبب فالأحدث تعديلًا في الاستثناءات هو اللي يغلب كحماية |
 | `rule_overrides` | استثناء قاعدة لنطاق `site` أو `group`: (`scope_type`, `scope_id`, `field`, `value_int`). الحقول المسموحة اتوسّعت في `0021` وبتشمل `late_minute_rate_piasters` |
 | `permits` | إذن غياب: `employee_id`, `work_date`, `reason`, `status`, `decided_by_user_id`, `decided_at`, `decision_reason` |
 | `rest_day_requests` | طلب تغيير يوم الراحة: `employee_id`, `day_of_week`, `effective_from`, `status`, قرار |

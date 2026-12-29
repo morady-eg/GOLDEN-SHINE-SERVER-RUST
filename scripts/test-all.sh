@@ -186,7 +186,7 @@ GROUP_ROWS="${GROUP_ROWS}| وحدة Rust | ${unit_pass:-0} | ${unit_fail:-0} |
 - اختبارات وحدة Rust فشلت"
 
 say "٢ج) الترحيلات على قاعدة فيها بيانات (مش قاعدة فاضية بس)"
-DATA_MIGRATIONS="0041_part2_employees 0042_user_status_op"
+DATA_MIGRATIONS="0041_part2_employees 0042_user_status_op 0048_code_reservations_employee"
 for mig in $DATA_MIGRATIONS; do
   if ! python3 scripts/migration-on-data-check.py "$mig"; then
     FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
@@ -394,6 +394,27 @@ note "استيراد بعطل محقون رجّع ${imp_code:-?}، الموظف�
 - الاستيراد بعطل محقون ساب موظفين"; }
 [ "${imp_before:-x}" = "${imp_after:-y}" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
 - الاستيراد بعطل محقون ساب حجوزات يتيمة"; }
+
+# تصادم كود محقون بعدة صفوف: الاستيراد بيعيد المحاولة وينجح، والعدد بيزيد بعدد الصفوف.
+emp_before2=$(npx wrangler d1 execute gs-payroll-local --local --json \
+  --command "SELECT count(*) AS c FROM employees" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+multi_code=$(curl -s -o /tmp/import-multi.json -w '%{http_code}' -X POST -H "authorization: Bearer $(curl -s -X POST -H 'content-type: application/json' -d '{"mobile":"01000000001","password":"Staging-Pass-1","device_fingerprint":"device-ops-0000000000"}' http://127.0.0.1:$PORT/v1/auth/login | grep -oE '"token": ?"[^"]+"' | cut -d'"' -f4)" \
+  -H 'content-type: application/json' -H 'x-fault: import_code_conflict' \
+  -d '{"rows":[{"name_ar":"موظف تصادم أ","mobile":"01000008801","national_id":"29001011238801","job":"11111111-1111-4111-8111-111111111111","shift":"33333333-3333-4333-8333-333333333333","hired_at":"2026-12-01"},{"name_ar":"موظف تصادم ب","mobile":"01000008802","national_id":"29001011238802","job":"11111111-1111-4111-8111-111111111111","shift":"33333333-3333-4333-8333-333333333333","hired_at":"2026-12-01"},{"name_ar":"موظف تصادم ج","mobile":"01000008803","national_id":"29001011238803","job":"11111111-1111-4111-8111-111111111111","shift":"33333333-3333-4333-8333-333333333333","hired_at":"2026-12-01"}]}' \
+  http://127.0.0.1:$PORT/v1/employees/import)
+emp_after2=$(npx wrangler d1 execute gs-payroll-local --local --json \
+  --command "SELECT count(*) AS c FROM employees" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+imported2=$(grep -oE '"imported": ?[0-9]+' /tmp/import-multi.json 2>/dev/null | grep -oE '[0-9]+' | head -1)
+no_link=$(npx wrangler d1 execute gs-payroll-local --local --json \
+  --command "SELECT count(*) AS c FROM employees e WHERE NOT EXISTS (SELECT 1 FROM employee_code_reservations r WHERE r.employee_id = e.id)" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+note "تصادم محقون بـ٣ صفوف رجّع ${multi_code:-?} والمستورد ${imported2:-?}، الموظفين ${emp_before2:-?}→${emp_after2:-?} (المطلوب 500 و3 و+3)"
+note "موظفين من غير ربط حجز (employee_id): ${no_link:-?} (المطلوب 0)"
+[ "${multi_code:-0}" = "500" ] && [ "${imported2:-0}" = "3" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- تصادم الكود المحقون ما نجحش بعد إعادة المحاولة"; }
+[ "$(( ${emp_after2:-0} - ${emp_before2:-0} ))" = "3" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- عدد الموظفين بعد التصادم المحقون مش +3"; }
+[ "${no_link:-1}" = "0" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- فيه موظف من غير ربط حجز بالـemployee_id"; }
 
 # كل موظف له صف حالة `active` واحد بالظبط، ومفيش موظف من غير سجل.
 no_history=$(npx wrangler d1 execute gs-payroll-local --local --json \

@@ -158,8 +158,11 @@ pub async fn create_employee(mut req: Request, env: &Env, cfg: &Config) -> Resul
         &db,
         vec![
             (
-                "INSERT INTO employee_code_reservations (code) VALUES (?1)",
-                vec![wasm_bindgen::JsValue::from_str(&code)],
+                "INSERT INTO employee_code_reservations (code, employee_id) VALUES (?1, ?2)",
+                vec![
+                    wasm_bindgen::JsValue::from_str(&code),
+                    wasm_bindgen::JsValue::from_str(&employee_id),
+                ],
             ),
             (
                 "INSERT INTO employees (id, code, name_ar, job_id, department, site_id, shift_id,
@@ -1393,8 +1396,11 @@ pub async fn import_employees(mut req: Request, env: &Env, cfg: &Config) -> Resu
                 ],
             ));
             statements.push((
-                "INSERT INTO employee_code_reservations (code) VALUES (?1)",
-                vec![wasm_bindgen::JsValue::from_str(&code)],
+                "INSERT INTO employee_code_reservations (code, employee_id) VALUES (?1, ?2)",
+                vec![
+                    wasm_bindgen::JsValue::from_str(&code),
+                    wasm_bindgen::JsValue::from_str(&employee_id),
+                ],
             ));
         }
         if crate::parts::security::routes::fault(&req, cfg, "employee_tx")? {
@@ -1427,19 +1433,21 @@ pub async fn import_employees(mut req: Request, env: &Env, cfg: &Config) -> Resu
             }
         }
 
-        match run_batch_n(&db, statements).await {
+        match run_batch_raw(&db, statements).await {
             Ok(_) => done = true,
-            Err(error) => {
-                // هل الفشل سببه كود اتاخد في نفس اللحظة؟ لو أيوه نعيد المحاولة بأكواد تانية.
-                let mut conflict = false;
+            Err(text) => {
+                // تصنيف: إعادة المحاولة بس لما الفشل يكون تعارض كود.
+                // أي فشل تاني (بيانات، قيد تاني) بيرجع زي ما هو مش بيتحول لمحاولة جديدة.
+                let code_conflict = text.contains("employee_code_reservations")
+                    || text.contains("UNIQUE constraint failed: employees.code");
+                if !code_conflict {
+                    worker::console_error!("import failed: {text}");
+                    return Err(ApiError::Internal("failed to import employees"));
+                }
                 for code in &codes {
                     if reservation_taken(&db, code).await? {
                         taken.insert(code.clone());
-                        conflict = true;
                     }
-                }
-                if !conflict {
-                    return Err(error);
                 }
             }
         }
@@ -1484,6 +1492,31 @@ async fn resolve(db: &worker::D1Database, table: &str, value: &str) -> Result<Op
 struct ResolvedRow {
     id: String,
     department: String,
+}
+
+/// نفس `run_batch_n` بس بيرجّع نص الخطأ عشان نصنّف سبب الفشل.
+async fn run_batch_raw(
+    db: &worker::D1Database,
+    statements: Vec<(&str, Vec<wasm_bindgen::JsValue>)>,
+) -> Result<Vec<u32>, String> {
+    let mut prepared = Vec::with_capacity(statements.len());
+    for (sql, values) in statements {
+        prepared.push(bound(db, sql, &values).map_err(|error| error.to_string())?);
+    }
+    match db.batch(prepared).await {
+        Ok(results) => Ok(results
+            .into_iter()
+            .map(|result| {
+                result
+                    .meta()
+                    .ok()
+                    .flatten()
+                    .and_then(|meta| meta.changes)
+                    .unwrap_or(0) as u32
+            })
+            .collect()),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 /// هل الكود محجوز؟ بيحدد لو فشل المعاملة سببه تعارض كود (نعيد المحاولة) أو خطأ حقيقي.

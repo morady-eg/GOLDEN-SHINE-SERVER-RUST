@@ -174,3 +174,64 @@ test("بند ١٥: تاريخ بمسافة في الطرفين = 422 في الف
   const body = await res.json();
   assert.ok(body.errors.some((error) => error.field === "hired_at"), JSON.stringify(body.errors));
 });
+
+test("بند ١٦: استيرادين متزامنين بعدة صفوف — مفيش كود مكرر", async () => {
+  const token = await opsToken();
+  const headers = { authorization: `Bearer ${token}` };
+  const payload = await fixture();
+  const template = payload.rows[0];
+  const makeRows = (base) =>
+    Array.from({ length: 3 }, (_, index) => {
+      const serial = String(base + index);
+      return {
+        ...template,
+        name_ar: `موظف متزامن ${serial}`,
+        mobile: `0100007${serial}`,
+        national_id: `2900101777${serial}`,
+        hired_at: "2026-12-01",
+      };
+    });
+
+  const [left, right] = await Promise.all([
+    post("/v1/employees/import", { rows: makeRows(8100) }, headers),
+    post("/v1/employees/import", { rows: makeRows(8200) }, headers),
+  ]);
+  assert.equal(left.status, 201, `الاستيراد الأول فشل: ${left.status}`);
+  assert.equal(right.status, 201, `الاستيراد التاني فشل: ${right.status}`);
+  const codes = [...(await left.json()).employees, ...(await right.json()).employees].map((row) => row.code);
+  assert.equal(codes.length, 6, `عدد الصفوف ${codes.length}`);
+  assert.equal(new Set(codes).size, 6, `أكواد مكررة بين الاستيرادين: ${codes}`);
+});
+
+test("بند ١٦: تصادم كود محقون بعدة صفوف — إعادة المحاولة بتنجح", async () => {
+  const token = await opsToken();
+  const headers = { authorization: `Bearer ${token}`, "x-fault": "import_code_conflict" };
+  const payload = await fixture();
+  const template = payload.rows[0];
+  const rows = Array.from({ length: 3 }, (_, index) => {
+    const serial = String(8300 + index);
+    return {
+      ...template,
+      name_ar: `موظف تصادم ${serial}`,
+      mobile: `0100007${serial}`,
+      national_id: `2900101777${serial}`,
+      hired_at: "2026-12-01",
+    };
+  });
+  const res = await post("/v1/employees/import", { rows }, headers);
+  const body = await res.json();
+  assert.equal(res.status, 201, `التصادم المحقون فشل: ${res.status} ${JSON.stringify(body).slice(0, 200)}`);
+  assert.equal(body.imported, 3, `عدد المستورد ${body.imported}`);
+  const codes = body.employees.map((row) => row.code);
+  assert.equal(new Set(codes).size, 3, `أكواد مكررة: ${codes}`);
+});
+
+test("بند ١٦: تاريخ بمسافة في النهاية = 422", async () => {
+  const token = await opsToken();
+  const payload = await fixture();
+  const row = { ...payload.rows[0], mobile: "01000006704", national_id: "29001011236704", hired_at: "2026-12-01 " };
+  const res = await post("/v1/employees/import", { dry_run: true, rows: [row] }, { authorization: `Bearer ${token}` });
+  assert.equal(res.status, 422, `تاريخ بمسافة في النهاية لازم ٤٢٢: ${res.status}`);
+  const body = await res.json();
+  assert.ok(body.errors.some((error) => error.field === "hired_at"), JSON.stringify(body.errors));
+});

@@ -23,6 +23,10 @@ EXPECTED = {
         "tables": [],
         "columns": [("users", "status_op_id")],
     },
+    "0053_settings_and_rest_days": {
+        "tables": ["rest_days", "rest_day_substitutes"],
+        "columns": [("attendance", "source")],
+    },
     "0041_part2_employees": {
         "tables": ["employee_photos", "employee_profile_events"],
         "columns": [("employees", "mobile_enc"), ("employees", "mobile_hash")],

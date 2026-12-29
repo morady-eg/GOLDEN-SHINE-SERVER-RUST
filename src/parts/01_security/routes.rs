@@ -137,23 +137,7 @@ async fn reserve_attempt(
         .results::<AttemptRow>()
         .map_err(|_| ApiError::Internal("failed to read reserved attempt"))?;
     Ok(rows.into_iter().next().map(|row| row.id))
-}
-
-/// بيلغي جلسة واحدة بتوكنها (بيستخدم في التراجع لو خطوة بعدها فشلت).
-async fn revoke_session(db: &worker::D1Database, token_hash: &str) {
-    run_quiet(
-        db,
-        "UPDATE sessions SET revoked_at = ?1, revoked_reason = 'login_rollback'
-         WHERE token_hash = ?2 AND revoked_at IS NULL",
-        &[
-            wasm_bindgen::JsValue::from_str(&session::now_iso()),
-            wasm_bindgen::JsValue::from_str(token_hash),
-        ],
-    )
-    .await;
-}
-
-/// بينفّذ مجموعة statements في batch واحد (ذري).
+}/// بينفّذ مجموعة statements في batch واحد (ذري).
 async fn run_batch_n(
     db: &worker::D1Database,
     statements: Vec<(&str, Vec<wasm_bindgen::JsValue>)>,
@@ -178,21 +162,7 @@ async fn run_batch_n(
                 .unwrap_or(0) as u32
         })
         .collect())
-}
-
-/// بينفّذ statement وبيتجاهل نتيجتها (للكتابات اللي مش بتفرق معانا).
-async fn run_quiet(db: &worker::D1Database, sql: &str, values: &[wasm_bindgen::JsValue]) {
-    match bound(db, sql, values) {
-        Ok(statement) => {
-            if let Err(error) = statement.run().await {
-                worker::console_error!("side write failed: {error}");
-            }
-        }
-        Err(_) => worker::console_error!("side write bind failed"),
-    }
-}
-
-const MAX_FAILED_PER_ACCOUNT: i64 = 3;
+}const MAX_FAILED_PER_ACCOUNT: i64 = 3;
 const MAX_FAILED_PER_IP: i64 = 20;
 /// حد إصدار أكواد إعادة التعيين لكل رقم في ١٥ دقيقة.
 const MAX_RESET_ISSUES: i64 = 3;
@@ -785,36 +755,7 @@ async fn count_failures(db: &worker::D1Database, column: &str, value: &str) -> i
             -1
         }
     }
-}
-
-async fn record_attempt(
-    db: &worker::D1Database,
-    mobile: &str,
-    user_id: Option<&str>,
-    ip: &str,
-    success: bool,
-    reason: &str,
-) {
-    run_quiet(
-        db,
-        "INSERT INTO login_attempts (mobile, user_id, ip, success, reason)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
-        &[
-            wasm_bindgen::JsValue::from_str(mobile),
-            // NULL مش نص فاضي: العمود مفتاح أجنبي، والنص الفاضي بيكسر الإدخال
-            match user_id {
-                Some(id) => wasm_bindgen::JsValue::from_str(id),
-                None => wasm_bindgen::JsValue::NULL,
-            },
-            wasm_bindgen::JsValue::from_str(ip),
-            wasm_bindgen::JsValue::from_f64(if success { 1.0 } else { 0.0 }),
-            wasm_bindgen::JsValue::from_str(reason),
-        ],
-    )
-    .await;
-}
-
-#[derive(Deserialize)]
+}#[derive(Deserialize)]
 struct CountRow {
     c: i64,
 }
@@ -1349,43 +1290,7 @@ struct AttemptRow {
 #[derive(Deserialize)]
 struct RoleRankRow {
     rank: i64,
-}
-
-/// التدقيق إلزامي للعمليات الحساسة: فشل الكتابة = العملية تفشل.
-/// (حقن العطل `x-fault: audit` بيستخدمه الاختبار عشان يثبت إن ده حاصل فعلاً.)
-async fn audit(
-    req: Option<&Request>,
-    cfg: &Config,
-    db: &worker::D1Database,
-    actor: &str,
-    action: &str,
-    entity: &str,
-    entity_id: &str,
-) -> Result<(), ApiError> {
-    if let Some(req) = req {
-        if fault(req, cfg, "audit")? {
-            return Err(ApiError::Internal("audit write failed"));
-        }
-    }
-    bound(
-        db,
-        "INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id)
-         VALUES (?1, ?2, ?3, ?4)",
-        &[
-            wasm_bindgen::JsValue::from_str(actor),
-            wasm_bindgen::JsValue::from_str(action),
-            wasm_bindgen::JsValue::from_str(entity),
-            wasm_bindgen::JsValue::from_str(entity_id),
-        ],
-    )
-    .map_err(|_| ApiError::Internal("audit bind failed"))?
-    .run()
-    .await
-    .map_err(|_| ApiError::Internal("audit write failed"))?;
-    Ok(())
-}
-
-// ---------------------------------------------------------------------------
+}// ---------------------------------------------------------------------------
 // إعادة تعيين كلمة المرور والأجهزة
 // ---------------------------------------------------------------------------
 

@@ -561,7 +561,7 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
     if device_state.blocked.unwrap_or(0) == 1 {
         return Err(ApiError::Forbidden("الجهاز محظور"));
     }
-    if device_state.status.as_deref() != Some("approved") {
+    if device_state.status.as_deref() != Some("approved") || device_state.approved.unwrap_or(0) != 1 {
         // قرار ٥٦ (بعد تصحيح ٢:١٨ ص): أول جهاز للحساب معتمد تلقائي، وأي جهاز
         // بعده محتاج موافقة مدير التشغيل. بيئة التطوير بس بتعتمد تلقائي
         // عشان الاختبارات ما تحتاجش اعتماد يدوي في كل خطوة.
@@ -838,7 +838,8 @@ pub async fn current_user(env: &Env, token: &str) -> Result<Option<UserRow>, Api
                         WHERE d.id = s.device_id
                           AND d.user_id = s.user_id
                           AND d.approved = 1
-                          AND d.blocked = 0)",
+                          AND d.blocked = 0
+                          AND d.status = 'approved')",
         &[
             wasm_bindgen::JsValue::from_str(&session::sha256_hex(token)),
             wasm_bindgen::JsValue::from_str(&session::now_iso()),
@@ -1472,7 +1473,8 @@ pub async fn reset_password(mut req: Request, env: &Env, cfg: &Config) -> Result
         // من `GET /v1/me/notifications`. لو مفيش جهاز، مفيش كود — مدير التشغيل.
         let has_device = bound(
             &db,
-            "SELECT id FROM devices WHERE user_id = ?1 AND blocked = 0 LIMIT 1",
+            "SELECT id FROM devices WHERE user_id = ?1 AND blocked = 0
+                AND approved = 1 AND status = 'approved' LIMIT 1",
             &[wasm_bindgen::JsValue::from_str(&user.id)],
         )?
         .first::<IdRow>(None)

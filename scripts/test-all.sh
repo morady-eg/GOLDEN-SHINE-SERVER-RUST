@@ -380,7 +380,8 @@ imp_before=$(npx wrangler d1 execute gs-payroll-local --local --json \
 imp_code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "authorization: Bearer $(curl -s -X POST -H 'content-type: application/json' -d '{"mobile":"01000000001","password":"Staging-Pass-1","device_fingerprint":"device-ops-0000000000"}' http://127.0.0.1:$PORT/v1/auth/login | grep -oE '"token": ?"[^"]+"' | cut -d'"' -f4)" \
   -H 'content-type: application/json' -H 'x-fault: employee_tx' \
   -d '{"rows":[{"name_ar":"موظف استيراد عطل","mobile":"01000007766","national_id":"29001011237766","job_id":"11111111-1111-4111-8111-111111111111","shift_id":"33333333-3333-4333-8333-333333333333","hired_at":"2026-12-01"}]}' \
-  http://127.0.0.1:$PORT/v1/employees/import)
+  -o /tmp/import-fault.json http://127.0.0.1:$PORT/v1/employees/import)
+note "رد الاستيراد بعطل: $(head -c 200 /tmp/import-fault.json 2>/dev/null)"
 emp_after=$(npx wrangler d1 execute gs-payroll-local --local --json \
   --command "SELECT count(*) AS c FROM employees" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
 imp_after=$(npx wrangler d1 execute gs-payroll-local --local --json \

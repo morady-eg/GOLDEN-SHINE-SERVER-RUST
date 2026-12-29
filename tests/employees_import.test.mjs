@@ -115,12 +115,12 @@ test("بند ١٤: استيراد ٥٠٠ صف — كل الأكواد مختلف
   const payload = await fixture();
   const template = payload.rows[0];
   const rows = Array.from({ length: 500 }, (_, index) => {
-    const serial = String(4000 + index);
+    const serial = String(7000 + index);
     return {
       ...template,
       name_ar: `موظف استيراد ${serial}`,
-      mobile: `0100004${serial}`,
-      national_id: `2900101123${serial}`,
+      mobile: `0100006${serial}`,
+      national_id: `2900101999${serial}`,
       hired_at: "2026-12-01",
     };
   });

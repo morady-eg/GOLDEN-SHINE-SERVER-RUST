@@ -76,14 +76,10 @@ const FAULT_NAMES: &[&str] = &[
     "device_notify",
 ];
 
-/// طول كلمة المرور الأدنى: من الإعدادات، محصور بين ١٢ و١٢٨. أي قيمة غلط بترجع للأرضية.
-async fn password_min_length(env: &Env) -> i64 {
-    let value = settings_int(env, "security.password_min_length", PASSWORD_MIN_LENGTH).await;
-    if value < PASSWORD_MIN_LENGTH || value > PASSWORD_MAX_LENGTH {
-        worker::console_error!("password_min_length out of range: {value}");
-        return PASSWORD_MIN_LENGTH;
-    }
-    value
+/// طول كلمة المرور الأدنى: من الإعدادات بس. القيمة الناقصة أو الخارجة عن حدودها
+/// (`min_value`/`max_value` في القاعدة) = ٥٠٠ — مفيش قيمة افتراضية مخبّية في الكود.
+async fn password_min_length(env: &Env) -> Result<i64, ApiError> {
+    crate::parts::attendance::settings::int_setting_checked(env, "security.password_min_length").await
 }
 
 /// حجز محاولة **قبل** التحقق، في جملة واحدة ذرية.
@@ -96,6 +92,7 @@ async fn reserve_attempt(
     ip: &str,
     reason: &str,
     account_limit: i64,
+    ip_limit: i64,
 ) -> Result<Option<i64>, ApiError> {
     let since = session::iso_after_minutes(-15);
     let statement = bound(
@@ -117,7 +114,7 @@ async fn reserve_attempt(
             wasm_bindgen::JsValue::from_str(reason),
             wasm_bindgen::JsValue::from_str(&since),
             wasm_bindgen::JsValue::from_f64(account_limit as f64),
-            wasm_bindgen::JsValue::from_f64(MAX_FAILED_PER_IP as f64),
+            wasm_bindgen::JsValue::from_f64(ip_limit as f64),
         ],
     )
     .map_err(|_| ApiError::Internal("failed to reserve attempt"))?;
@@ -153,12 +150,7 @@ pub(crate) async fn run_batch_n(
                 .unwrap_or(0) as u32
         })
         .collect())
-}const MAX_FAILED_PER_ACCOUNT: i64 = 3;
-const MAX_FAILED_PER_IP: i64 = 20;
-/// حد إصدار أكواد إعادة التعيين لكل رقم في ١٥ دقيقة.
-const MAX_RESET_ISSUES: i64 = 3;
-const PASSWORD_MIN_LENGTH: i64 = 12;
-const PASSWORD_MAX_LENGTH: i64 = 128;
+}
 
 #[derive(Deserialize)]
 struct LoginBody {
@@ -321,7 +313,7 @@ pub async fn bootstrap(mut req: Request, env: &Env, cfg: &Config) -> Result<Resp
         .json()
         .await
         .map_err(|_| ApiError::Validation("بيانات التأسيس غير صحيحة"))?;
-    let min_length = password_min_length(env).await;
+    let min_length = password_min_length(env).await?;
     if (body.password.chars().count() as i64) < min_length {
         return Err(ApiError::Validation("كلمة المرور قصيرة"));
     }
@@ -419,7 +411,8 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
         None,
         &ip,
         "login",
-        MAX_FAILED_PER_ACCOUNT,
+        crate::parts::attendance::settings::int_setting_checked(env, "security.max_failed_attempts_account").await?,
+        crate::parts::attendance::settings::int_setting_checked(env, "security.max_failed_attempts_ip").await?,
     )
     .await?
     .ok_or(ApiError::TooManyRequests)?;
@@ -607,7 +600,10 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
     let permissions = permissions_for(env, &user.id).await?;
 
     let token = session::random_token()?;
-    let expires_at = session::iso_after_hours(session::LONG_SESSION_HOURS);
+    // مدة الجلسة من الإعدادات: سنين × ٣٦٥ يوم × ٢٤ ساعة (تحويل وحدات، مش قاعدة شغل).
+    let session_years =
+        crate::parts::attendance::settings::int_setting_checked(env, "security.session_max_years").await?;
+    let expires_at = session::iso_after_hours(session_years * 365 * 24);
     let session_id = session::uuid_like()?;
     let notification_id = session::uuid_like()?;
 
@@ -944,7 +940,7 @@ pub async fn change_password(mut req: Request, env: &Env, cfg: &Config) -> Resul
         return Err(ApiError::Unauthorized);
     }
 
-    let min_length = password_min_length(env).await;
+    let min_length = password_min_length(env).await?;
     if (body.new_password.chars().count() as i64) < min_length {
         return Err(ApiError::Validation("كلمة المرور الجديدة قصيرة"));
     }
@@ -1065,7 +1061,7 @@ pub async fn create_user(mut req: Request, env: &Env, cfg: &Config) -> Result<Re
         .await
         .map_err(|_| ApiError::Validation("بيانات المستخدم غير صحيحة"))?;
 
-    let min_length = password_min_length(env).await;
+    let min_length = password_min_length(env).await?;
     if (body.password.chars().count() as i64) < min_length {
         return Err(ApiError::Validation("كلمة المرور قصيرة"));
     }
@@ -1494,7 +1490,8 @@ pub async fn reset_password(mut req: Request, env: &Env, cfg: &Config) -> Result
             Some(&user.id),
             "",
             "reset_issue",
-            MAX_RESET_ISSUES,
+            crate::parts::attendance::settings::int_setting_checked(env, "security.reset_codes_per_window").await?,
+            crate::parts::attendance::settings::int_setting_checked(env, "security.max_failed_attempts_ip").await?,
         )
         .await?;
         if reserved.is_none() {
@@ -1602,7 +1599,7 @@ pub async fn reset_password_confirm(mut req: Request, env: &Env, cfg: &Config) -
         .map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
 
     // ١) التحقق من كل المدخلات **قبل** أي استهلاك للكود.
-    let min_length = password_min_length(env).await;
+    let min_length = password_min_length(env).await?;
     if (body.new_password.chars().count() as i64) < min_length {
         return Err(ApiError::Validation("كلمة المرور الجديدة قصيرة"));
     }
@@ -1623,7 +1620,8 @@ pub async fn reset_password_confirm(mut req: Request, env: &Env, cfg: &Config) -
         None,
         "",
         "reset_confirm",
-        MAX_FAILED_PER_ACCOUNT,
+        crate::parts::attendance::settings::int_setting_checked(env, "security.max_failed_attempts_account").await?,
+        crate::parts::attendance::settings::int_setting_checked(env, "security.max_failed_attempts_ip").await?,
     )
     .await?;
     let reserved = match reserved {

@@ -23,6 +23,10 @@ EXPECTED = {
         "tables": [],
         "columns": [("users", "status_op_id")],
     },
+    "0054_settings_ranges_and_site_switch": {
+        "tables": [],
+        "columns": [("settings", "min_value"), ("settings", "max_value")],
+    },
     "0053_settings_and_rest_days": {
         "tables": ["rest_days", "rest_day_substitutes"],
         "columns": [("attendance", "source")],

@@ -213,7 +213,7 @@ GROUP_ROWS="${GROUP_ROWS}| وحدة Rust | ${unit_pass:-0} | ${unit_fail:-0} |
 - اختبارات وحدة Rust فشلت"
 
 say "٢ج) الترحيلات على قاعدة فيها بيانات (مش قاعدة فاضية بس)"
-DATA_MIGRATIONS="0041_part2_employees 0042_user_status_op 0048_code_reservations_employee 0049_site_group_one_per_site 0050_site_close_op 0051_approval_requests 0052_final_keys_min_rank 0053_settings_and_rest_days"
+DATA_MIGRATIONS="0041_part2_employees 0042_user_status_op 0048_code_reservations_employee 0049_site_group_one_per_site 0050_site_close_op 0051_approval_requests 0052_final_keys_min_rank 0053_settings_and_rest_days 0054_settings_ranges_and_site_switch"
 for mig in $DATA_MIGRATIONS; do
   if ! python3 scripts/migration-on-data-check.py "$mig"; then
     FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES

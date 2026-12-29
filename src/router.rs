@@ -100,6 +100,15 @@ fn override_scope(path: &str) -> Option<(String, String)> {
     Some((scope_type.to_string(), scope_id.to_string()))
 }
 
+/// `/v1/settings/<key>` — مفتاح الإعداد.
+fn setting_key(path: &str) -> Option<String> {
+    let rest = path.strip_prefix("/v1/settings/")?;
+    if rest.is_empty() || rest.contains('/') {
+        return None;
+    }
+    Some(rest.to_string())
+}
+
 /// `/v1/approvals/<id>/<action>`.
 fn approval_action(path: &str) -> Option<(&'static str, String)> {
     let rest = path.strip_prefix("/v1/approvals/")?;
@@ -223,7 +232,8 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         "/v1/sites" | "/v1/shifts" | "/v1/site-groups" => &["GET", "POST"],
         "/v1/attendance-rules" => &["GET", "PATCH"],
         "/v1/attendance-rules/effective" | "/v1/attendance-rules/window" => &["GET"],
-        "/v1/permissions" | "/v1/roles" | "/v1/approvals" => &["GET"],
+        "/v1/permissions" | "/v1/roles" | "/v1/approvals" | "/v1/settings" => &["GET"],
+        _ if setting_key(&path).is_some() => &["PUT"],
         _ if approval_action(&path).is_some() => &["POST"],
         _ if role_permissions_code(&path).is_some() => &["PUT"],
         _ if override_scope(&path).is_some() => &["PUT", "DELETE"],
@@ -316,6 +326,11 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         "/v1/permissions" => crate::parts::attendance::permissions::list_permissions(&req, env).await,
         "/v1/roles" => crate::parts::attendance::permissions::list_roles(&req, env).await,
         "/v1/approvals" => crate::parts::attendance::approvals::list_requests(&req, env).await,
+        "/v1/settings" => crate::parts::attendance::settings::list_settings(&req, env).await,
+        _ if setting_key(&path).is_some() => {
+            let key = setting_key(&path).unwrap_or_default();
+            crate::parts::attendance::settings::update_setting(req, env, &key).await
+        }
         _ if approval_action(&path).is_some() => {
             let (action, id) = approval_action(&path).unwrap_or_default();
             if action == "approve" {

@@ -1704,7 +1704,7 @@ pub async fn block_device(req: Request, env: &Env, cfg: &Config, device_id: &str
         &db,
         vec![
             (
-                "UPDATE devices SET blocked = 1, last_seen_at = ?1 WHERE id = ?2",
+                "UPDATE devices SET blocked = 1, last_seen_at = ?1 WHERE id = ?2 AND blocked = 0",
                 vec![
                     wasm_bindgen::JsValue::from_str(&now),
                     wasm_bindgen::JsValue::from_str(device_id),
@@ -1720,7 +1720,8 @@ pub async fn block_device(req: Request, env: &Env, cfg: &Config, device_id: &str
             ),
             (
                 "INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id)
-                 VALUES (?1, 'device.block', 'device', ?2)",
+                 SELECT ?1, 'device.block', 'device', ?2
+                 WHERE EXISTS (SELECT 1 FROM devices WHERE id = ?2 AND blocked = 1)",
                 vec![
                     wasm_bindgen::JsValue::from_str(&actor.id),
                     wasm_bindgen::JsValue::from_str(device_id),
@@ -1860,7 +1861,7 @@ pub async fn approve_device(
             (
                 "INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, old_value, new_value)
                  SELECT ?1, 'device.approved', 'device', ?2, 'pending', 'approved'
-                 WHERE EXISTS (SELECT 1 FROM devices WHERE id = ?2 AND approved = 1)",
+                 WHERE EXISTS (SELECT 1 FROM devices WHERE id = ?2 AND approved = 1 AND blocked = 0 AND status = 'approved')",
                 vec![
                     wasm_bindgen::JsValue::from_str(&actor.id),
                     wasm_bindgen::JsValue::from_str(device_id),

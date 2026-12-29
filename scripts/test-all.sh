@@ -132,7 +132,9 @@ ensure_snippets() {
   done
   if [ "$missing" = "1" ]; then
     rm -rf /tmp/wb-fix
-    "$WASM_BINDGEN_BIN" --target bundler --out-dir /tmp/wb-fix build/index_bg.wasm >/dev/null 2>&1
+    # بنولّد من مخرَج cargo نفسه (قبل wasm-opt)، لأنه اللي بيطلّع كل ملفات الـsnippet.
+    "$WASM_BINDGEN_BIN" --target bundler --out-dir /tmp/wb-fix \
+      target/wasm32-unknown-unknown/release/gs_payroll_server.wasm >/dev/null 2>&1
     cp -a /tmp/wb-fix/snippets/. build/snippets/ 2>/dev/null
     note "ملفات snippet ناقصة: اتعاد توليدها"
   fi
@@ -144,7 +146,8 @@ say "٢) بناء الإصدار (مع ميزة حقن الأعطال للاخت
 rm -rf build
 # لازم نضمن إن البناء اتعاد بميزة حقن الأعطال: لو كان فيه بناء سابق من غير الميزة،
 # cargo ساعات بيعتبره طازج والاختبارات بتفشل كلها لأن الهيدر ما بيعملش حاجة.
-touch src/lib.rs
+# (بنمسح آرتيفاكت الحزمة بدل لمس الملف: لمس الملف على الفوليوم ده ساعات بيخليه مقروء كـNUL)
+cargo clean -p gs-payroll-server >/dev/null 2>&1 || true
 worker-build --release --features fault-injection >/tmp/build.log 2>&1 || { tail -20 /tmp/build.log; exit 1; }
 ensure_snippets
 FAULT_COUNT=$(strings build/index_bg.wasm | grep -c 'x-fault')

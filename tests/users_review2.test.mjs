@@ -341,3 +341,49 @@ test("خروج متزامن: تدقيق واحد بس وتوكن بيترفض ب
   const after = await fetch(`${BASE}/v1/me/permissions`, { headers: { authorization: `Bearer ${session}` } });
   assert.equal(after.status, 401);
 });
+
+test("فشل محقون جوه معاملة إعادة التعيين ما بيسيبش استهلاك ولا تغيير", async () => {
+  const token = await opsToken();
+  await post("/v1/users", { mobile: "01000000301", role_code: "employee", password: "Employee-Pass-1" },
+    { authorization: `Bearer ${token}` });
+
+  const reset = await (await post("/v1/auth/reset", { mobile: "01000000301" })).json();
+  assert.equal(typeof reset.dev_code, "string", "كود التطوير لازم يرجع في بيئة الاختبار");
+
+  // عطل جوه الـbatch: التدقيق بيفشل، فالمعاملة كلها بتتلغي.
+  const faulty = await post("/v1/auth/reset/confirm", {
+    mobile: "01000000301", code: reset.dev_code, new_password: "Brand-New-Pass-9",
+  }, { "x-fault": "audit" });
+  assert.equal(faulty.status, 500, "الفشل المحقون لازم يظهر كخطأ مش نجاح");
+
+  // الكود لسه صالح: الاستهلاك اتلغى مع المعاملة.
+  const after = await post("/v1/auth/reset/confirm", {
+    mobile: "01000000301", code: reset.dev_code, new_password: "Brand-New-Pass-9",
+  });
+  assert.equal(after.status, 200, "الكود لازم يفضل صالح بعد فشل المعاملة");
+});
+
+test("نفس الكود مرتين في نفس اللحظة: واحد بس بيفوز", async () => {
+  const token = await opsToken();
+  await post("/v1/users", { mobile: "01000000302", role_code: "employee", password: "Employee-Pass-1" },
+    { authorization: `Bearer ${token}` });
+
+  const reset = await (await post("/v1/auth/reset", { mobile: "01000000302" })).json();
+  const both = await Promise.all([
+    post("/v1/auth/reset/confirm", { mobile: "01000000302", code: reset.dev_code, new_password: "First-Wins-Pass-9" }),
+    post("/v1/auth/reset/confirm", { mobile: "01000000302", code: reset.dev_code, new_password: "Second-Wins-Pass-9" }),
+  ]);
+  const codes = both.map((res) => res.status).sort();
+  assert.deepEqual(codes, [200, 422], `النتايج كانت ${codes}`);
+
+  const winner = both[0].status === 200 ? "First-Wins-Pass-9" : "Second-Wins-Pass-9";
+  const loser = winner === "First-Wins-Pass-9" ? "Second-Wins-Pass-9" : "First-Wins-Pass-9";
+  const ok = await post("/v1/auth/login", {
+    mobile: "01000000302", password: winner, device_fingerprint: "device-reset7-302-00001",
+  });
+  assert.equal(ok.status, 200, "كلمة المرور بتاعة الطلب الناجح لازم تشتغل");
+  const bad = await post("/v1/auth/login", {
+    mobile: "01000000302", password: loser, device_fingerprint: "device-reset7-302-00002",
+  });
+  assert.equal(bad.status, 401, "كلمة المرور بتاعة الطلب الخسران ممنوعة");
+});

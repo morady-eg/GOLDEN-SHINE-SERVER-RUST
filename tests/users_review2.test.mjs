@@ -321,3 +321,23 @@ test("كود إعادة التعيين بيوصل للموظف كإشعار جو
   });
   assert.equal(confirm.status, 200, "الكود اللي وصل في الإشعار لازم يشتغل");
 });
+
+test("خروج متزامن: تدقيق واحد بس وتوكن بيترفض بعدها", async () => {
+  const token = await opsToken();
+  await makeUser(token, "01000000109");
+  const login = await post("/v1/auth/login", {
+    mobile: "01000000109", password: "Employee-Pass-1", device_fingerprint: "device-logout2-00000001",
+  });
+  assert.equal(login.status, 200);
+  const session = (await login.json()).token;
+
+  const both = await Promise.all([
+    fetch(`${BASE}/v1/auth/logout`, { method: "POST", headers: { authorization: `Bearer ${session}` } }),
+    fetch(`${BASE}/v1/auth/logout`, { method: "POST", headers: { authorization: `Bearer ${session}` } }),
+  ]);
+  const codes = both.map((res) => res.status).sort();
+  assert.deepEqual(codes, [200, 401], `النتايج كانت ${codes}`);
+
+  const after = await fetch(`${BASE}/v1/me/permissions`, { headers: { authorization: `Bearer ${session}` } });
+  assert.equal(after.status, 401);
+});

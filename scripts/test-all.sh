@@ -176,6 +176,12 @@ note "حسابات عندها أكتر من جلسة نشطة: ${multi:-?} (ال
 [ "${multi:-1}" = "0" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
 - فيه حساب عنده أكتر من جلسة نشطة"; }
 
+duplog=$(npx wrangler d1 execute gs-payroll-local --local --json \
+  --command "SELECT count(*) AS c FROM (SELECT entity_id FROM audit_log WHERE action = 'auth.logout' GROUP BY entity_id HAVING count(*) > 1)" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+note "جلسات اتسجل لها خروج أكتر من مرة: ${duplog:-?} (المطلوب 0)"
+[ "${duplog:-1}" = "0" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- تدقيق خروج مكرر"; }
+
 notif=$(npx wrangler d1 execute gs-payroll-local --local --json \
   --command "SELECT count(*) AS c FROM notifications WHERE kind = 'device_new_login'" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
 note "إشعارات دخول جهاز جديد لمدير التشغيل: ${notif:-?} (المطلوب >= 1)"

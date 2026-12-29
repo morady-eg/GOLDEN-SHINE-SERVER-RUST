@@ -508,11 +508,14 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
         // جديد بيلغي القديم» لحد ما يبقى فيه مسار اعتماد للموظف.
         // قرار ٥٦: أول جهاز للحساب معتمد تلقائي، وأي جهاز بعده محتاج موافقة
         // مدير التشغيل. في بيئة التطوير بس بنعتمد تلقائي عشان الاختبارات.
-        "INSERT INTO devices (id, user_id, fingerprint, name, platform, approved)
+        "INSERT INTO devices (id, user_id, fingerprint, name, platform, approved, status)
          SELECT ?1, ?2, ?3, ?4, ?5,
                 CASE WHEN ?7 = 'production'
                        AND EXISTS (SELECT 1 FROM devices WHERE user_id = ?2)
-                     THEN 0 ELSE 1 END
+                     THEN 0 ELSE 1 END,
+                CASE WHEN ?7 = 'production'
+                       AND EXISTS (SELECT 1 FROM devices WHERE user_id = ?2)
+                     THEN 'pending' ELSE 'approved' END
          ON CONFLICT(user_id, fingerprint) DO UPDATE SET last_seen_at = ?6
          RETURNING id",
         &[
@@ -539,7 +542,7 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
     // الجهاز بيتفحص فعليًا: محظور أو مش معتمد = مفيش جلسة.
     let device_state = bound(
         &db,
-        "SELECT approved, blocked, first_seen_at, last_seen_at FROM devices WHERE id = ?1",
+        "SELECT approved, blocked, status FROM devices WHERE id = ?1",
         &[wasm_bindgen::JsValue::from_str(&device_id)],
     )?
     .first::<DeviceState>(None)
@@ -547,11 +550,11 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
     .map_err(|_| ApiError::Internal("failed to read device state"))?
     .ok_or(ApiError::Internal("device row missing"))?;
     // جهاز جديد = الصف اتعمل دلوقتي (created_at = last_seen_at).
-    let is_new_device = device_state.first_seen_at == device_state.last_seen_at;
+    let is_new_device = device_state.status.as_deref() == Some("pending");
     if device_state.blocked.unwrap_or(0) == 1 {
         return Err(ApiError::Forbidden("الجهاز محظور"));
     }
-    if device_state.approved.unwrap_or(0) != 1 {
+    if device_state.status.as_deref() != Some("approved") {
         // قرار ٥٦ (بعد تصحيح ٢:١٨ ص): أول جهاز للحساب معتمد تلقائي، وأي جهاز
         // بعده محتاج موافقة مدير التشغيل. بيئة التطوير بس بتعتمد تلقائي
         // عشان الاختبارات ما تحتاجش اعتماد يدوي في كل خطوة.
@@ -642,15 +645,9 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
     .await;
 
     // نجاح: نفس صف المحاولة بيتحوّل لنجاح (مش صف جديد).
-    if fault(&req, cfg, "audit")? {
-        revoke_session(&db, &session::sha256_hex(&token)).await;
-        return Err(ApiError::Internal("audit write failed"));
-    }
     let notification_id = session::uuid_like()?;
     // تسجيل النجاح + سطر التدقيق في معاملة واحدة.
-    let session_outcome = run_batch_n(
-        &db,
-        vec![
+    let mut login_statements: Vec<(&str, Vec<wasm_bindgen::JsValue>)> = vec![
             (
                 "UPDATE login_attempts SET success = 1, reason = 'ok' WHERE id = ?1",
                 vec![wasm_bindgen::JsValue::from_f64(attempt_id as f64)],
@@ -660,8 +657,15 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
                  VALUES (?1, 'auth.login', 'user', ?1)",
                 vec![wasm_bindgen::JsValue::from_str(&user.id)],
             ),
-        ],
-    );
+        ];
+    if fault(&req, cfg, "audit")? {
+        // عطل **جوه** المعاملة: بيخلّي الـbatch يفشل، فالجلسة بتتلغي معاه.
+        login_statements.push((
+            "INSERT INTO audit_log (actor_user_id, action) VALUES (NULL, NULL)",
+            Vec::new(),
+        ));
+    }
+    let session_outcome = run_batch_n(&db, login_statements);
     // جهاز جديد (اتعمل دلوقتي): حدث تدقيق + إشعار لمدير التشغيل.
     let session_outcome = match session_outcome.await {
         Err(error) => Err(error),
@@ -669,19 +673,11 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
             &db,
             vec![
                 (
-                    "INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, old_value, new_value)
-                     VALUES (?1, 'device.new_login', 'device', ?2, 'none', 'login')",
-                    vec![
-                        wasm_bindgen::JsValue::from_str(&user.id),
-                        wasm_bindgen::JsValue::from_str(&device_id),
-                    ],
-                ),
-                (
                     "INSERT INTO notifications (id, user_id, kind, title_ar, body_ar, data_json, dedupe_key)
                      SELECT ?5, u.id, 'device_new_login',
                             'دخول من جهاز جديد',
-                            'الموظف ' || ?3 || ' دخل من جهاز جديد الساعة ' || ?4,
-                            '{}',
+                            'الموظف ' || ?3 || ' دخل من جهاز جديد (' || ?6 || ' / ' || ?7 || ') الساعة ' || ?4,
+                            ?8,
                             'device_new:' || ?2 || ':' || substr(?4, 1, 10)
                        FROM users u JOIN roles r ON r.id = u.role_id
                       WHERE r.code = 'ops'",
@@ -691,6 +687,14 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
                         wasm_bindgen::JsValue::from_str(&user.mobile),
                         wasm_bindgen::JsValue::from_str(&session::now_iso()),
                         wasm_bindgen::JsValue::from_str(&notification_id),
+                        wasm_bindgen::JsValue::from_str(body.device_name.as_deref().unwrap_or("جهاز")),
+                        wasm_bindgen::JsValue::from_str(body.platform.as_deref().unwrap_or("android")),
+                        wasm_bindgen::JsValue::from_str(&format!(
+                            "{{\"device_id\":\"{}\",\"name\":\"{}\",\"platform\":\"{}\"}}",
+                            device_id,
+                            body.device_name.as_deref().unwrap_or(""),
+                            body.platform.as_deref().unwrap_or("android")
+                        )),
                     ],
                 ),
             ],
@@ -1042,9 +1046,19 @@ pub async fn create_user(mut req: Request, env: &Env, cfg: &Config) -> Result<Re
     let stored = hash::hash_password(&pepper, &body.password, hash::ITERATIONS)?;
     let user_id = session::uuid_like()?;
 
-    if fault(&req, cfg, "audit")? {
-        return Err(ApiError::Internal("audit write failed"));
+    let taken = bound(
+        &db,
+        "SELECT id FROM users WHERE mobile = ?1",
+        &[wasm_bindgen::JsValue::from_str(&body.mobile)],
+    )?
+    .first::<IdRow>(None)
+    .await
+    .map_err(|_| ApiError::Internal("failed to check mobile"))?
+    .is_some();
+    if taken {
+        return Err(ApiError::Conflict("رقم الموبايل مستخدم بالفعل"));
     }
+
     run_batch_n(
         &db,
         vec![(
@@ -1073,10 +1087,16 @@ pub async fn create_user(mut req: Request, env: &Env, cfg: &Config) -> Result<Re
                 wasm_bindgen::JsValue::from_str(&actor.id),
                 wasm_bindgen::JsValue::from_str(&user_id),
             ],
-        )],
+        ),
+        if fault(&req, cfg, "audit")? {
+            // عطل جوه المعاملة: المستخدم ما بيتعملش خالص.
+            ("INSERT INTO audit_log (actor_user_id, action) VALUES (NULL, NULL)", Vec::new())
+        } else {
+            ("SELECT 1", Vec::new())
+        }],
     )
     .await
-    .map_err(|_| ApiError::Conflict("رقم الموبايل مستخدم بالفعل"))?;
+    .map_err(|_| ApiError::Internal("failed to create user"))?;
     http::json(&CreatedView { user_id }, 201)
 }
 
@@ -1282,8 +1302,7 @@ struct IdRow {
 struct DeviceState {
     approved: Option<i64>,
     blocked: Option<i64>,
-    first_seen_at: Option<String>,
-    last_seen_at: Option<String>,
+    status: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1608,6 +1627,12 @@ pub async fn reset_password_confirm(mut req: Request, env: &Env, cfg: &Config) -
                 "UPDATE login_attempts SET success = 1, reason = 'ok' WHERE id = ?1",
                 vec![wasm_bindgen::JsValue::from_f64(reserved as f64)],
             ),
+            if fault(&req, cfg, "audit")? {
+                // عطل جوه المعاملة: بيفشّل الـbatch كله، فمفيش استهلاك ولا تغيير.
+                ("INSERT INTO audit_log (actor_user_id, action) VALUES (NULL, NULL)", Vec::new())
+            } else {
+                ("SELECT 1", Vec::new())
+            },
         ],
     )
     .await?;
@@ -1865,12 +1890,12 @@ pub async fn approve_device(
         &db,
         vec![
             (
-                "UPDATE devices SET approved = 1 WHERE id = ?1 AND blocked = 0",
+                "UPDATE devices SET approved = 1, status = 'approved' WHERE id = ?1 AND blocked = 0",
                 vec![wasm_bindgen::JsValue::from_str(device_id)],
             ),
             (
                 "INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, old_value, new_value)
-                 SELECT ?1, 'device.approve', 'device', ?2, 'approved:0', 'approved:1'
+                 SELECT ?1, 'device.new_login', 'device', ?2, 'pending', 'approved'
                  WHERE EXISTS (SELECT 1 FROM devices WHERE id = ?2 AND approved = 1)",
                 vec![
                     wasm_bindgen::JsValue::from_str(&actor.id),

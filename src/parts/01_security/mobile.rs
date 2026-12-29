@@ -36,6 +36,12 @@ pub fn normalize(input: &str) -> Result<String, ApiError> {
     Ok(local)
 }
 
+/// البصمة الحتمية للموبايل: نفس الرقم = نفس البصمة مهما كان شكله.
+pub fn blind_index(env: &worker::Env, input: &str) -> Result<String, ApiError> {
+    let normalized = normalize(input)?;
+    crate::parts::security::field_crypto::blind_index(env, &normalized)
+}
+
 #[cfg(test)]
 mod tests {
     use super::normalize;

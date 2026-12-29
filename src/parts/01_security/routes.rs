@@ -1264,6 +1264,14 @@ struct IdRow {
 }
 
 #[derive(Deserialize)]
+struct MobileRow {
+    id: String,
+    mobile: String,
+}
+
+
+
+#[derive(Deserialize)]
 struct LeftoverRow {
     sessions_left: Option<i64>,
     codes_left: Option<i64>,
@@ -1981,4 +1989,84 @@ pub async fn my_notifications(req: Request, env: &Env) -> Result<Response, ApiEr
         out.push(NotificationView { data, ..row });
     }
     http::json(&out, 200)
+}
+
+/// `POST /v1/admin/backfill-mobile-index` — تعبئة بصمة الموبايل لكل صف موجود.
+/// بعد ما البحث يبقى على البصمة، صف من غير بصمة = حساب بيتقفل.
+pub async fn backfill_mobile_index(req: &Request, env: &Env) -> Result<Response, ApiError> {
+    require_admin_token(req, env)?;
+    let db = env
+        .d1("DB")
+        .map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
+
+    let rows = bound(
+        &db,
+        "SELECT id, mobile FROM users WHERE mobile_hash IS NULL LIMIT 1000",
+        &[],
+    )?
+    .all()
+    .await
+    .map_err(|_| ApiError::Internal("failed to read users"))?
+    .results::<MobileRow>()
+    .map_err(|_| ApiError::Internal("failed to decode users"))?;
+
+    let total = rows.len() as u32;
+    let mut filled = 0u32;
+    let mut failed: Vec<serde_json::Value> = Vec::new();
+    for row in rows {
+        match crate::parts::security::mobile::blind_index(env, &row.mobile) {
+            Ok(index) => {
+                bound(
+                    &db,
+                    "UPDATE users SET mobile_hash = ?1 WHERE id = ?2 AND mobile_hash IS NULL",
+                    &[
+                        wasm_bindgen::JsValue::from_str(&index),
+                        wasm_bindgen::JsValue::from_str(&row.id),
+                    ],
+                )?
+                .run()
+                .await
+                .map_err(|_| ApiError::Internal("failed to write mobile hash"))?;
+                filled += 1;
+            }
+            Err(_) => failed.push(serde_json::json!({ "id": row.id, "reason": "mobile_invalid" })),
+        }
+    }
+
+    let remaining = bound(
+        &db,
+        "SELECT count(*) AS c FROM users WHERE mobile_hash IS NULL",
+        &[],
+    )?
+    .first::<CountRow>(None)
+    .await
+    .map_err(|_| ApiError::Internal("failed to count users"))?
+    .map(|row| row.c)
+    .unwrap_or(-1);
+
+    http::json(
+        &serde_json::json!({
+            "total": total,
+            "filled": filled,
+            "failed": failed,
+            "remaining_without_hash": remaining,
+        }),
+        200,
+    )
+}
+
+fn require_admin_token(req: &Request, env: &Env) -> Result<(), ApiError> {
+    let expected = env
+        .secret("MIGRATE_TOKEN")
+        .map(|value| value.to_string())
+        .map_err(|_| ApiError::Forbidden("admin token is not configured"))?;
+    let provided = req
+        .headers()
+        .get("x-migrate-token")
+        .map_err(|_| ApiError::Internal("failed to read admin header"))?
+        .unwrap_or_default();
+    if !crate::secure::ct_eq(&provided, &expected) {
+        return Err(ApiError::Forbidden("bad admin token"));
+    }
+    Ok(())
 }

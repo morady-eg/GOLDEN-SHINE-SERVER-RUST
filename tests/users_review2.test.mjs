@@ -387,3 +387,16 @@ test("نفس الكود مرتين في نفس اللحظة: واحد بس بي�
   });
   assert.equal(bad.status, 401, "كلمة المرور بتاعة الطلب الخسران ممنوعة");
 });
+
+test("تعبئة بصمة الموبايل: كل حساب بياخد بصمة ومفيش صف فاضل", async () => {
+  const token = await opsToken();
+  await post("/v1/users", { mobile: "01000000321", role_code: "employee", password: "Employee-Pass-1" },
+    { authorization: `Bearer ${token}` });
+
+  const res = await post("/v1/admin/backfill-mobile-index", {}, { "x-migrate-token": MIGRATE });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.deepEqual(body.failed, [], `صفوف فشلت: ${JSON.stringify(body.failed)}`);
+  assert.ok(body.filled >= 1, `مفيش صفوف اتعبت (${JSON.stringify(body)})`);
+  assert.equal(body.remaining_without_hash, 0, "لسه فيه حسابات من غير بصمة");
+});

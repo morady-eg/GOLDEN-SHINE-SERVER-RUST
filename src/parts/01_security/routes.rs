@@ -348,19 +348,32 @@ pub async fn bootstrap(mut req: Request, env: &Env, cfg: &Config) -> Result<Resp
 
     // جملة واحدة ذرية: صف الحجز + بيانات أول مستخدم، وtrigger هو اللي بيعمل المستخدم.
     // لو الإدخال فشل: مفيش حجز ومفيش مستخدم. لو نجح: الاتنين موجودين. مفيش حالة وسط.
-    let claimed = bound(
+    // بصمة الرقم بتتحسب هنا وبتتكتب في نفس المعاملة اللي بتعمل المستخدم (الـtrigger)،
+    // فأول حساب في النظام بيبقى له بصمة من لحظة الإنشاء، مش محتاج تعبئة لاحقة.
+    let mobile_index = mobile::blind_index(env, &body.mobile)?;
+    let claimed = run_batch_n(
         &db,
-        "INSERT INTO system_bootstrap (id, user_id, mobile, password_hash, password_salt, iterations)
-         VALUES (1, ?1, ?2, ?3, ?4, ?5)",
-        &[
-            wasm_bindgen::JsValue::from_str(&user_id),
-            wasm_bindgen::JsValue::from_str(&body.mobile),
-            wasm_bindgen::JsValue::from_str(&stored.hash_hex),
-            wasm_bindgen::JsValue::from_str(&stored.salt_hex),
-            wasm_bindgen::JsValue::from_f64(stored.iterations as f64),
+        vec![
+            (
+                "INSERT INTO system_bootstrap (id, user_id, mobile, password_hash, password_salt, iterations)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5)",
+                vec![
+                    wasm_bindgen::JsValue::from_str(&user_id),
+                    wasm_bindgen::JsValue::from_str(&body.mobile),
+                    wasm_bindgen::JsValue::from_str(&stored.hash_hex),
+                    wasm_bindgen::JsValue::from_str(&stored.salt_hex),
+                    wasm_bindgen::JsValue::from_f64(stored.iterations as f64),
+                ],
+            ),
+            (
+                "UPDATE users SET mobile_hash = ?1 WHERE id = ?2 AND mobile_hash IS NULL",
+                vec![
+                    wasm_bindgen::JsValue::from_str(&mobile_index),
+                    wasm_bindgen::JsValue::from_str(&user_id),
+                ],
+            ),
         ],
-    )?
-    .run()
+    )
     .await;
     if claimed.is_err() {
         return Err(ApiError::Conflict("النظام متأسس بالفعل"));
@@ -1086,10 +1099,17 @@ pub async fn create_user(mut req: Request, env: &Env, cfg: &Config) -> Result<Re
     let stored = hash::hash_password(&pepper, &body.password, hash::ITERATIONS)?;
     let user_id = session::uuid_like()?;
 
+    // البصمة هي هوية الرقم: التطبيع والتشفير هنا، وفحص التكرار عليها (مع الرقم
+    // الخام كمان لصفوف الترحيل القديمة اللي بصمتها NULL).
+    let mobile_normalized = mobile::normalize(&body.mobile)?;
+    let mobile_index = mobile::blind_index(env, &body.mobile)?;
     let taken = bound(
         &db,
-        "SELECT id FROM users WHERE mobile = ?1",
-        &[wasm_bindgen::JsValue::from_str(&body.mobile)],
+        "SELECT id FROM users WHERE mobile_hash = ?1 OR mobile = ?2",
+        &[
+            wasm_bindgen::JsValue::from_str(&mobile_index),
+            wasm_bindgen::JsValue::from_str(&mobile_normalized),
+        ],
     )?
     .first::<IdRow>(None)
     .await
@@ -1102,12 +1122,12 @@ pub async fn create_user(mut req: Request, env: &Env, cfg: &Config) -> Result<Re
     run_batch_n(
         &db,
         vec![(
-        "INSERT INTO users (id, mobile, role_id, employee_id, password_hash, password_salt,
+        "INSERT INTO users (id, mobile, mobile_hash, role_id, employee_id, password_hash, password_salt,
                             password_algo, password_iterations, must_change, status)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pbkdf2-sha256', ?7, ?8, 'active')",
+         VALUES (?1, ?2, ?9, ?3, ?4, ?5, ?6, 'pbkdf2-sha256', ?7, ?8, 'active')",
         vec![
             wasm_bindgen::JsValue::from_str(&user_id),
-            wasm_bindgen::JsValue::from_str(&body.mobile),
+            wasm_bindgen::JsValue::from_str(&mobile_normalized),
             wasm_bindgen::JsValue::from_str(&role.id),
             match body.employee_id.as_deref() {
                 Some(id) if !id.is_empty() => wasm_bindgen::JsValue::from_str(id),
@@ -1117,6 +1137,7 @@ pub async fn create_user(mut req: Request, env: &Env, cfg: &Config) -> Result<Re
             wasm_bindgen::JsValue::from_str(&stored.salt_hex),
             wasm_bindgen::JsValue::from_f64(stored.iterations as f64),
             wasm_bindgen::JsValue::from_f64(if body.must_change.unwrap_or(true) { 1.0 } else { 0.0 }),
+            wasm_bindgen::JsValue::from_str(&mobile_index),
         ],
     ),
         (

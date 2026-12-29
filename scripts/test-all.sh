@@ -69,6 +69,7 @@ assert_empty_db() { # $1=port (السيرفر لازم يكون شغال)
 
 SERVER_PID=""
 start_server() { # $1=config $2=port $3=log
+  ensure_snippets
   npx wrangler dev -c "$1" --port "$2" --ip 127.0.0.1 >"$3" 2>&1 &
   SERVER_PID=$!
 }
@@ -221,6 +222,12 @@ duplog=$(npx wrangler d1 execute gs-payroll-local --local --json \
 note "جلسات اتسجل لها خروج أكتر من مرة: ${duplog:-?} (المطلوب 0)"
 [ "${duplog:-1}" = "0" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
 - تدقيق خروج مكرر"; }
+
+nohash=$(npx wrangler d1 execute gs-payroll-local --local --json \
+  --command "SELECT count(*) AS c FROM users WHERE mobile_hash IS NULL" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+note "حسابات من غير بصمة موبايل بعد الإنشاء والتأسيس: ${nohash:-?} (المطلوب 0)"
+[ "${nohash:-1}" = "0" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- فيه حساب بصمته NULL بعد الإنشاء (يعني البحث الخام لسه شغال)"; }
 
 dupdev=$(npx wrangler d1 execute gs-payroll-local --local --json \
   --command "SELECT count(*) AS c FROM (SELECT action, entity_id FROM audit_log WHERE action IN ('device.approved','device.block') GROUP BY action, entity_id HAVING count(*) > 1)" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)

@@ -54,7 +54,7 @@ test("موبايل مكرر 409", async () => {
   const token = await opsToken();
   const first = await post("/v1/employees", employee("1003"), { authorization: `Bearer ${token}` });
   assert.equal(first.status, 201);
-  const again = await post("/v1/employees", { ...employee("1003"), national_id: "2900101123999" },
+  const again = await post("/v1/employees", { ...employee("1003"), national_id: "29001011239999" },
     { authorization: `Bearer ${token}` });
   assert.equal(again.status, 409, `كان لازم 409: ${again.status}`);
 });

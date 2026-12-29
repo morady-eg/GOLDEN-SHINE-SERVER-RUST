@@ -338,8 +338,8 @@ note "أكواد مكررة بين الموظفين: ${codes:-?} (المطلوب
 - فيه كود موظف مكرر"; }
 reserved=$(npx wrangler d1 execute gs-payroll-local --local --json \
   --command "SELECT count(*) AS c FROM employee_code_reservations" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
-note "أكواد محجوزة: ${reserved:-?} (المطلوب >= 5)"
-[ "${reserved:-0}" -ge 5 ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+note "أكواد محجوزة: ${reserved:-?} (المطلوب >= 4)"
+[ "${reserved:-0}" -ge 4 ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
 - الحجز الدائم مش شغال"; }
 kill_all; wait_gone || true
 

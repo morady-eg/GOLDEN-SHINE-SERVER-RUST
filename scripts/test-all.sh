@@ -119,6 +119,9 @@ wait_gone || { note "منافذ لسه مشغولة"; exit 1; }
 note "تمام"
 
 say "٢) بناء الإصدار (مع ميزة حقن الأعطال للاختبار)"
+# مسح مخرجات البناء القديمة: بقايا build/ من تشغيل مقطوع بتخلي wrangler يفشل
+# في إيجاد ملفات الـsnippets، فالسيرفر ما بيقومش.
+rm -rf build
 worker-build --release --features fault-injection >/tmp/build.log 2>&1 || { tail -20 /tmp/build.log; exit 1; }
 note "البناء تمام"
 

@@ -352,6 +352,7 @@ pub async fn bootstrap(mut req: Request, env: &Env, cfg: &Config) -> Result<Resp
     // بصمة الرقم بتتحسب هنا وبتتكتب في نفس المعاملة اللي بتعمل المستخدم (الـtrigger)،
     // فأول حساب في النظام بيبقى له بصمة من لحظة الإنشاء، مش محتاج تعبئة لاحقة.
     let mobile_index = mobile::blind_index(env, &body.mobile)?;
+    let mobile_encrypted = field_crypto::encrypt(env, &mobile::normalize(&body.mobile)?)?;
     let claimed = run_batch_n(
         &db,
         vec![
@@ -367,10 +368,12 @@ pub async fn bootstrap(mut req: Request, env: &Env, cfg: &Config) -> Result<Resp
                 ],
             ),
             (
-                "UPDATE users SET mobile_hash = ?1 WHERE id = ?2 AND mobile_hash IS NULL",
+                "UPDATE users SET mobile_hash = ?1, mobile_enc = ?3
+                  WHERE id = ?2 AND (mobile_hash IS NULL OR mobile_enc IS NULL)",
                 vec![
                     wasm_bindgen::JsValue::from_str(&mobile_index),
                     wasm_bindgen::JsValue::from_str(&user_id),
+                    wasm_bindgen::JsValue::from_str(&mobile_encrypted),
                 ],
             ),
         ],
@@ -567,7 +570,8 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
                     vec![
                         wasm_bindgen::JsValue::from_str(&user.id),
                         wasm_bindgen::JsValue::from_str(&device_id),
-                        wasm_bindgen::JsValue::from_str(&user.mobile),
+                        // مفيش PII في نص الإشعار: معرّف قصير بدل رقم الموبايل.
+                        wasm_bindgen::JsValue::from_str(&user.id[..8.min(user.id.len())]),
                         wasm_bindgen::JsValue::from_str(&now),
                         wasm_bindgen::JsValue::from_str(&notification_id),
                         wasm_bindgen::JsValue::from_str(
@@ -712,7 +716,8 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
             vec![
                 wasm_bindgen::JsValue::from_str(&user.id),
                 wasm_bindgen::JsValue::from_str(&device_id),
-                wasm_bindgen::JsValue::from_str(&user.mobile),
+                // مفيش PII في نص الإشعار: معرّف قصير بدل رقم الموبايل.
+                wasm_bindgen::JsValue::from_str(&user.id[..8.min(user.id.len())]),
                 wasm_bindgen::JsValue::from_str(&session::now_iso()),
                 wasm_bindgen::JsValue::from_str(&notification_id),
                 wasm_bindgen::JsValue::from_str(body.device_name.as_deref().unwrap_or("جهاز")),
@@ -1122,6 +1127,7 @@ pub async fn create_user(mut req: Request, env: &Env, cfg: &Config) -> Result<Re
     // الخام كمان لصفوف الترحيل القديمة اللي بصمتها NULL).
     let mobile_normalized = mobile::normalize(&body.mobile)?;
     let mobile_index = mobile::blind_index(env, &body.mobile)?;
+    let mobile_encrypted = field_crypto::encrypt(env, &mobile_normalized)?;
     let taken = bound(
         &db,
         "SELECT id FROM users WHERE mobile_hash = ?1 OR (mobile_hash IS NULL AND mobile = ?2)",
@@ -1141,9 +1147,9 @@ pub async fn create_user(mut req: Request, env: &Env, cfg: &Config) -> Result<Re
     run_batch_n(
         &db,
         vec![(
-        "INSERT INTO users (id, mobile, mobile_hash, role_id, employee_id, password_hash, password_salt,
+        "INSERT INTO users (id, mobile, mobile_hash, mobile_enc, role_id, employee_id, password_hash, password_salt,
                             password_algo, password_iterations, must_change, status)
-         VALUES (?1, ?2, ?9, ?3, ?4, ?5, ?6, 'pbkdf2-sha256', ?7, ?8, 'active')",
+         VALUES (?1, ?2, ?9, ?10, ?3, ?4, ?5, ?6, 'pbkdf2-sha256', ?7, ?8, 'active')",
         vec![
             wasm_bindgen::JsValue::from_str(&user_id),
             wasm_bindgen::JsValue::from_str(&mobile_normalized),
@@ -1157,6 +1163,7 @@ pub async fn create_user(mut req: Request, env: &Env, cfg: &Config) -> Result<Re
             wasm_bindgen::JsValue::from_f64(stored.iterations as f64),
             wasm_bindgen::JsValue::from_f64(if body.must_change.unwrap_or(true) { 1.0 } else { 0.0 }),
             wasm_bindgen::JsValue::from_str(&mobile_index),
+            wasm_bindgen::JsValue::from_str(&mobile_encrypted),
         ],
     ),
         (
@@ -2480,7 +2487,7 @@ pub async fn backfill_mobile_index(req: &Request, env: &Env) -> Result<Response,
 
     let rows = bound(
         &db,
-        "SELECT id, mobile FROM users WHERE mobile_hash IS NULL LIMIT 1000",
+        "SELECT id, mobile FROM users WHERE mobile_hash IS NULL OR mobile_enc IS NULL LIMIT 1000",
         &[],
     )?
     .all()
@@ -2495,12 +2502,15 @@ pub async fn backfill_mobile_index(req: &Request, env: &Env) -> Result<Response,
     for row in rows {
         match crate::parts::security::mobile::blind_index(env, &row.mobile) {
             Ok(index) => {
+                let encrypted = field_crypto::encrypt(env, &mobile::normalize(&row.mobile).unwrap_or_else(|_| row.mobile.clone()))?;
                 bound(
                     &db,
-                    "UPDATE users SET mobile_hash = ?1 WHERE id = ?2 AND mobile_hash IS NULL",
+                    "UPDATE users SET mobile_hash = ?1, mobile_enc = ?3
+                      WHERE id = ?2 AND (mobile_hash IS NULL OR mobile_enc IS NULL)",
                     &[
                         wasm_bindgen::JsValue::from_str(&index),
                         wasm_bindgen::JsValue::from_str(&row.id),
+                        wasm_bindgen::JsValue::from_str(&encrypted),
                     ],
                 )?
                 .run()

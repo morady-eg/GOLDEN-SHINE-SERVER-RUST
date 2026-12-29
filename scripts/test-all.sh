@@ -239,6 +239,12 @@ note "جلسات اتسجل لها خروج أكتر من مرة: ${duplog:-?} (
 [ "${duplog:-1}" = "0" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
 - تدقيق خروج مكرر"; }
 
+plainusers=$(npx wrangler d1 execute gs-payroll-local --local --json \
+  --command "SELECT count(*) AS c FROM users WHERE mobile_enc IS NULL OR mobile_enc = mobile" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+note "حسابات موبايلها مش مشفّر أو مشفّر كنص صريح: ${plainusers:-?} (المطلوب 0)"
+[ "${plainusers:-1}" = "0" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- فيه حساب موبايله مش مشفّر"; }
+
 nohash=$(npx wrangler d1 execute gs-payroll-local --local --json \
   --command "SELECT count(*) AS c FROM users WHERE mobile_hash IS NULL" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
 note "حسابات من غير بصمة موبايل بعد الإنشاء والتأسيس: ${nohash:-?} (المطلوب 0)"

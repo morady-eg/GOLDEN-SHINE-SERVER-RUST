@@ -101,6 +101,7 @@ test("في الإنتاج: الجهاز الجديد محتاج موافقة م�
   });
   assert.equal(list.status, 200);
   const notes = await list.json();
+  // نص الإشعار مبقى فيه رقم موبايل (مفيش PII)، والمعرّف في الحقل data.
   const arrived = notes.find((note) =>
     note.title === "دخول من جهاز جديد" && String(note.data).includes(body.error.device_id));
   assert.ok(arrived, "بعد الاعتماد لازم يوصل إشعار أول دخول ناجح للجهاز ده");

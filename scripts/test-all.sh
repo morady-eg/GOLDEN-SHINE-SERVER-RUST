@@ -183,7 +183,7 @@ note "سطور تدقيق الخروج: ${logout_rows:-?} (المطلوب >= 1)"
 - مفيش أي سطر تدقيق لخروج ناجح"; }
 
 resetdup=$(npx wrangler d1 execute gs-payroll-local --local --json \
-  --command "SELECT count(*) AS c FROM (SELECT user_id, count(*) AS n FROM audit_log WHERE action = 'auth.password_reset' GROUP BY user_id HAVING count(*) > 1)" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+  --command "SELECT count(*) AS c FROM (SELECT actor_user_id FROM audit_log WHERE action = 'auth.password_reset' GROUP BY actor_user_id HAVING count(*) > 1)" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
 note "مستخدمين اتسجل لهم إعادة تعيين أكتر من مرة: ${resetdup:-?} (المطلوب 0)"
 [ "${resetdup:-1}" -eq 0 ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
 - سطر تدقيق إعادة تعيين مكرر"; }

@@ -503,3 +503,21 @@ test("تسجيل الجهاز جوه معاملة الدخول: محاولة ف�
     note.kind === "device_new_login" && String(note.body).includes("01000000341"));
   assert.ok(arrived, "أول دخول ناجح على الجهاز لازم يوصل إشعار لمدير التشغيل");
 });
+
+test("الدخول بيبحث ببصمة الموبايل: نفس الرقم بصيغة دولية بيدخل", async () => {
+  const token = await opsToken();
+  await makeUser(token, "01000000351");
+  // البحث الخام كان بيفشل مع +٢٠…؛ البصمة بتلاقي نفس الحساب.
+  const intl = await post("/v1/auth/login", {
+    mobile: "+201000000351", password: "Employee-Pass-1", device_fingerprint: "device-index-0351-00001",
+  });
+  assert.equal(intl.status, 200, "الدخول بصيغة دولية لازم يلاقي الحساب");
+  const same = await post("/v1/auth/login", {
+    mobile: "0100 000 0351", password: "Employee-Pass-1", device_fingerprint: "device-index-0351-00001",
+  });
+  assert.equal(same.status, 200, "نفس الرقم بمسافات لازم يلاقي نفس الحساب");
+  const wrong = await post("/v1/auth/login", {
+    mobile: "+201000000352", password: "Employee-Pass-1", device_fingerprint: "device-index-0351-00001",
+  });
+  assert.equal(wrong.status, 401, "رقم تاني ما يدخلش");
+});

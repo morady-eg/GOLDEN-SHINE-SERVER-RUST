@@ -118,11 +118,30 @@ kill_all
 wait_gone || { note "منافذ لسه مشغولة"; exit 1; }
 note "تمام"
 
+
+# worker-build ساعات بيضيّع ملف snippet (inline0.js) من مخرجات wasm-bindgen بسبب
+# سباق على مجلد build/.tmp — والنتيجة إن wrangler بيفشل في بناء الوركر. بنتأكد إن
+# كل ملفات الـsnippet موجودة، ولو ناقص ملف بنعيد توليده من نفس الـwasm.
+ensure_snippets() {
+  local missing=0 dir
+  for dir in build/snippets/*/; do
+    [ -d "$dir" ] || continue
+    [ -f "$dir/inline0.js" ] || missing=1
+  done
+  if [ "$missing" = "1" ]; then
+    rm -rf /tmp/wb-fix
+    "$WASM_BINDGEN_BIN" --target bundler --out-dir /tmp/wb-fix build/index_bg.wasm >/dev/null 2>&1
+    cp -a /tmp/wb-fix/snippets/. build/snippets/ 2>/dev/null
+    note "ملفات snippet ناقصة: اتعاد توليدها"
+  fi
+}
+
 say "٢) بناء الإصدار (مع ميزة حقن الأعطال للاختبار)"
 # مسح مخرجات البناء القديمة: بقايا build/ من تشغيل مقطوع بتخلي wrangler يفشل
 # في إيجاد ملفات الـsnippets، فالسيرفر ما بيقومش.
 rm -rf build
 worker-build --release --features fault-injection >/tmp/build.log 2>&1 || { tail -20 /tmp/build.log; exit 1; }
+ensure_snippets
 note "البناء تمام"
 
 say "٢ب) اختبارات وحدة Rust (ct_eq وغيره)"
@@ -209,10 +228,22 @@ start_server wrangler.test.toml "$PORT" /tmp/server-export.log
 wait_health "$PORT" 60 /tmp/server-export.log || { note "السيرفر ما ردّش"; exit 1; }
 assert_empty_db "$PORT" || { note "القاعدة مش فاضية — وقفت"; exit 1; }
 run_suite "قبول التصدير" tests/export_acceptance.test.mjs || true
+
+# حساب مستورد بصمته NULL: السكربت بيمسح البصمة بـSQL، والاختبار بيثبت إن الدخول
+# بيعبّيها تلقائيًا بدل ما يتقفل.
+npx wrangler d1 execute gs-payroll-local --local --command \
+  "UPDATE users SET mobile_hash = NULL WHERE mobile = '01000000802'" >/dev/null 2>&1
+run_suite "دخول حساب بصمته NULL" tests/export_legacy_login.test.mjs || true
+filled=$(npx wrangler d1 execute gs-payroll-local --local --json \
+  --command "SELECT count(*) AS c FROM users WHERE mobile = '01000000802' AND mobile_hash IS NOT NULL" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+note "الحساب اللي بصمته كانت NULL واتعبّت: ${filled:-?} (المطلوب 1)"
+[ "${filled:-0}" = "1" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- البصمة ما اتعبتتش تلقائيًا عند أول دخول"; }
 kill_all; wait_gone || true
 
 say "٥) بناء الإنتاج (بدون ميزة حقن الأعطال) وإثبات إن الهيدر مش موجود في الملف"
 worker-build --release >/tmp/build-prod.log 2>&1 || { tail -20 /tmp/build-prod.log; exit 1; }
+ensure_snippets
 COUNT=$(strings build/index_bg.wasm | grep -c 'x-fault')
 note "عدد مرات ظهور x-fault في wasm الإنتاج: $COUNT (المطلوب 0)"
 [ "$COUNT" = "0" ] || { note "الفشل: الهيدر موجود في بناء الإنتاج"; FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES

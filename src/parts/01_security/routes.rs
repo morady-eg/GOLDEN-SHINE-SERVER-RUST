@@ -11,6 +11,7 @@ use crate::error::ApiError;
 use crate::http;
 use crate::parts::security::field_crypto;
 use crate::parts::security::hash;
+use crate::parts::security::mobile;
 use crate::parts::security::session;
 
 /// بيبني statement مربوطة، ويرجّع خطأ داخلي لو الربط فشل.
@@ -424,17 +425,56 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
     .await?
     .ok_or(ApiError::TooManyRequests)?;
 
-    let user = bound(
-        &db,
+    // البحث بقى ببصمة الموبايل: نفس الرقم بأي صيغة (٠١٠…، +٢٠…، ٠٠٢٠…، مسافات،
+    // أرقام عربية) بيوصل لنفس الحساب، والرقم الخام مش مستخدم في البحث.
+    // رقم مش بصيغة صحيحة = «مفيش حساب» برضه، بنفس رد 401 الموحّد — مش خطأ تحقق
+    // بيكشف إن الرقم غلط في شكله.
+    let mobile_index = mobile::blind_index(env, &body.mobile).ok();
+    const USER_BY_INDEX: &str =
         "SELECT u.id, u.mobile, r.code AS role_code, u.employee_id, u.password_hash,
                 u.password_salt, u.password_iterations, u.must_change, u.status
          FROM users u JOIN roles r ON r.id = u.role_id
-         WHERE u.mobile = ?1",
-        &[wasm_bindgen::JsValue::from_str(&body.mobile)],
-    )?
-    .first::<UserRow>(None)
+         WHERE u.mobile_hash = ?1";
+    let mut user = match mobile_index.as_deref() {
+        Some(index) => bound(&db, USER_BY_INDEX, &[wasm_bindgen::JsValue::from_str(index)])?
+            .first::<UserRow>(None)
+            .await
+            .map_err(|_| ApiError::Internal("failed to read user"))?,
+        None => None,
+    };
+
+    // حساب احتياطي: صف قديم/مستورد بصمته NULL. بيتعبّى **عند أول دخول** بدل ما
+    // الحساب يتقفل، وبعدها البحث بيمشي على البصمة زي أي حساب تاني.
+    if user.is_none() {
+        let normalized = mobile::normalize(&body.mobile).unwrap_or_default();
+        let legacy = bound(
+            &db,
+            "SELECT id FROM users WHERE mobile = ?1 AND mobile_hash IS NULL",
+            &[wasm_bindgen::JsValue::from_str(&normalized)],
+        )?
+        .first::<IdRow>(None)
         .await
-        .map_err(|_| ApiError::Internal("failed to read user"))?;
+        .map_err(|_| ApiError::Internal("failed to read legacy user"))?;
+        if let Some(legacy) = legacy {
+            if let Some(index) = mobile_index.as_deref() {
+                bound(
+                    &db,
+                    "UPDATE users SET mobile_hash = ?1 WHERE id = ?2 AND mobile_hash IS NULL",
+                    &[
+                        wasm_bindgen::JsValue::from_str(index),
+                        wasm_bindgen::JsValue::from_str(&legacy.id),
+                    ],
+                )?
+                .run()
+                .await
+                .map_err(|_| ApiError::Internal("failed to fill mobile index"))?;
+                user = bound(&db, USER_BY_INDEX, &[wasm_bindgen::JsValue::from_str(index)])?
+                    .first::<UserRow>(None)
+                    .await
+                    .map_err(|_| ApiError::Internal("failed to read user"))?;
+            }
+        }
+    }
 
     let pepper = pepper(env)?;
     let dummy_salt = "00000000000000000000000000000000";

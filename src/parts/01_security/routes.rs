@@ -142,16 +142,27 @@ async fn reserve_attempt(
 async fn run_batch_n(
     db: &worker::D1Database,
     statements: Vec<(&str, Vec<wasm_bindgen::JsValue>)>,
-) -> Result<(), ApiError> {
+) -> Result<Vec<u32>, ApiError> {
     let mut prepared = Vec::with_capacity(statements.len());
     for (sql, values) in statements {
         prepared.push(bound(db, sql, &values)?);
     }
-    db.batch(prepared).await.map_err(|error| {
+    let results = db.batch(prepared).await.map_err(|error| {
         worker::console_error!("batch failed: {error}");
         ApiError::Internal("transaction failed")
     })?;
-    Ok(())
+    // عدد الصفوف المتأثرة لكل statement، بنفس ترتيب الإدخال.
+    Ok(results
+        .into_iter()
+        .map(|result| {
+            result
+                .meta()
+                .ok()
+                .flatten()
+                .and_then(|meta| meta.changes)
+                .unwrap_or(0) as u32
+        })
+        .collect())
 }
 
 /// بينفّذ statement وبيتجاهل نتيجتها (للكتابات اللي مش بتفرق معانا).
@@ -399,12 +410,15 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
         .await
         .map_err(|_| ApiError::Validation("بيانات الدخول غير صحيحة"))?;
 
+    // غياب عنوان الطلب مش بيتخطى حد الـIP: الطلب بيترفض.
     let ip = req
         .headers()
         .get("cf-connecting-ip")
         .ok()
         .flatten()
-        .unwrap_or_default();
+        .filter(|value| !value.trim().is_empty())
+        .ok_or(ApiError::Validation("تعذر تحديد عنوان الطلب"))?
+        .to_string();
 
     // المحاولة بتتحجز **قبل** التحقق، في جملة واحدة ذرية: الفحص والتسجيل بقوا حاجة واحدة.
     // فشل الحجز (قاعدة مش متاحة) = خطأ خدمة، مش محاولة من غير تسجيل.
@@ -553,15 +567,25 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
     .await;
 
     // نجاح: نفس صف المحاولة بيتحوّل لنجاح (مش صف جديد).
+    if fault(&req, cfg, "audit")? {
+        return Err(ApiError::Internal("audit write failed"));
+    }
+    // تسجيل النجاح + سطر التدقيق في معاملة واحدة.
     run_batch_n(
         &db,
-        vec![(
-            "UPDATE login_attempts SET success = 1, reason = 'ok' WHERE id = ?1",
-            vec![wasm_bindgen::JsValue::from_f64(attempt_id as f64)],
-        )],
+        vec![
+            (
+                "UPDATE login_attempts SET success = 1, reason = 'ok' WHERE id = ?1",
+                vec![wasm_bindgen::JsValue::from_f64(attempt_id as f64)],
+            ),
+            (
+                "INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id)
+                 VALUES (?1, 'auth.login', 'user', ?1)",
+                vec![wasm_bindgen::JsValue::from_str(&user.id)],
+            ),
+        ],
     )
     .await?;
-    audit(Some(&req), cfg, &db, &user.id, "auth.login", "user", &user.id).await?;
     if fault(&req, cfg, "permissions")? {
         return Err(ApiError::Internal("permissions read failed"));
     }
@@ -683,26 +707,37 @@ pub async fn logout(req: &Request, env: &Env, cfg: &Config) -> Result<Response, 
         .map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
     // توكن مش موجود أو ملغي = 401، مش نجاح كاذب.
     let actor = current_user(env, &token).await?.ok_or(ApiError::Unauthorized)?;
-    let revoked = bound(
+    if fault(req, cfg, "audit")? {
+        return Err(ApiError::Internal("audit write failed"));
+    }
+    let token_hash = session::sha256_hex(&token);
+    let changes = run_batch_n(
         &db,
-        "UPDATE sessions SET revoked_at = ?1, revoked_reason = 'logout'
-         WHERE token_hash = ?2 AND revoked_at IS NULL RETURNING id",
-        &[
-            wasm_bindgen::JsValue::from_str(&session::now_iso()),
-            wasm_bindgen::JsValue::from_str(&session::sha256_hex(&token)),
+        vec![
+            (
+                "UPDATE sessions SET revoked_at = ?1, revoked_reason = 'logout'
+                 WHERE token_hash = ?2 AND revoked_at IS NULL",
+                vec![
+                    wasm_bindgen::JsValue::from_str(&session::now_iso()),
+                    wasm_bindgen::JsValue::from_str(&token_hash),
+                ],
+            ),
+            (
+                "INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id)
+                 SELECT ?1, 'auth.logout', 'session', ?2
+                 WHERE EXISTS (SELECT 1 FROM sessions WHERE token_hash = ?2 AND revoked_at IS NOT NULL)",
+                vec![
+                    wasm_bindgen::JsValue::from_str(&actor.id),
+                    wasm_bindgen::JsValue::from_str(&token_hash),
+                ],
+            ),
         ],
-    )?
-    .all()
-    .await
-    .map_err(|_| ApiError::Internal("failed to revoke session"))?
-    .results::<IdRow>()
-    .map_err(|_| ApiError::Internal("failed to read revoked session"))?;
-    if revoked.len() != 1 {
+    )
+    .await?;
+    if changes.first().copied().unwrap_or(0) != 1 {
         return Err(ApiError::Unauthorized);
     }
 
-    // التدقيق بمعرّف صاحب الجلسة، مش فاضي.
-    audit(Some(req), cfg, &db, &actor.id, "auth.logout", "session", &session::sha256_hex(&token)).await?;
     http::json(&OkBody { ok: true }, 200)
 }
 
@@ -1024,107 +1059,62 @@ pub async fn set_permission(mut req: Request, env: &Env, cfg: &Config, user_id: 
     if body.effect != "grant" && body.effect != "revoke" {
         return Err(ApiError::Validation("نوع الصلاحية لازم grant أو revoke"));
     }
-    // سياسة المنح (قرار ٤٤):
-    // ١) المانح لازم يكون معاه الصلاحية بنفسه.
-    // ٢) ما يمنحش لمستخدم رتبته أعلى من رتبته هو.
-    // ٣) رتبة المستفيد لازم تكون >= `min_rank` بتاع الصلاحية
-    //    (الصلاحيات الحساسة بتبدأ من رتبة deputy، فمينفعش تمنح لموظف).
-    let actor_permissions = permissions_for(env, &actor.id).await?;
-    if !actor_permissions.iter().any(|key| key == &body.key) {
-        return Err(ApiError::Forbidden("cannot grant a permission you do not hold"));
-    }
-
+    // سياسة المنح (قرار ٤٤) — كل الفحوص جوه نفس المعاملة اللي بتنفّذ المنح:
+    // ١) المانح معاه الصلاحية بنفسه.
+    // ٢) رتبة المستفيد مش أعلى من رتبة المانح.
+    // ٣) رتبة المستفيد >= `permissions.min_rank` (الحساسة بتبدأ من deputy).
+    // لو أي شرط فشل، الصف ما بيتكتبش، وسطر التدقيق ما بيتكتبش كمان.
     let db = env
         .d1("DB")
         .map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
 
-    let actor_rank = bound(
-        &db,
-        "SELECT r.rank AS rank FROM users u JOIN roles r ON r.id = u.role_id WHERE u.id = ?1",
-        &[wasm_bindgen::JsValue::from_str(&actor.id)],
-    )?
-    .first::<RoleRankRow>(None)
-    .await
-    .map_err(|_| ApiError::Internal("failed to read actor rank"))?
-    .ok_or(ApiError::Internal("actor rank missing"))?
-    .rank;
-
-    let target_rank = bound(
-        &db,
-        "SELECT r.rank AS rank FROM users u JOIN roles r ON r.id = u.role_id WHERE u.id = ?1",
-        &[wasm_bindgen::JsValue::from_str(user_id)],
-    )?
-    .first::<RoleRankRow>(None)
-    .await
-    .map_err(|_| ApiError::Internal("failed to read target rank"))?
-    .ok_or(ApiError::NotFound)?
-    .rank;
-
-    if target_rank > actor_rank {
-        return Err(ApiError::Forbidden("cannot manage a user above your role"));
-    }
-
-    if body.effect == "grant" {
-        let min_rank = bound(
-            &db,
-            "SELECT min_rank AS rank FROM permissions WHERE key = ?1",
-            &[wasm_bindgen::JsValue::from_str(&body.key)],
-        )?
-        .first::<RoleRankRow>(None)
-        .await
-        .map_err(|_| ApiError::Internal("failed to read permission rank"))?
-        .ok_or(ApiError::Validation("مفتاح الصلاحية غير معروف"))?
-        .rank;
-        if target_rank < min_rank {
-            return Err(ApiError::Forbidden("permission is above the target role"));
-        }
-    }
-
     if fault(&req, cfg, "audit")? {
         return Err(ApiError::Internal("audit write failed"));
     }
-    // الصلاحية + سطر التدقيق (بالقيمة القديمة والجديدة) في batch واحد.
-    let previous = bound(
-        &db,
-        "SELECT effect AS key FROM user_permissions WHERE user_id = ?1 AND permission_key = ?2",
-        &[
-            wasm_bindgen::JsValue::from_str(user_id),
-            wasm_bindgen::JsValue::from_str(&body.key),
-        ],
-    )?
-    .first::<KeyRow>(None)
-    .await
-    .map_err(|_| ApiError::Internal("failed to read previous permission"))?
-    .map(|row| row.key)
-    .unwrap_or_else(|| "none".to_string());
-    run_batch_n(
+
+    const RANK_OF: &str =
+        "(SELECT r.rank FROM users u JOIN roles r ON r.id = u.role_id WHERE u.id = ";
+    let grant_sql = format!(
+        "INSERT INTO user_permissions (user_id, permission_key, effect, granted_by_user_id)
+         SELECT ?1, ?2, ?3, ?4
+         WHERE (EXISTS (
+                 SELECT 1 FROM role_permissions rp
+                  WHERE rp.role_id = (SELECT role_id FROM users WHERE id = ?4)
+                    AND rp.permission_key = ?2)
+            OR EXISTS (
+                 SELECT 1 FROM user_permissions up
+                  WHERE up.user_id = ?4 AND up.permission_key = ?2 AND up.effect = 'grant'))
+           AND {RANK_OF}?4) >= {RANK_OF}?1)
+           AND (?3 = 'revoke' OR {RANK_OF}?1) >= (SELECT min_rank FROM permissions WHERE key = ?2))
+         ON CONFLICT(user_id, permission_key) DO UPDATE
+            SET effect = ?3, granted_by_user_id = ?4"
+    );
+    let values = vec![
+        wasm_bindgen::JsValue::from_str(user_id),
+        wasm_bindgen::JsValue::from_str(&body.key),
+        wasm_bindgen::JsValue::from_str(&body.effect),
+        wasm_bindgen::JsValue::from_str(&actor.id),
+    ];
+    let changes = run_batch_n(
         &db,
         vec![
-            (
-                "INSERT INTO user_permissions (user_id, permission_key, effect, granted_by_user_id)
-                 VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(user_id, permission_key) DO UPDATE SET effect = ?3, granted_by_user_id = ?4",
-                vec![
-                    wasm_bindgen::JsValue::from_str(user_id),
-                    wasm_bindgen::JsValue::from_str(&body.key),
-                    wasm_bindgen::JsValue::from_str(&body.effect),
-                    wasm_bindgen::JsValue::from_str(&actor.id),
-                ],
-            ),
+            (&grant_sql as &str, values.clone()),
             (
                 "INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, old_value, new_value)
-                 VALUES (?1, 'user.permission', 'user', ?2, ?3, ?4)",
-                vec![
-                    wasm_bindgen::JsValue::from_str(&actor.id),
-                    wasm_bindgen::JsValue::from_str(user_id),
-                    wasm_bindgen::JsValue::from_str(&format!("{}:{}", body.key, previous)),
-                    wasm_bindgen::JsValue::from_str(&format!("{}:{}", body.key, body.effect)),
-                ],
+                 SELECT ?4, 'user.permission', 'user', ?1, 'permission:previous', ?3 || ':' || ?2
+                 WHERE EXISTS (SELECT 1 FROM user_permissions
+                                WHERE user_id = ?1 AND permission_key = ?2
+                                  AND effect = ?3 AND granted_by_user_id = ?4)",
+                values,
             ),
         ],
     )
-    .await
-    .map_err(|_| ApiError::Validation("مفتاح الصلاحية غير معروف"))?;
+    .await?;
+
+    if changes.first().copied().unwrap_or(0) != 1 {
+        return Err(ApiError::Forbidden("المنح مرفوض: صلاحية المانح أو رتبة المستفيد أو مستوى الصلاحية"));
+    }
+
     http::json(&OkBody { ok: true }, 200)
 }
 
@@ -1195,7 +1185,9 @@ struct ResetRequestBody {
 #[derive(Serialize)]
 struct ResetResponse {
     ok: bool,
-    /// بيتطبع في بيئة التطوير بس، عشان الاختبار. في الإنتاج بيتبعت للموظف بقناة تانية.
+    /// رسالة واضحة للموظف (قرار ٥١): الطلب وصل، ومدير التشغيل هيعمل إعادة التعيين.
+    message: String,
+    /// في بيئة التطوير بس، عشان الاختبار.
     #[serde(skip_serializing_if = "Option::is_none")]
     dev_code: Option<String>,
 }
@@ -1272,7 +1264,14 @@ pub async fn reset_password(mut req: Request, env: &Env, cfg: &Config) -> Result
         }
     }
 
-    http::json(&ResetResponse { ok: true, dev_code }, 200)
+    // مفيش كود في الاستجابة في الإنتاج: القناة إشعار للجهاز المسجل، ولو مفيش جهاز
+    // مدير التشغيل بيعمل الإعادة من تطبيق الأدمن. الموظف بياخد رسالة واضحة.
+    let message = if dev_code.is_some() {
+        "تم إنشاء كود إعادة التعيين (بيئة تطوير).".to_string()
+    } else {
+        "تم استلام الطلب. مدير التشغيل هيعمل إعادة تعيين كلمة المرور، وتابع معه.".to_string()
+    };
+    http::json(&ResetResponse { ok: true, message, dev_code }, 200)
 }
 
 #[derive(Deserialize)]
@@ -1314,9 +1313,10 @@ pub async fn reset_password_confirm(mut req: Request, env: &Env, cfg: &Config) -
         MAX_FAILED_PER_ACCOUNT,
     )
     .await?;
-    if reserved.is_none() {
-        return Err(ApiError::TooManyRequests);
-    }
+    let reserved = match reserved {
+        Some(id) => id,
+        None => return Err(ApiError::TooManyRequests),
+    };
 
     let pepper_value = pepper(env)?;
     let candidates = bound(
@@ -1349,70 +1349,79 @@ pub async fn reset_password_confirm(mut req: Request, env: &Env, cfg: &Config) -
         }
     };
 
-    // استهلاك ذري: أول طلب بس هو اللي بياخد الكود
-    let claim = bound(
-        &db,
-        "UPDATE password_resets SET used_at = ?1 WHERE id = ?2 AND used_at IS NULL RETURNING id",
-        &[
-            wasm_bindgen::JsValue::from_str(&session::now_iso()),
-            wasm_bindgen::JsValue::from_str(&row.reset_id),
-        ],
-    )?
-    .all()
-    .await
-    .map_err(|_| ApiError::Internal("failed to consume reset code"))?;
-    let claimed = claim
-        .results::<IdRow>()
-        .map(|rows| rows.len())
-        .unwrap_or(0);
-    if claimed != 1 {
-        // طلب تاني سبقنا: الكود استُهلك بالفعل
-        return Err(ApiError::Validation("الكود مستخدم بالفعل"));
-    }
-
     let pepper_value = pepper(env)?;
     let stored = hash::hash_password(&pepper_value, &body.new_password, hash::ITERATIONS)?;
     let now = session::now_iso();
 
-    // ٣) عملية واحدة ذرية: تغيير كلمة المرور + إلغاء الجلسات + إبطال كل الأكواد
-    //    التانية النشطة + سطر التدقيق. أي فشل فيها = مفيش تغيير ومفيش استهلاك.
-    run_batch_n(
+    // معاملة واحدة: الاستهلاك + تغيير كلمة المرور + إلغاء الجلسات + إبطال كل الأكواد
+    // التانية + التدقيق. كل statement مشروط بالاستهلاك اللي حصل في نفس المعاملة،
+    // فلو الكود كان مستهلك من طلب تاني مفيش أي حاجة بتتغير (ولا حتى سطر تدقيق).
+    let changes = run_batch_n(
         &db,
         vec![
             (
+                "UPDATE password_resets SET used_at = ?1 WHERE id = ?2 AND used_at IS NULL",
+                vec![
+                    wasm_bindgen::JsValue::from_str(&now),
+                    wasm_bindgen::JsValue::from_str(&row.reset_id),
+                ],
+            ),
+            (
                 "UPDATE users SET password_hash = ?1, password_salt = ?2, password_iterations = ?3,
-                                  must_change = 0, updated_at = ?4 WHERE id = ?5",
+                                  must_change = 0, updated_at = ?4
+                 WHERE id = ?5
+                   AND EXISTS (SELECT 1 FROM password_resets WHERE id = ?6 AND used_at = ?4)",
                 vec![
                     wasm_bindgen::JsValue::from_str(&stored.hash_hex),
                     wasm_bindgen::JsValue::from_str(&stored.salt_hex),
                     wasm_bindgen::JsValue::from_f64(stored.iterations as f64),
                     wasm_bindgen::JsValue::from_str(&now),
                     wasm_bindgen::JsValue::from_str(&row.user_id),
+                    wasm_bindgen::JsValue::from_str(&row.reset_id),
                 ],
             ),
             (
                 "UPDATE sessions SET revoked_at = ?1, revoked_reason = 'password_reset'
-                 WHERE user_id = ?2 AND revoked_at IS NULL",
+                 WHERE user_id = ?2 AND revoked_at IS NULL
+                   AND EXISTS (SELECT 1 FROM password_resets WHERE id = ?3 AND used_at = ?1)",
                 vec![
                     wasm_bindgen::JsValue::from_str(&now),
                     wasm_bindgen::JsValue::from_str(&row.user_id),
+                    wasm_bindgen::JsValue::from_str(&row.reset_id),
                 ],
             ),
             (
-                "UPDATE password_resets SET used_at = ?1 WHERE user_id = ?2 AND used_at IS NULL",
+                "UPDATE password_resets SET used_at = ?1
+                 WHERE user_id = ?2 AND used_at IS NULL
+                   AND EXISTS (SELECT 1 FROM password_resets WHERE id = ?3 AND used_at = ?1)",
                 vec![
                     wasm_bindgen::JsValue::from_str(&now),
                     wasm_bindgen::JsValue::from_str(&row.user_id),
+                    wasm_bindgen::JsValue::from_str(&row.reset_id),
                 ],
             ),
             (
-                "INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id)
-                 VALUES (?1, 'auth.password_reset', 'user', ?1)",
-                vec![wasm_bindgen::JsValue::from_str(&row.user_id)],
+                "INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, old_value, new_value)
+                 SELECT ?1, 'auth.password_reset', 'user', ?1, 'password:old', 'password:new'
+                 WHERE EXISTS (SELECT 1 FROM password_resets WHERE id = ?2 AND used_at = ?3)",
+                vec![
+                    wasm_bindgen::JsValue::from_str(&row.user_id),
+                    wasm_bindgen::JsValue::from_str(&row.reset_id),
+                    wasm_bindgen::JsValue::from_str(&now),
+                ],
+            ),
+            (
+                "UPDATE login_attempts SET success = 1, reason = 'ok' WHERE id = ?1",
+                vec![wasm_bindgen::JsValue::from_f64(reserved as f64)],
             ),
         ],
     )
     .await?;
+
+    // أول statement: لو صفر، يبقى الكود كان مستهلك قبلنا ومفيش أي تغيير حصل.
+    if changes.first().copied().unwrap_or(0) != 1 {
+        return Err(ApiError::Validation("الكود مستخدم بالفعل"));
+    }
 
     http::json(&OkBody { ok: true }, 200)
 }

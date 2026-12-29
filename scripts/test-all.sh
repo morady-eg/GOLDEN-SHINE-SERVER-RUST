@@ -12,7 +12,7 @@ export WASM_OPT_BIN="${WASM_OPT_BIN:-/workspace/bin/binaryen-version_134.a/bin/w
 export MIGRATE_TOKEN="${MIGRATE_TOKEN:-local-dev-migrate-token}"
 export BOOTSTRAP_TOKEN="${BOOTSTRAP_TOKEN:-local-dev-bootstrap-token}"
 
-PASS=0; FAIL=0; FAILED_NAMES=""
+PASS=0; FAIL=0; FAILED_NAMES=""; GROUP_ROWS=""
 say() { printf '\n== %s\n' "$*"; }
 note() { printf '   %s\n' "$*"; }
 
@@ -94,6 +94,8 @@ run_suite() { # $1=label, بقية المعاملات: ملفات الاختبا
   p=$(echo "$out" | awk '/^# pass/{print $3}')
   f=$(echo "$out" | awk '/^# fail/{print $3}')
   PASS=$((PASS + ${p:-0})); FAIL=$((FAIL + ${f:-0}))
+  GROUP_ROWS="${GROUP_ROWS}| $label | ${p:-0} | ${f:-0} |
+"
   if [ "${f:-1}" != "0" ]; then
     note "تفاصيل الفشل:"
     echo "$out" | tail -45 | sed 's/^/     /'
@@ -126,6 +128,8 @@ echo "$unit_out" | grep -E '^test result:' | sed 's/^/   /'
 unit_pass=$(echo "$unit_out" | awk '/^test result:/{print $4}')
 unit_fail=$(echo "$unit_out" | awk '/^test result:/{print $6}')
 PASS=$((PASS + ${unit_pass:-0})); FAIL=$((FAIL + ${unit_fail:-0}))
+GROUP_ROWS="${GROUP_ROWS}| وحدة Rust | ${unit_pass:-0} | ${unit_fail:-0} |
+"
 [ "${unit_fail:-1}" = "0" ] || FAILED_NAMES="$FAILED_NAMES
 - اختبارات وحدة Rust فشلت"
 
@@ -185,5 +189,24 @@ say "الملخص النهائي"
 note "نجح: $PASS"
 note "فشل: $FAIL"
 [ -n "$FAILED_NAMES" ] && note "الفاشلون:$FAILED_NAMES"
+
+# تقرير تشغيل موثّق في الريبو (بند ٩ من مراجعة ٢٩ ديسمبر)
+mkdir -p docs/review
+{
+  echo "# تقرير تشغيل الاختبارات"
+  echo
+  echo "- الكوميت: \`$(git rev-parse HEAD)\`"
+  echo "- الوقت: $(date -Iseconds)"
+  echo "- الأمر: \`bash scripts/test-all.sh\`"
+  echo "- السيرفر: wrangler dev محلي، قاعدة D1 محلية فاضية لكل مرحلة"
+  echo
+  echo "| المجموعة | نجح | فشل |"
+  echo "|---|---|---|"
+  printf '%s' "$GROUP_ROWS"
+  echo "| **الإجمالي** | **$PASS** | **$FAIL** |"
+  echo
+  echo "فحص إضافي: \`x-fault\` في wasm الإنتاج = $COUNT (المطلوب 0)، وعدد المستخدمين بعد التأسيس المتزامن = ${users_count:-?} (المطلوب 1)."
+} > docs/review/test-report.md
+note "اتكتب تقرير التشغيل في docs/review/test-report.md"
 [ "$FAIL" = "0" ] && { note "النتيجة: كل الاختبارات ناجحة"; exit 0; }
 exit 1

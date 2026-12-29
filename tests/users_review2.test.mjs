@@ -172,3 +172,30 @@ test("جهاز محظور ما بيدخلش", async () => {
   });
   assert.equal(session.status, 401);
 });
+
+test("إصداران متزامنان لكودين: كود واحد بس بيفضل صالح", async () => {
+  const token = await opsToken();
+  await makeUser(token, "01000000103");
+
+  const issued = await Promise.all([
+    post("/v1/auth/reset", { mobile: "01000000103" }),
+    post("/v1/auth/reset", { mobile: "01000000103" }),
+  ]);
+  const codes = await Promise.all(issued.map((res) => res.json()));
+  const devCodes = codes.map((body) => body.dev_code).filter(Boolean);
+  assert.ok(devCodes.length >= 1, "لازم كود واحد على الأقل يرجع في بيئة التطوير");
+  for (const body of codes) {
+    assert.equal(body.ok, true);
+    assert.equal(typeof body.message, "string");
+  }
+
+  // نجرب كل كود: لازم واحد بس ينجح
+  const results = [];
+  for (const code of devCodes) {
+    const res = await post("/v1/auth/reset/confirm", {
+      mobile: "01000000103", code, new_password: "Brand-New-Pass-9",
+    });
+    results.push(res.status);
+  }
+  assert.equal(results.filter((status) => status === 200).length, 1, `النتايج: ${results}`);
+});

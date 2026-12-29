@@ -2,7 +2,7 @@
 const BASE = process.env.BASE_URL ?? "http://127.0.0.1:8787";
 const BOOTSTRAP = process.env.BOOTSTRAP_TOKEN ?? "local-dev-bootstrap-token";
 
-export const TEMP_PASSWORD = "Temp-Pass-1";
+export const TEMP_PASSWORD = "Temp-Pass-2026!";
 export const FINAL_PASSWORD = "Staging-Pass-1";
 
 const post = (path, body, headers = {}) =>

@@ -9,7 +9,7 @@ const BASE = process.env.BASE_URL ?? "http://127.0.0.1:8787";
 const MIGRATE = process.env.MIGRATE_TOKEN ?? "local-dev-migrate-token";
 const BOOTSTRAP = process.env.BOOTSTRAP_TOKEN ?? "local-dev-bootstrap-token";
 const PASSWORD = "Staging-Pass-1";
-const TEMP_PASSWORD = "Temp-Pass-1";
+const TEMP_PASSWORD = "Temp-Pass-2026!";
 
 const post = (path, body, headers = {}) =>
   fetch(`${BASE}${path}`, {

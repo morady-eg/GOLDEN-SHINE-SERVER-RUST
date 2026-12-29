@@ -10,6 +10,7 @@ const BASE = process.env.PROD_BASE_URL ?? "http://127.0.0.1:8788";
 const MIGRATE = process.env.MIGRATE_TOKEN ?? "local-dev-migrate-token";
 const BOOTSTRAP = process.env.BOOTSTRAP_TOKEN ?? "local-dev-bootstrap-token";
 const PASSWORD = "Staging-Pass-1";
+const TEMP_PASSWORD = "Temp-Pass-2026!";
 
 const post = (path, body, headers = {}) =>
   fetch(`${BASE}${path}`, {
@@ -22,9 +23,19 @@ test("في الإنتاج: هيدر x-fault بيتجاهل تمامًا", async 
   await post("/v1/admin/migrate", {}, { "x-migrate-token": MIGRATE });
 
   // عطل التأسيس: لازم يتجاهل ويعمل التأسيس عادي
-  const bootstrap = await post("/v1/bootstrap", { mobile: "01000000201", password: PASSWORD },
+  const bootstrap = await post("/v1/bootstrap", { mobile: "01000000201", password: TEMP_PASSWORD },
     { "x-bootstrap-token": BOOTSTRAP, "x-fault": "bootstrap" });
   assert.equal(bootstrap.status, 201);
+
+  // الكلمة المؤقتة بتتغير قبل أي شغل (السيرفر بيفرض ده).
+  const tempLogin = await post("/v1/auth/login", {
+    mobile: "01000000201", password: TEMP_PASSWORD, device_fingerprint: "device-prod-0000000001",
+  });
+  assert.equal(tempLogin.status, 200);
+  const rotate = await post("/v1/auth/password",
+    { current_password: TEMP_PASSWORD, new_password: PASSWORD },
+    { authorization: `Bearer ${(await tempLogin.json()).token}` });
+  assert.equal(rotate.status, 200);
 
   const login = await post("/v1/auth/login", {
     mobile: "01000000201", password: PASSWORD, device_fingerprint: "device-prod-0000000001",

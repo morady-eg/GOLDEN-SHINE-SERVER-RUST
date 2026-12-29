@@ -5,6 +5,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
+import { bootstrapAndRotate } from "./support.mjs";
 
 const BASE = process.env.BASE_URL ?? "http://127.0.0.1:8787";
 const MIGRATE = process.env.MIGRATE_TOKEN ?? "local-dev-migrate-token";
@@ -26,7 +27,7 @@ async function ops() {
   await post("/v1/admin/migrate", {}, { "x-migrate-token": MIGRATE });
   const candidates = ["01000000001", "01000000002"];
   // لو القاعدة فاضية (الملف بيتشغّل لوحده) بنأسس مدير التشغيل الأول.
-  await post("/v1/bootstrap", { mobile: "01000000001", password: PASSWORD }, { "x-bootstrap-token": BOOTSTRAP });
+  await bootstrapAndRotate("01000000001");
   for (const mobile of candidates) {
     const res = await post("/v1/auth/login", {
       mobile, password: PASSWORD, device_fingerprint: "device-ops-0000000000",

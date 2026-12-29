@@ -19,6 +19,10 @@ DB = "/tmp/migration-on-data-check.sqlite"
 
 # الكائنات المتوقعة لكل ترحيل (يتوسّع مع كل بند).
 EXPECTED = {
+    "0042_user_status_op": {
+        "tables": [],
+        "columns": [("users", "status_op_id")],
+    },
     "0041_part2_employees": {
         "tables": ["employee_photos", "employee_profile_events"],
         "columns": [("employees", "mobile_enc"), ("employees", "mobile_hash")],

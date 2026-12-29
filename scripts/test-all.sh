@@ -167,7 +167,7 @@ GROUP_ROWS="${GROUP_ROWS}| وحدة Rust | ${unit_pass:-0} | ${unit_fail:-0} |
 - اختبارات وحدة Rust فشلت"
 
 say "٢ج) الترحيلات على قاعدة فيها بيانات (مش قاعدة فاضية بس)"
-DATA_MIGRATIONS="0041_part2_employees"
+DATA_MIGRATIONS="0041_part2_employees 0042_user_status_op"
 for mig in $DATA_MIGRATIONS; do
   if ! python3 scripts/migration-on-data-check.py "$mig"; then
     FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
@@ -244,6 +244,12 @@ nohash=$(npx wrangler d1 execute gs-payroll-local --local --json \
 note "حسابات من غير بصمة موبايل بعد الإنشاء والتأسيس: ${nohash:-?} (المطلوب 0)"
 [ "${nohash:-1}" = "0" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
 - فيه حساب بصمته NULL بعد الإنشاء (يعني البحث الخام لسه شغال)"; }
+
+dupuser=$(npx wrangler d1 execute gs-payroll-local --local --json \
+  --command "SELECT count(*) AS c FROM (SELECT action, entity_id FROM audit_log WHERE action IN ('user.block','user.unblock') GROUP BY action, entity_id HAVING count(*) > 1)" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+note "أحداث تدقيق مكررة لحظر/فتح المستخدمين: ${dupuser:-?} (المطلوب 0)"
+[ "${dupuser:-1}" = "0" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- فيه حدث تدقيق مكرر لحظر أو فتح مستخدم"; }
 
 dupdev=$(npx wrangler d1 execute gs-payroll-local --local --json \
   --command "SELECT count(*) AS c FROM (SELECT action, entity_id FROM audit_log WHERE action IN ('device.approved','device.block') GROUP BY action, entity_id HAVING count(*) > 1)" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)

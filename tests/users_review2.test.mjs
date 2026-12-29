@@ -594,3 +594,33 @@ test("فحص تكرار الموبايل بيمشي على البصمة", async 
   }, { authorization: `Bearer ${token}` });
   assert.equal(again.status, 409, `نفس الرقم بصيغة تانية لازم يترفض كتكرار (${again.status})`);
 });
+
+test("حد المحاولات بيتحسب على البصمة: صيغ مختلفة لنفس الرقم بتقفل الحساب", async () => {
+  const token = await opsToken();
+  await makeUser(token, "01000000401");
+  const formats = ["+201000000401", "0100 000 0401", "٠١٠٠٠٠٠٠٤٠١"];
+  for (const [index, mobile] of formats.entries()) {
+    const res = await post("/v1/auth/login", {
+      mobile, password: "Wrong-Pass-1", device_fingerprint: `device-attempts-0401-000${index}`,
+    }, { "cf-connecting-ip": "198.51.100.61" });
+    assert.equal(res.status, 401, `المحاولة ${index + 1} بالصيغة ${mobile} رجعت ${res.status}`);
+  }
+  // نفس الحساب، صيغة رابعة، وكلمة المرور الصح: لازم يبقى مقفول.
+  const locked = await post("/v1/auth/login", {
+    mobile: "01000000401", password: "Employee-Pass-1", device_fingerprint: "device-attempts-0401-0003",
+  }, { "cf-connecting-ip": "198.51.100.61" });
+  assert.equal(locked.status, 429, `الحساب ما اتقفلش بعد ٣ محاولات بصيغ مختلفة (${locked.status})`);
+});
+
+test("حظر حساب مرتين: 409 من غير سطر تدقيق جديد", async () => {
+  const token = await opsToken();
+  const userId = await makeUser(token, "01000000402");
+  const first = await post(`/v1/users/${userId}/block`, { reason: "اختبار" }, { authorization: `Bearer ${token}` });
+  assert.equal(first.status, 200);
+  const second = await post(`/v1/users/${userId}/block`, { reason: "اختبار" }, { authorization: `Bearer ${token}` });
+  assert.equal(second.status, 409, `تكرار الحظر لازم يترفض بـ409 مش ${second.status}`);
+  const unblock = await post(`/v1/users/${userId}/unblock`, {}, { authorization: `Bearer ${token}` });
+  assert.equal(unblock.status, 200);
+  const again = await post(`/v1/users/${userId}/unblock`, {}, { authorization: `Bearer ${token}` });
+  assert.equal(again.status, 409, `تكرار الفتح لازم يترفض بـ409 مش ${again.status}`);
+});

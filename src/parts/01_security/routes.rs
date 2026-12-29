@@ -430,7 +430,7 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
     }
     let attempt_id = reserve_attempt(
         &db,
-        &body.mobile,
+        &attempt_key(env, &body.mobile),
         None,
         &ip,
         "login",
@@ -823,6 +823,16 @@ async fn user_id_by_mobile(
     Ok(Some(legacy.id))
 }
 
+/// مفتاح عدّاد المحاولات: بصمة الرقم بعد التطبيع، مش الرقم زي ما اتكتب.
+/// من غير كده `+2010…` و`0100 000 …` و`٠١٠…` بيفتحوا عدادات مختلفة، وحد المحاولات
+/// بيتلف. الرقم اللي مش بصيغة صحيحة بيرجع لشكل أرقام موحّد، فالعدّاد برضه واحد.
+fn attempt_key(env: &Env, input: &str) -> String {
+    match mobile::blind_index(env, input) {
+        Ok(index) => index,
+        Err(_) => format!("raw:{}", field_crypto::normalize(input)),
+    }
+}
+
 /// عدد المحاولات الفاشلة. بيرجّع -1 لو القراءة فشلت (fail-closed: أي شك = مقفول).
 async fn count_failures(db: &worker::D1Database, column: &str, value: &str) -> i64 {
     let query = format!(
@@ -1189,57 +1199,99 @@ pub async fn block_user(req: Request, env: &Env, cfg: &Config, user_id: &str) ->
     let mut req = req;
     let body: BlockBody = req.json().await.unwrap_or(BlockBody { reason: None });
 
-    // القفل + إلغاء الجلسات + التدقيق في batch واحد ذري.
-    let now = session::now_iso();
     if fault(&req, cfg, "audit")? {
         return Err(ApiError::Internal("audit write failed"));
     }
-    run_batch_n(
+
+    // الحالة بتتقرأ قبل المعاملة: حساب محظور بالفعل = 409 من غير أي كتابة،
+    // وحساب مش موجود = 404. مفيش تدقيق على عملية ما حصلتش.
+    let state = bound(
+        &db,
+        "SELECT status FROM users WHERE id = ?1",
+        &[wasm_bindgen::JsValue::from_str(user_id)],
+    )?
+    .first::<StatusRow>(None)
+    .await
+    .map_err(|_| ApiError::Internal("failed to read user status"))?
+    .ok_or(ApiError::NotFound)?;
+    if state.status.as_deref() == Some("blocked") {
+        return Err(ApiError::Conflict("الحساب محظور بالفعل"));
+    }
+
+    // علامة انتقال UUID لكل طلب: القفل وإلغاء الجلسات والتدقيق كلهم مشروطين بيها،
+    // والحارس بيفشّل الـbatch لو الانتقال ما حصلش (سباق مثلاً).
+    let now = session::now_iso();
+    let op_id = session::uuid_like()?;
+    let changes = run_batch_n(
         &db,
         vec![
             (
                 "UPDATE users SET status = 'blocked', blocked_at = ?1, blocked_reason = ?2,
-                                  blocked_by_user_id = ?3, updated_at = ?1
-                 WHERE id = ?4",
+                                  blocked_by_user_id = ?3, status_op_id = ?5, updated_at = ?1
+                 WHERE id = ?4 AND status <> 'blocked'",
                 vec![
                     wasm_bindgen::JsValue::from_str(&now),
                     wasm_bindgen::JsValue::from_str(body.reason.as_deref().unwrap_or("")),
                     wasm_bindgen::JsValue::from_str(&actor.id),
                     wasm_bindgen::JsValue::from_str(user_id),
+                    wasm_bindgen::JsValue::from_str(&op_id),
                 ],
             ),
             (
                 "UPDATE sessions SET revoked_at = ?1, revoked_reason = 'blocked'
-                 WHERE user_id = ?2 AND revoked_at IS NULL",
+                 WHERE user_id = ?2 AND revoked_at IS NULL
+                   AND EXISTS (SELECT 1 FROM users WHERE id = ?2 AND status_op_id = ?3)",
                 vec![
                     wasm_bindgen::JsValue::from_str(&now),
                     wasm_bindgen::JsValue::from_str(user_id),
+                    wasm_bindgen::JsValue::from_str(&op_id),
                 ],
             ),
             (
                 "INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id)
-                 VALUES (?1, 'user.block', 'user', ?2)",
+                 SELECT ?1, 'user.block', 'user', ?2
+                 WHERE EXISTS (SELECT 1 FROM users WHERE id = ?2 AND status_op_id = ?3)",
                 vec![
                     wasm_bindgen::JsValue::from_str(&actor.id),
                     wasm_bindgen::JsValue::from_str(user_id),
+                    wasm_bindgen::JsValue::from_str(&op_id),
+                ],
+            ),
+            (
+                "INSERT INTO audit_log (actor_user_id, action)
+                 SELECT NULL, NULL
+                 WHERE NOT EXISTS (SELECT 1 FROM users WHERE id = ?1 AND status_op_id = ?2)",
+                vec![
+                    wasm_bindgen::JsValue::from_str(user_id),
+                    wasm_bindgen::JsValue::from_str(&op_id),
                 ],
             ),
         ],
     )
-    .await?;
-
-    let still = bound(&db, "SELECT id FROM users WHERE id = ?1 AND status = 'blocked'",
-        &[wasm_bindgen::JsValue::from_str(user_id)])?
-        .first::<IdRow>(None)
+    .await;
+    let outcome = match changes {
+        Ok(rows) if rows.first().copied().unwrap_or(0) == 1 => Ok(()),
+        _ => Err(()),
+    };
+    if outcome.is_err() {
+        let after = bound(
+            &db,
+            "SELECT status FROM users WHERE id = ?1",
+            &[wasm_bindgen::JsValue::from_str(user_id)],
+        )?
+        .first::<StatusRow>(None)
         .await
-        .map_err(|_| ApiError::Internal("failed to read user after block"))?;
-    if still.is_none() {
-        return Err(ApiError::NotFound);
+        .map_err(|_| ApiError::Internal("failed to read user status"))?;
+        return match after {
+            None => Err(ApiError::NotFound),
+            Some(row) if row.status.as_deref() == Some("blocked") => {
+                Err(ApiError::Conflict("الحساب محظور بالفعل"))
+            }
+            _ => Err(ApiError::Internal("user block transaction failed")),
+        };
     }
-
     http::json(&OkBody { ok: true }, 200)
 }
-
 /// `POST /v1/users/:id/unblock`
 pub async fn unblock_user(req: Request, env: &Env, cfg: &Config, user_id: &str) -> Result<Response, ApiError> {
     let actor = require(&req, env, "permissions.edit").await?;
@@ -1250,49 +1302,80 @@ pub async fn unblock_user(req: Request, env: &Env, cfg: &Config, user_id: &str) 
     if fault(&req, cfg, "audit")? {
         return Err(ApiError::Internal("audit write failed"));
     }
+    let state = bound(
+        &db,
+        "SELECT status FROM users WHERE id = ?1",
+        &[wasm_bindgen::JsValue::from_str(user_id)],
+    )?
+    .first::<StatusRow>(None)
+    .await
+    .map_err(|_| ApiError::Internal("failed to read user status"))?
+    .ok_or(ApiError::NotFound)?;
+    if state.status.as_deref() != Some("blocked") {
+        return Err(ApiError::Conflict("الحساب مش محظور"));
+    }
+
     let now = session::now_iso();
-    run_batch_n(
+    let op_id = session::uuid_like()?;
+    let changes = run_batch_n(
         &db,
         vec![
             (
                 "UPDATE users SET status = 'active', blocked_at = NULL, blocked_reason = NULL,
-                                  blocked_by_user_id = NULL, updated_at = ?1
-                 WHERE id = ?2",
+                                  blocked_by_user_id = NULL, status_op_id = ?3, updated_at = ?1
+                 WHERE id = ?2 AND status = 'blocked'",
                 vec![
                     wasm_bindgen::JsValue::from_str(&now),
                     wasm_bindgen::JsValue::from_str(user_id),
+                    wasm_bindgen::JsValue::from_str(&op_id),
                 ],
             ),
             (
                 "INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id)
-                 VALUES (?1, 'user.unblock', 'user', ?2)",
+                 SELECT ?1, 'user.unblock', 'user', ?2
+                 WHERE EXISTS (SELECT 1 FROM users WHERE id = ?2 AND status_op_id = ?3)",
                 vec![
                     wasm_bindgen::JsValue::from_str(&actor.id),
                     wasm_bindgen::JsValue::from_str(user_id),
+                    wasm_bindgen::JsValue::from_str(&op_id),
+                ],
+            ),
+            (
+                "INSERT INTO audit_log (actor_user_id, action)
+                 SELECT NULL, NULL
+                 WHERE NOT EXISTS (SELECT 1 FROM users WHERE id = ?1 AND status_op_id = ?2)",
+                vec![
+                    wasm_bindgen::JsValue::from_str(user_id),
+                    wasm_bindgen::JsValue::from_str(&op_id),
                 ],
             ),
         ],
     )
-    .await?;
-
-    let affected = bound(
-        &db,
-        "SELECT id FROM users WHERE id = ?1 AND status = 'active'",
-        &[wasm_bindgen::JsValue::from_str(user_id)],
-    )?
-    .all()
-    .await
-    .map_err(|_| ApiError::Internal("failed to unblock user"))?
-    .results::<IdRow>()
-    .map(|rows| rows.len())
-    .unwrap_or(0);
-    if affected != 1 {
-        return Err(ApiError::NotFound);
+    .await;
+    let outcome = match changes {
+        Ok(rows) if rows.first().copied().unwrap_or(0) == 1 => Ok(()),
+        _ => Err(()),
+    };
+    if outcome.is_err() {
+        let after = bound(
+            &db,
+            "SELECT status FROM users WHERE id = ?1",
+            &[wasm_bindgen::JsValue::from_str(user_id)],
+        )?
+        .first::<StatusRow>(None)
+        .await
+        .map_err(|_| ApiError::Internal("failed to read user status"))?;
+        return match after {
+            None => Err(ApiError::NotFound),
+            Some(row) if row.status.as_deref() != Some("blocked") => {
+                Err(ApiError::Conflict("الحساب مش محظور"))
+            }
+            _ => Err(ApiError::Internal("user unblock transaction failed")),
+        };
     }
-
-    let _ = req;
     http::json(&OkBody { ok: true }, 200)
 }
+
 
 /// `PUT /v1/users/:id/permissions`
 pub async fn set_permission(mut req: Request, env: &Env, cfg: &Config, user_id: &str) -> Result<Response, ApiError> {
@@ -1361,6 +1444,11 @@ pub async fn set_permission(mut req: Request, env: &Env, cfg: &Config, user_id: 
     }
 
     http::json(&OkBody { ok: true }, 200)
+}
+
+#[derive(Deserialize)]
+struct StatusRow {
+    status: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1447,7 +1535,7 @@ pub async fn reset_password(mut req: Request, env: &Env, cfg: &Config) -> Result
         // حد إصدار الأكواد: ٣ طلبات لكل رقم في ١٥ دقيقة، والحجز ذري.
         let reserved = reserve_attempt(
             &db,
-            &format!("reset_issue:{}", body.mobile),
+            &format!("reset_issue:{}", attempt_key(env, &body.mobile)),
             Some(&user.id),
             "",
             "reset_issue",
@@ -1576,7 +1664,7 @@ pub async fn reset_password_confirm(mut req: Request, env: &Env, cfg: &Config) -
     // ٢) حجز محاولة التأكيد (fail-closed، ذري).
     let reserved = reserve_attempt(
         &db,
-        &format!("reset:{}", body.mobile),
+        &format!("reset:{}", attempt_key(env, &body.mobile)),
         None,
         "",
         "reset_confirm",

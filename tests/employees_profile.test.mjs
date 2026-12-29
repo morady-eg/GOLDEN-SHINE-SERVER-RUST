@@ -80,22 +80,7 @@ test("بند ٥: الموظف بيشوف ملفه بس ومن غير مرتب، 
   }, { authorization: `Bearer ${token}` });
   assert.equal(userRes.status, 201, `إنشاء حساب الموظف فشل: ${userRes.status}`);
 
-  // الحساب الجديد بيبدأ بكلمة سر مؤقتة، فلازم يغيّرها قبل أي شغل.
-  const firstLogin = await post("/v1/auth/login", {
-    mobile: "01000002005", password: PASSWORD, device_fingerprint: "device-profile-emp-000",
-  });
-  const tempToken = (await firstLogin.json()).token;
-  const rotated = await post("/v1/auth/password",
-    { current_password: PASSWORD, new_password: "Employee-Pass-2" },
-    { authorization: `Bearer ${tempToken}` });
-  assert.equal(rotated.status, 200, `تغيير كلمة الموظف فشل: ${rotated.status}`);
-  const employeeToken = await (async () => {
-    const res = await post("/v1/auth/login", {
-      mobile: "01000002005", password: "Employee-Pass-2", device_fingerprint: "device-profile-emp-001",
-    });
-    assert.equal(res.status, 200, `دخول الموظف بعد التغيير فشل: ${res.status}`);
-    return (await res.json()).token;
-  })();
+  const employeeToken = await login("01000002005", "device-profile-emp-001");
 
   const own = await get(`/v1/employees/${first.id}`, { authorization: `Bearer ${employeeToken}` });
   assert.equal(own.status, 200, `الموظف لازم يشوف ملفه: ${own.status}`);

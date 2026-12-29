@@ -1535,9 +1535,38 @@ pub async fn import_employees(mut req: Request, env: &Env, cfg: &Config) -> Resu
                     || text.contains("UNIQUE constraint failed: employees.code");
                 if !code_conflict {
                     worker::console_error!("import failed: {text}");
-                    // حارس الصفوف: موقع/وردية اتقفلوا في نفس اللحظة → ٤٢٢ مش ٥٠٠.
-                    if text.contains("audit_log") || text.contains("NOT NULL") {
-                        return Err(ApiError::Validation("موقع أو وردية اتقفلوا أثناء الاستيراد — أعد المحاولة"));
+                    // حارس الصفوف: موقع/وردية اتقفلوا (قبل الطلب أو في نفس اللحظة) → ٤٢٢ مش ٥٠٠.
+                    for row in prepared.iter().take(5) {
+                        if let Some(site) = row.site_id.as_deref() {
+                            let active = bound(
+                                &db,
+                                "SELECT id FROM sites WHERE id = ?1 AND status = 'active'",
+                                &[wasm_bindgen::JsValue::from_str(site)],
+                            )?
+                            .first::<IdRow>(None)
+                            .await
+                            .map_err(|_| ApiError::Internal("failed to read site"))?
+                            .is_some();
+                            if !active {
+                                return Err(ApiError::Validation(
+                                    "موقع أو وردية اتقفلوا أثناء الاستيراد — أعد المحاولة",
+                                ));
+                            }
+                        }
+                        let shift_active = bound(
+                            &db,
+                            "SELECT id FROM shifts WHERE id = ?1 AND active = 1",
+                            &[wasm_bindgen::JsValue::from_str(&row.shift_id)],
+                        )?
+                        .first::<IdRow>(None)
+                        .await
+                        .map_err(|_| ApiError::Internal("failed to read shift"))?
+                        .is_some();
+                        if !shift_active {
+                            return Err(ApiError::Validation(
+                                "موقع أو وردية اتقفلوا أثناء الاستيراد — أعد المحاولة",
+                            ));
+                        }
                     }
                     return Err(ApiError::Internal("failed to import employees"));
                 }

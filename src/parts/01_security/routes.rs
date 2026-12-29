@@ -231,7 +231,7 @@ struct PermissionsRow {
 #[derive(Deserialize)]
 struct UserRow {
     id: String,
-    mobile: String,
+    mobile_enc: String,
     role_code: String,
     employee_id: Option<String>,
     password_hash: String,
@@ -357,11 +357,10 @@ pub async fn bootstrap(mut req: Request, env: &Env, cfg: &Config) -> Result<Resp
         &db,
         vec![
             (
-                "INSERT INTO system_bootstrap (id, user_id, mobile, password_hash, password_salt, iterations)
-                 VALUES (1, ?1, ?2, ?3, ?4, ?5)",
+                "INSERT INTO system_bootstrap (id, user_id, password_hash, password_salt, iterations)
+                 VALUES (1, ?1, ?2, ?3, ?4)",
                 vec![
                     wasm_bindgen::JsValue::from_str(&user_id),
-                    wasm_bindgen::JsValue::from_str(&body.mobile),
                     wasm_bindgen::JsValue::from_str(&stored.hash_hex),
                     wasm_bindgen::JsValue::from_str(&stored.salt_hex),
                     wasm_bindgen::JsValue::from_f64(stored.iterations as f64),
@@ -448,7 +447,7 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
     let user = match user_id_by_mobile(env, &db, &body.mobile).await? {
         Some(user_id) => bound(
             &db,
-            "SELECT u.id, u.mobile, r.code AS role_code, u.employee_id, u.password_hash,
+            "SELECT u.id, u.mobile_enc, r.code AS role_code, u.employee_id, u.password_hash,
                     u.password_salt, u.password_iterations, u.must_change, u.status
              FROM users u JOIN roles r ON r.id = u.role_id
              WHERE u.id = ?1",
@@ -767,7 +766,7 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
             must_change_password: user.must_change == 1,
             user: UserView {
                 id: user.id,
-                mobile: user.mobile,
+                mobile: field_crypto::decrypt(env, &user.mobile_enc)?,
                 role: user.role_code,
                 employee_id: user.employee_id,
             },
@@ -801,31 +800,9 @@ async fn user_id_by_mobile(
     if let Some(row) = found {
         return Ok(Some(row.id));
     }
-    let normalized = mobile::normalize(input).unwrap_or_default();
-    let legacy = bound(
-        db,
-        "SELECT id FROM users WHERE mobile = ?1 AND mobile_hash IS NULL",
-        &[wasm_bindgen::JsValue::from_str(&normalized)],
-    )?
-    .first::<IdRow>(None)
-    .await
-    .map_err(|_| ApiError::Internal("failed to read legacy user"))?;
-    let legacy = match legacy {
-        Some(row) => row,
-        None => return Ok(None),
-    };
-    bound(
-        db,
-        "UPDATE users SET mobile_hash = ?1 WHERE id = ?2 AND mobile_hash IS NULL",
-        &[
-            wasm_bindgen::JsValue::from_str(&index),
-            wasm_bindgen::JsValue::from_str(&legacy.id),
-        ],
-    )?
-    .run()
-    .await
-    .map_err(|_| ApiError::Internal("failed to fill mobile index"))?;
-    Ok(Some(legacy.id))
+    // مفيش رجوع للنص العادي: بعد ترحيل 0043 العمود فيه قيمة وهمية محجوزة،
+    // والحارس في الترحيل بيمنع أي صف من غير بصمة.
+    Ok(None)
 }
 
 /// مفتاح عدّاد المحاولات: بصمة الرقم بعد التطبيع، مش الرقم زي ما اتكتب.
@@ -879,7 +856,7 @@ pub async fn current_user(env: &Env, token: &str) -> Result<Option<UserRow>, Api
         .map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
     let row = bound(
         &db,
-        "SELECT u.id, u.mobile, r.code AS role_code, u.employee_id, u.password_hash,
+        "SELECT u.id, u.mobile_enc, r.code AS role_code, u.employee_id, u.password_hash,
                 u.password_salt, u.password_iterations, u.must_change, u.status
          FROM sessions s
          JOIN users u ON u.id = s.user_id
@@ -1130,11 +1107,8 @@ pub async fn create_user(mut req: Request, env: &Env, cfg: &Config) -> Result<Re
     let mobile_encrypted = field_crypto::encrypt(env, &mobile_normalized)?;
     let taken = bound(
         &db,
-        "SELECT id FROM users WHERE mobile_hash = ?1 OR (mobile_hash IS NULL AND mobile = ?2)",
-        &[
-            wasm_bindgen::JsValue::from_str(&mobile_index),
-            wasm_bindgen::JsValue::from_str(&mobile_normalized),
-        ],
+        "SELECT id FROM users WHERE mobile_hash = ?1",
+        &[wasm_bindgen::JsValue::from_str(&mobile_index)],
     )?
     .first::<IdRow>(None)
     .await
@@ -1147,12 +1121,11 @@ pub async fn create_user(mut req: Request, env: &Env, cfg: &Config) -> Result<Re
     run_batch_n(
         &db,
         vec![(
-        "INSERT INTO users (id, mobile, mobile_hash, mobile_enc, role_id, employee_id, password_hash, password_salt,
+        "INSERT INTO users (id, mobile_hash, mobile_enc, role_id, employee_id, password_hash, password_salt,
                             password_algo, password_iterations, must_change, status)
-         VALUES (?1, ?2, ?9, ?10, ?3, ?4, ?5, ?6, 'pbkdf2-sha256', ?7, ?8, 'active')",
+         VALUES (?1, ?8, ?9, ?2, ?3, ?4, ?5, 'pbkdf2-sha256', ?6, ?7, 'active')",
         vec![
             wasm_bindgen::JsValue::from_str(&user_id),
-            wasm_bindgen::JsValue::from_str(&mobile_normalized),
             wasm_bindgen::JsValue::from_str(&role.id),
             match body.employee_id.as_deref() {
                 Some(id) if !id.is_empty() => wasm_bindgen::JsValue::from_str(id),
@@ -1459,21 +1432,15 @@ struct StatusRow {
 }
 
 #[derive(Deserialize)]
-struct EmployeePiiRow {
-    id: String,
-    mobile: String,
-    national_id: String,
-}
-
-#[derive(Deserialize)]
 struct IdRow {
     id: String,
 }
 
 #[derive(Deserialize)]
-struct MobileRow {
+struct UserPiiRow {
     id: String,
-    mobile: String,
+    mobile_enc: String,
+    mobile_hash: String,
 }
 
 
@@ -2392,156 +2359,64 @@ pub async fn my_notifications(req: Request, env: &Env) -> Result<Response, ApiEr
     http::json(&out, 200)
 }
 
-/// `POST /v1/admin/backfill-employee-pii` — تعبئة تشفير وبصمة الموبايل والرقم القومي
-/// لكل صف موظف موجود (الترحيل من الصفوف النصّية القديمة). المفاتيح في الـWorker بس،
-/// فالتعبئة لازم تحصل هنا مش بـSQL.
+/// `POST /v1/admin/backfill-employee-pii` — تقرير تعبئة بيانات الموظفين.
+///
+/// بعد ترحيل 0043 مفيش نص عادي في القاعدة يتعبّى منه، والترحيل نفسه بيرفض أي صف
+/// من غير تشفير/بصمة. فالمسار بقى تقرير: بيعدّ الصفوف الناقصة (المفروض صفر).
 pub async fn backfill_employee_pii(req: &Request, env: &Env) -> Result<Response, ApiError> {
     require_admin_token(req, env)?;
     let db = env
         .d1("DB")
         .map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
-
-    let rows = bound(
-        &db,
-        "SELECT id, mobile, national_id FROM employees
-          WHERE mobile_enc IS NULL OR mobile_hash IS NULL
-             OR national_id_enc IS NULL OR national_id_hash IS NULL",
-        &[],
-    )?
-    .all()
-    .await
-    .map_err(|_| ApiError::Internal("failed to read employees"))?
-    .results::<EmployeePiiRow>()
-    .map_err(|_| ApiError::Internal("failed to decode employees"))?;
-
-    let total = rows.len() as u32;
-    let mut filled = 0u32;
-    let mut failed: Vec<serde_json::Value> = Vec::new();
-    for row in rows {
-        let mobile = match mobile::normalize(&row.mobile) {
-            Ok(value) => value,
-            Err(_) => {
-                failed.push(serde_json::json!({ "id": row.id, "reason": "mobile_invalid" }));
-                continue;
-            }
-        };
-        let national = field_crypto::normalize(&row.national_id);
-        if national.chars().count() != 14 {
-            failed.push(serde_json::json!({ "id": row.id, "reason": "national_id_invalid" }));
-            continue;
-        }
-        let mobile_enc = field_crypto::encrypt(env, &mobile)?;
-        let mobile_hash = field_crypto::blind_index(env, &mobile)?;
-        let national_enc = field_crypto::encrypt(env, &national)?;
-        let national_hash = field_crypto::blind_index(env, &national)?;
-        bound(
-            &db,
-            "UPDATE employees SET mobile_enc = ?1, mobile_hash = ?2,
-                                  national_id_enc = ?3, national_id_hash = ?4
-              WHERE id = ?5 AND (mobile_enc IS NULL OR national_id_enc IS NULL)",
-            &[
-                wasm_bindgen::JsValue::from_str(&mobile_enc),
-                wasm_bindgen::JsValue::from_str(&mobile_hash),
-                wasm_bindgen::JsValue::from_str(&national_enc),
-                wasm_bindgen::JsValue::from_str(&national_hash),
-                wasm_bindgen::JsValue::from_str(&row.id),
-            ],
-        )?
-        .run()
-        .await
-        .map_err(|_| ApiError::Internal("failed to write employee pii"))?;
-        filled += 1;
-    }
-
-    let remaining = bound(
+    let remaining = count_rows(
         &db,
         "SELECT count(*) AS c FROM employees
           WHERE mobile_enc IS NULL OR mobile_hash IS NULL
              OR national_id_enc IS NULL OR national_id_hash IS NULL",
-        &[],
-    )?
-    .first::<CountRow>(None)
-    .await
-    .map_err(|_| ApiError::Internal("failed to count employees"))?
-    .map(|row| row.c)
-    .unwrap_or(-1);
-
+    )
+    .await?;
     http::json(
         &serde_json::json!({
-            "total": total,
-            "filled": filled,
-            "failed": failed,
+            "total": remaining,
+            "filled": 0,
+            "failed": Vec::<serde_json::Value>::new(),
             "remaining_without_pii": remaining,
         }),
         200,
     )
 }
 
-/// `POST /v1/admin/backfill-mobile-index` — تعبئة بصمة الموبايل لكل صف موجود.
-/// بعد ما البحث يبقى على البصمة، صف من غير بصمة = حساب بيتقفل.
+/// `POST /v1/admin/backfill-mobile-index` — تقرير بصمة الموبايل.
+/// نفس المنطق: بعد 0043 مفيش نص عادي، والبصمة بتتكتب وقت الإنشاء.
 pub async fn backfill_mobile_index(req: &Request, env: &Env) -> Result<Response, ApiError> {
     require_admin_token(req, env)?;
     let db = env
         .d1("DB")
         .map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
-
-    let rows = bound(
+    let remaining = count_rows(
         &db,
-        "SELECT id, mobile FROM users WHERE mobile_hash IS NULL OR mobile_enc IS NULL LIMIT 1000",
-        &[],
-    )?
-    .all()
-    .await
-    .map_err(|_| ApiError::Internal("failed to read users"))?
-    .results::<MobileRow>()
-    .map_err(|_| ApiError::Internal("failed to decode users"))?;
-
-    let total = rows.len() as u32;
-    let mut filled = 0u32;
-    let mut failed: Vec<serde_json::Value> = Vec::new();
-    for row in rows {
-        match crate::parts::security::mobile::blind_index(env, &row.mobile) {
-            Ok(index) => {
-                let encrypted = field_crypto::encrypt(env, &mobile::normalize(&row.mobile).unwrap_or_else(|_| row.mobile.clone()))?;
-                bound(
-                    &db,
-                    "UPDATE users SET mobile_hash = ?1, mobile_enc = ?3
-                      WHERE id = ?2 AND (mobile_hash IS NULL OR mobile_enc IS NULL)",
-                    &[
-                        wasm_bindgen::JsValue::from_str(&index),
-                        wasm_bindgen::JsValue::from_str(&row.id),
-                        wasm_bindgen::JsValue::from_str(&encrypted),
-                    ],
-                )?
-                .run()
-                .await
-                .map_err(|_| ApiError::Internal("failed to write mobile hash"))?;
-                filled += 1;
-            }
-            Err(_) => failed.push(serde_json::json!({ "id": row.id, "reason": "mobile_invalid" })),
-        }
-    }
-
-    let remaining = bound(
-        &db,
-        "SELECT count(*) AS c FROM users WHERE mobile_hash IS NULL",
-        &[],
-    )?
-    .first::<CountRow>(None)
-    .await
-    .map_err(|_| ApiError::Internal("failed to count users"))?
-    .map(|row| row.c)
-    .unwrap_or(-1);
-
+        "SELECT count(*) AS c FROM users WHERE mobile_hash IS NULL OR mobile_enc IS NULL",
+    )
+    .await?;
     http::json(
         &serde_json::json!({
-            "total": total,
-            "filled": filled,
-            "failed": failed,
+            "total": remaining,
+            "filled": 0,
+            "failed": Vec::<serde_json::Value>::new(),
             "remaining_without_hash": remaining,
         }),
         200,
     )
+}
+
+async fn count_rows(db: &worker::D1Database, sql: &str) -> Result<i64, ApiError> {
+    let count = bound(db, sql, &[])?
+        .first::<CountRow>(None)
+        .await
+        .map_err(|_| ApiError::Internal("failed to count rows"))?
+        .map(|row| row.c)
+        .unwrap_or(-1);
+    Ok(count)
 }
 
 fn require_admin_token(req: &Request, env: &Env) -> Result<(), ApiError> {
@@ -2560,35 +2435,40 @@ fn require_admin_token(req: &Request, env: &Env) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// `POST /v1/admin/verify-mobile-index` — فحص القبول: كل حساب موجود بيتلاقى برقمه
-/// بعد التشفير، وكل شكل للرقم بيدي نفس البصمة. بيرجّع الأعداد وسبب أي فشل.
+/// `POST /v1/admin/verify-mobile-index` — فحص القبول: كل حساب عنده بصمة، وكل بصمة
+/// بتوصل لصاحبها، والتشفير بيترجع لنص. مفيش قراءة للنص العادي هنا خالص.
 pub async fn verify_mobile_index(req: &Request, env: &Env) -> Result<Response, ApiError> {
     require_admin_token(req, env)?;
     let db = env
         .d1("DB")
         .map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
-    let rows = bound(&db, "SELECT id, mobile FROM users LIMIT 5000", &[])?
-        .all()
-        .await
-        .map_err(|_| ApiError::Internal("failed to read users"))?
-        .results::<MobileRow>()
-        .map_err(|_| ApiError::Internal("failed to decode users"))?;
+    let rows = bound(
+        &db,
+        "SELECT id, mobile_enc, mobile_hash FROM users LIMIT 5000",
+        &[],
+    )?
+    .all()
+    .await
+    .map_err(|_| ApiError::Internal("failed to read users"))?
+    .results::<UserPiiRow>()
+    .map_err(|_| ApiError::Internal("failed to decode users"))?;
 
     let total = rows.len() as u32;
     let mut ok = 0u32;
     let mut failed: Vec<serde_json::Value> = Vec::new();
     for row in rows {
-        let index = match crate::parts::security::mobile::blind_index(env, &row.mobile) {
-            Ok(index) => index,
-            Err(_) => {
-                failed.push(serde_json::json!({ "id": row.id, "reason": "mobile_invalid" }));
-                continue;
-            }
-        };
+        if row.mobile_hash.is_empty() {
+            failed.push(serde_json::json!({ "id": row.id, "reason": "missing_hash" }));
+            continue;
+        }
+        if field_crypto::decrypt(env, &row.mobile_enc).is_err() {
+            failed.push(serde_json::json!({ "id": row.id, "reason": "undecryptable" }));
+            continue;
+        }
         let found = bound(
             &db,
             "SELECT id FROM users WHERE mobile_hash = ?1",
-            &[wasm_bindgen::JsValue::from_str(&index)],
+            &[wasm_bindgen::JsValue::from_str(&row.mobile_hash)],
         )?
         .first::<IdRow>(None)
         .await

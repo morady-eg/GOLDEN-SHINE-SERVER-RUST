@@ -240,8 +240,8 @@ note "جلسات اتسجل لها خروج أكتر من مرة: ${duplog:-?} (
 - تدقيق خروج مكرر"; }
 
 plainusers=$(npx wrangler d1 execute gs-payroll-local --local --json \
-  --command "SELECT count(*) AS c FROM users WHERE mobile_enc IS NULL OR mobile_enc = mobile" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
-note "حسابات موبايلها مش مشفّر أو مشفّر كنص صريح: ${plainusers:-?} (المطلوب 0)"
+  --command "SELECT count(*) AS c FROM users WHERE mobile_enc IS NULL" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+note "حسابات موبايلها مش مشفّر: ${plainusers:-?} (المطلوب 0)"
 [ "${plainusers:-1}" = "0" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
 - فيه حساب موبايله مش مشفّر"; }
 
@@ -269,6 +269,13 @@ note "إشعارات دخول جهاز جديد لمدير التشغيل: ${not
 [ "${notif:-0}" -ge 1 ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
 - مفيش إشعار لمدير التشغيل عند دخول جهاز جديد"; }
 
+say "٤أ) السكيما النضيفة: مفيش أعمدة PII نصية"
+plain_cols=$(npx wrangler d1 execute gs-payroll-local --local --json \
+  --command "SELECT (SELECT count(*) FROM pragma_table_info('users') WHERE name = 'mobile') + (SELECT count(*) FROM pragma_table_info('employees') WHERE name IN ('mobile','national_id')) + (SELECT count(*) FROM pragma_table_info('system_bootstrap') WHERE name = 'mobile') AS c" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+note "أعمدة PII نصية في القاعدة: ${plain_cols:-?} (المطلوب 0)"
+[ "${plain_cols:-1}" = "0" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- لسه فيه أعمدة PII نصية في السكيما"; }
+
 say "٤ب) قبول ملف التصدير على قاعدة فاضية"
 wipe_state || { note "المسح فشل: مجلد الحالة لسه موجود بعد ٢٠ محاولة"; exit 1; }
 start_server wrangler.test.toml "$PORT" /tmp/server-export.log
@@ -276,35 +283,6 @@ wait_health "$PORT" 60 /tmp/server-export.log || { note "السيرفر ما ر�
 assert_empty_db "$PORT" || { note "القاعدة مش فاضية — وقفت"; exit 1; }
 run_suite "قبول التصدير" tests/export_acceptance.test.mjs || true
 
-# حساب مستورد بصمته NULL: السكربت بيمسح البصمة بـSQL، والاختبار بيثبت إن الدخول
-# بيعبّيها تلقائيًا بدل ما يتقفل.
-npx wrangler d1 execute gs-payroll-local --local --command \
-  "UPDATE users SET mobile_hash = NULL WHERE mobile IN ('01000000802','01000000904')" >/dev/null 2>&1
-run_suite "دخول حساب بصمته NULL" tests/export_legacy_login.test.mjs || true
-run_suite "تكرار الموبايل لصف NULL" tests/users_dup_legacy.test.mjs || true
-filled=$(npx wrangler d1 execute gs-payroll-local --local --json \
-  --command "SELECT count(*) AS c FROM users WHERE mobile IN ('01000000802','01000000904') AND mobile_hash IS NOT NULL" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
-note "حسابات كانت بصمتها NULL واتعبتت: ${filled:-?} (المطلوب 2)"
-[ "${filled:-0}" = "2" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
-- البصمة ما اتعبتتش تلقائيًا عند أول دخول"; }
-kill_all; wait_gone || true
-
-say "٤ج) تعبئة تشفير بيانات الموظفين على قاعدة فاضية"
-wipe_state || { note "المسح فشل"; exit 1; }
-start_server wrangler.test.toml "$PORT" /tmp/server-pii.log
-wait_health "$PORT" 60 /tmp/server-pii.log || { note "السيرفر ما ردّش"; exit 1; }
-# لازم نطبّق الترحيلات الأول، وإلا الجداول مش موجودة وملف البيانات مش هيدخل.
-curl -s -m 20 -o /dev/null -X POST -H "x-migrate-token: $MIGRATE_TOKEN" \
-  -H 'content-type: application/json' -d '{}' "http://127.0.0.1:$PORT/v1/admin/migrate"
-npx wrangler d1 execute gs-payroll-local --local --file tests/fixtures/employees-legacy.sql >/tmp/fixture.log 2>&1 \
-  || { note "تحميل صفوف الترحيل فشل"; FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
-- تحميل صفوف ترحيل الموظفين فشل"; }
-run_suite "تعبئة بيانات الموظفين" tests/employees_pii.test.mjs || true
-plain=$(npx wrangler d1 execute gs-payroll-local --local --json \
-  --command "SELECT count(*) AS c FROM employees WHERE mobile_enc IS NULL OR mobile_hash IS NULL OR national_id_enc IS NULL OR national_id_hash IS NULL OR mobile_enc = mobile" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
-note "صفوف موظفين من غير تشفير أو مشفرة كنص صريح: ${plain:-?} (المطلوب 0)"
-[ "${plain:-1}" = "0" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
-- فيه صف موظف من غير تشفير بعد التعبئة"; }
 kill_all; wait_gone || true
 
 say "٥) بناء الإنتاج (بدون ميزة حقن الأعطال) وإثبات إن الهيدر مش موجود في الملف"

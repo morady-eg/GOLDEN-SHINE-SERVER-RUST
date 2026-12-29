@@ -172,7 +172,7 @@ async fn check_check_constraint(db: &D1Database) -> Check {
 async fn check_foreign_key(db: &D1Database) -> Check {
     // موظف بمسمى وظيفي مش موجود: لازم يترفض لو المفاتيح الأجنبية شغالة
     let orphan = db
-        .prepare("INSERT INTO employees (id, code, name_ar, national_id, mobile, job_id, department, shift_id, hired_at) VALUES ('fk-check-1', '9999', 'اسم تجريبي', '12345678901234', '01000000000', 'no-such-job', 'قسم', 'no-such-shift', '2026-12-01')")
+        .prepare("INSERT INTO employees (id, code, name_ar, job_id, department, shift_id, hired_at) VALUES ('fk-check-1', '9999', 'اسم تجريبي', 'no-such-job', 'قسم', 'no-such-shift', '2026-12-01')")
         .run()
         .await;
     let _ = db

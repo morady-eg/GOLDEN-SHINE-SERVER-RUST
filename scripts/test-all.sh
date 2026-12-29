@@ -251,6 +251,26 @@ note "حسابات من غير بصمة موبايل بعد الإنشاء وا�
 [ "${nohash:-1}" = "0" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
 - فيه حساب بصمته NULL بعد الإنشاء (يعني البحث الخام لسه شغال)"; }
 
+# زوج التشفير/البصمة: صف بواحد منهم بس لازم يترفض من قيد الجدول.
+halfpii=$(npx wrangler d1 execute gs-payroll-local --local --command \
+  "INSERT INTO users (id, mobile_hash, role_id, password_hash, password_salt, password_algo, password_iterations, must_change, status) VALUES ('99999999-9999-4999-8999-999999999999', 'deadbeef', 'role-ops', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'bbbbbbbbbbbbbbbb', 'pbkdf2-sha256', 1000, 0, 'active')" 2>&1 | grep -c "CHECK constraint failed")
+note "صف فيه بصمة بدون تشفير اترفض: ${halfpii:-0} (المطلوب 1)"
+[ "${halfpii:-0}" = "1" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- الجدول قبل صف فيه بصمة بدون تشفير"; }
+
+# سجل تغييرات الملف: حقول PII مش مسموح تتسجل.
+piievent=$(npx wrangler d1 execute gs-payroll-local --local --command \
+  "INSERT INTO employee_profile_events (id, employee_id, field, old_value, new_value) VALUES ('pii-event-check', 'x', 'mobile', '01000000000', '01000000001')" 2>&1 | grep -c "CHECK constraint failed")
+note "حدث تغيير بحقل mobile اترفض: ${piievent:-0} (المطلوب 1)"
+[ "${piievent:-0}" = "1" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- سجل تغييرات الملف بيقبل حقول PII"; }
+
+rawattempts=$(npx wrangler d1 execute gs-payroll-local --local --json \
+  --command "SELECT count(*) AS c FROM login_attempts WHERE length(mobile) <> 64 OR mobile GLOB '*[^0-9a-f]*'" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+note "صفوف عدّاد المحاولات بمفتاح مش بصمة (نص خام): ${rawattempts:-?} (المطلوب 0)"
+[ "${rawattempts:-1}" = "0" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- فيه مفتاح خام في login_attempts"; }
+
 dupuser=$(npx wrangler d1 execute gs-payroll-local --local --json \
   --command "SELECT count(*) AS c FROM (SELECT action, entity_id FROM audit_log WHERE action IN ('user.block','user.unblock') GROUP BY action, entity_id HAVING count(*) > 1)" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
 note "أحداث تدقيق مكررة لحظر/فتح المستخدمين: ${dupuser:-?} (المطلوب 0)"

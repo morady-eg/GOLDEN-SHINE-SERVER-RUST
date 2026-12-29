@@ -50,4 +50,5 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: "0041_part2_employees", sql: include_str!("../migrations/0041_part2_employees.sql") },
     Migration { version: "0042_user_status_op", sql: include_str!("../migrations/0042_user_status_op.sql") },
     Migration { version: "0043_drop_plaintext_pii", sql: include_str!("../migrations/0043_drop_plaintext_pii.sql") },
+    Migration { version: "0044_profile_events_allowlist", sql: include_str!("../migrations/0044_profile_events_allowlist.sql") },
 ];

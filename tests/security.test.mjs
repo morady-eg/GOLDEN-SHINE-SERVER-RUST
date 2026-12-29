@@ -103,6 +103,18 @@ test("٣ محاولات غلط بيقفلوا المحاولات بعدها (ق�
   assert.equal((await res.json()).error.code, "too_many_requests");
 });
 
+test("عدّاد المحاولات: مدخلات غير صالحة بتتخزن كبصمة مش كنص خام", async () => {
+  // مدخلات مش أرقام موبايل صحيحة: لازم تتسجل في العدّاد، بس من غير أي نص خام.
+  const junk = ["abc", "12", "0100-000-000X", "+++", "٠٠٠"];
+  for (const mobile of junk) {
+    const res = await post("/v1/auth/login", {
+      mobile, password: "Wrong-Pass-1", device_fingerprint: "device-999999999999",
+    });
+    // المهم إن الطلب ما انفجرش بخطأ خدمة: المدخل الغلط = رد موحّد، والعدّاد شغال.
+    assert.ok([400, 401, 422, 429].includes(res.status), `رد غير متوقع ${res.status} للمدخل ${mobile}`);
+  }
+});
+
 test("الخروج: توكن غير موجود بيرجّع 401 مش نجاح كاذب", async () => {
   const res = await fetch(`${BASE}/v1/auth/logout`, { method: "POST", headers: { authorization: "Bearer deadbeef" } });
   assert.equal(res.status, 401);

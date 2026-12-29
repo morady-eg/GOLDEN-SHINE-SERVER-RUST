@@ -432,7 +432,7 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
     }
     let attempt_id = reserve_attempt(
         &db,
-        &attempt_key(env, &body.mobile),
+        &attempt_key(env, &body.mobile)?,
         None,
         &ip,
         "login",
@@ -784,10 +784,11 @@ async fn user_id_by_mobile(
     db: &worker::D1Database,
     input: &str,
 ) -> Result<Option<String>, ApiError> {
-    let index = match mobile::blind_index(env, input).ok() {
-        Some(index) => index,
-        // رقم مش بصيغة صحيحة = «مفيش حساب»، بنفس الرد الموحّد.
-        None => return Ok(None),
+    // رقم مش بصيغة صحيحة = «مفيش حساب» (رد موحّد). أما مفتاح البصمة الناقص/الغلط
+    // فخطأ خدمة صريح (500) — مش «مستخدم غير موجود».
+    let index = match mobile::normalize(input) {
+        Ok(normalized) => field_crypto::blind_index(env, &normalized)?,
+        Err(_) => return Ok(None),
     };
     let found = bound(
         db,
@@ -808,11 +809,17 @@ async fn user_id_by_mobile(
 /// مفتاح عدّاد المحاولات: بصمة الرقم بعد التطبيع، مش الرقم زي ما اتكتب.
 /// من غير كده `+2010…` و`0100 000 …` و`٠١٠…` بيفتحوا عدادات مختلفة، وحد المحاولات
 /// بيتلف. الرقم اللي مش بصيغة صحيحة بيرجع لشكل أرقام موحّد، فالعدّاد برضه واحد.
-fn attempt_key(env: &Env, input: &str) -> String {
-    match mobile::blind_index(env, input) {
-        Ok(index) => index,
-        Err(_) => format!("raw:{}", field_crypto::normalize(input)),
-    }
+/// مفتاح عدّاد المحاولات: HMAC دايمًا، ومفيش أي فرع بيخزن الرقم الخام.
+///
+/// - مدخل صحيح: بصمة الموبايل زي ما هي (نفس التطبيع في الدخول وإعادة التعيين).
+/// - مدخل غير صالح: بصمة على `invalid:<الأرقام>` — كل مدخل غلط له مفتاحه، ولسه HMAC.
+/// - مفتاح `PII_INDEX_KEY` ناقص أو غلط: `Err` — الطلب بيفشل من غير أي كتابة.
+fn attempt_key(env: &Env, input: &str) -> Result<String, ApiError> {
+    let canonical = match mobile::normalize(input) {
+        Ok(value) => value,
+        Err(_) => format!("invalid:{}", field_crypto::normalize(input)),
+    };
+    field_crypto::blind_index_raw(env, &canonical)
 }
 
 /// عدد المحاولات الفاشلة. بيرجّع -1 لو القراءة فشلت (fail-closed: أي شك = مقفول).
@@ -1509,7 +1516,7 @@ pub async fn reset_password(mut req: Request, env: &Env, cfg: &Config) -> Result
         // حد إصدار الأكواد: ٣ طلبات لكل رقم في ١٥ دقيقة، والحجز ذري.
         let reserved = reserve_attempt(
             &db,
-            &format!("reset_issue:{}", attempt_key(env, &body.mobile)),
+            &format!("reset_issue:{}", attempt_key(env, &body.mobile)?),
             Some(&user.id),
             "",
             "reset_issue",
@@ -1638,7 +1645,7 @@ pub async fn reset_password_confirm(mut req: Request, env: &Env, cfg: &Config) -
     // ٢) حجز محاولة التأكيد (fail-closed، ذري).
     let reserved = reserve_attempt(
         &db,
-        &format!("reset:{}", attempt_key(env, &body.mobile)),
+        &format!("reset:{}", attempt_key(env, &body.mobile)?),
         None,
         "",
         "reset_confirm",

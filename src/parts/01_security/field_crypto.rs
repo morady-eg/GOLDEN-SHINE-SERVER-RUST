@@ -92,6 +92,16 @@ pub fn blind_index(env: &worker::Env, value: &str) -> Result<String, ApiError> {
     Ok(hex(&mac.finalize().into_bytes()))
 }
 
+/// نفس البصمة لكن على النص زي ما هو (من غير تجريد الأرقام). مستخدمة في عدّاد
+/// المحاولات: أي مدخل بيتحوّل لـHMAC، فمستحيل يتخزن رقم خام في `login_attempts`.
+pub fn blind_index_raw(env: &worker::Env, value: &str) -> Result<String, ApiError> {
+    let key = secret_bytes(env, "PII_INDEX_KEY")?;
+    let mut mac = <HmacSha256 as Mac>::new_from_slice(&key)
+        .map_err(|_| ApiError::Internal("invalid index key"))?;
+    mac.update(value.as_bytes());
+    Ok(hex(&mac.finalize().into_bytes()))
+}
+
 /// تطبيع القيمة قبل الـhash: أرقام بس (للموبايل والرقم القومي).
 pub fn normalize(value: &str) -> String {
     value.chars().filter(|ch| ch.is_ascii_digit()).collect()

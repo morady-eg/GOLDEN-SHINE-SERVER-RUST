@@ -213,7 +213,7 @@ pub(crate) struct UserRow {
     pub(crate) id: String,
     mobile_enc: String,
     pub(crate) role_code: String,
-    employee_id: Option<String>,
+    pub(crate) employee_id: Option<String>,
     password_hash: String,
     password_salt: String,
     password_iterations: i64,
@@ -1011,6 +1011,17 @@ struct PermissionBody {
 }
 
 /// بيتأكد إن المستخدم الحالي معاه صلاحية، ويرجّع المستخدم.
+/// مصادقة بس (بدون فحص صلاحية): بترجّع صاحب التوكن لو الجلسة سارية.
+pub(crate) async fn authenticate(req: &Request, env: &Env) -> Result<UserRow, ApiError> {
+    let token = bearer(req).ok_or(ApiError::Unauthorized)?;
+    current_user(env, &token).await?.ok_or(ApiError::Unauthorized)
+}
+
+/// مفاتيح صلاحيات المستخدم (نفس اللي بتتحسب في `require`).
+pub(crate) async fn permissions_of(env: &Env, user_id: &str) -> Result<Vec<String>, ApiError> {
+    permissions_for(env, user_id).await
+}
+
 pub(crate) async fn require(req: &Request, env: &Env, permission: &str) -> Result<UserRow, ApiError> {
     let token = bearer(req).ok_or(ApiError::Unauthorized)?;
     let user = current_user(env, &token).await?.ok_or(ApiError::Unauthorized)?;

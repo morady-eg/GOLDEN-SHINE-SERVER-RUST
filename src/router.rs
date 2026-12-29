@@ -54,6 +54,15 @@ async fn hash_selftest(req: &Request, env: &Env, cfg: &Config) -> Result<Respons
     crate::http::json(&report, 200)
 }
 
+/// `/v1/employees/<id>` — معرّف الموظف لو المسار بالشكل ده بالظبط.
+fn employee_id(path: &str) -> Option<String> {
+    let rest = path.strip_prefix("/v1/employees/")?;
+    if rest.is_empty() || rest.contains('/') {
+        return None;
+    }
+    Some(rest.to_string())
+}
+
 /// `/v1/users/<id>/<action>` — بيرجّع (الفعل، المعرّف) لو المسار بالشكل ده.
 fn user_action(path: &str) -> Option<(&'static str, String)> {
     let rest = path.strip_prefix("/v1/users/")?;
@@ -102,6 +111,7 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         | "/v1/users"
         | "/v1/employees" => &["POST"],
         "/v1/me/permissions" | "/v1/me/notifications" => &["GET"],
+        _ if employee_id(&path).is_some() => &["GET"],
         _ if is_user_action(&path, "block") || is_user_action(&path, "unblock") => &["POST"],
         _ if is_user_action(&path, "permissions") => &["PUT"],
         _ if is_user_action(&path, "reset-password") => &["POST"],
@@ -141,6 +151,13 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         "/v1/auth/devices" => crate::parts::security::routes::register_device(req, env, cfg).await,
         "/v1/users" => crate::parts::security::routes::create_user(req, env, cfg).await,
         "/v1/employees" => crate::parts::people::routes::create_employee(req, env, cfg).await,
+        _ if employee_id(&path).is_some() => {
+            let id = employee_id(&path).unwrap_or_default();
+            match method_name(&req.method()) {
+                "GET" => crate::parts::people::routes::get_employee(&req, env, &id).await,
+                _ => Err(ApiError::MethodNotAllowed(&["GET"])),
+            }
+        }
         _ => match user_action(&path) {
             Some(("block", id)) => crate::parts::security::routes::block_user(req, env, cfg, &id).await,
             Some(("unblock", id)) => crate::parts::security::routes::unblock_user(req, env, cfg, &id).await,

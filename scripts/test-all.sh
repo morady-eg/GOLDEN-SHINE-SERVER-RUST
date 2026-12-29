@@ -392,6 +392,10 @@ run_suite "المواقع والورديات" tests/sites_shifts.test.mjs || tru
 run_suite "قواعد الوقت" tests/time_rules.test.mjs || true
 run_suite "صلاحيات الجزء ٤" tests/permissions_part4.test.mjs || true
 run_suite "طلبات الموافقة (الجزء ٤)" tests/approvals_part4.test.mjs || true
+run_suite "إعدادات الجزء ٤" tests/settings_part4.test.mjs || true
+run_suite "راحة أسبوعية (الجزء ٤)" tests/leaves_part4.test.mjs || true
+run_suite "بصمة وتصنيف (الجزء ٤)" tests/attendance_part4.test.mjs || true
+run_suite "مصفوفة GPS (الجزء ٤)" tests/gps_matrix_part4.test.mjs || true
 # فشل محقون جوه معاملة الإنشاء: الحجز لازم يرجع معاه (مفيش كود محجوز من غير موظف).
 res_before=$(npx wrangler d1 execute gs-payroll-local --local --json \
   --command "SELECT count(*) AS c FROM employee_code_reservations" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
@@ -539,7 +543,10 @@ local_head=$(git rev-parse HEAD)
 remote_head=$(git ls-remote 'https://github.com/morady-eg/GOLDEN-SHINE-SERVER-RUST.git' main 2>/dev/null | awk '{print $1}')
 note "HEAD محلي:   $local_head"
 note "main ريموت:  ${remote_head:-غير متاح}"
-if [ "$local_head" != "$remote_head" ]; then
+if [ "${SKIP_REMOTE_MATCH:-0}" = "1" ]; then
+  # تشغيل قبل الرفع: الفريق اللي بيرفع (وكيل النشر) لسه ما رفعش الـHEAD.
+  note "SKIP_REMOTE_MATCH=1: مطابقة الريموت اتخطّت — التقرير ده مش نهائي للتسليم."
+elif [ "$local_head" != "$remote_head" ]; then
   note "main على GitHub مش مطابق للـHEAD المحلي — ارفع الأول."
   exit 1
 fi

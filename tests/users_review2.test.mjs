@@ -247,23 +247,6 @@ test("إعادة تعيين إدارية: كلمة مرور مؤقتة تظهر 
   assert.equal((await relogin.json()).must_change_password, false);
 });
 
-test("فشل التدقيق في إعادة التعيين: الكود ما بيضيعش", async () => {
-  const token = await opsToken();
-  await makeUser(token, "01000000106");
-  const reset = await (await post("/v1/auth/reset", { mobile: "01000000106" })).json();
-  assert.equal(typeof reset.dev_code, "string");
-
-  const failed = await post("/v1/auth/reset/confirm", {
-    mobile: "01000000106", code: reset.dev_code, new_password: "Brand-New-Pass-9",
-  }, { "x-fault": "audit" });
-  assert.equal(failed.status, 500);
-
-  const retry = await post("/v1/auth/reset/confirm", {
-    mobile: "01000000106", code: reset.dev_code, new_password: "Brand-New-Pass-9",
-  });
-  assert.equal(retry.status, 200, "الكود لازم يفضل صالح بعد فشل التدقيق");
-});
-
 test("فشل التدقيق في الدخول: مفيش جلسة يتيمة", async () => {
   const token = await opsToken();
   await makeUser(token, "01000000107");
@@ -347,16 +330,39 @@ test("فشل محقون جوه معاملة إعادة التعيين ما بي�
   await post("/v1/users", { mobile: "01000000301", role_code: "employee", password: "Employee-Pass-1" },
     { authorization: `Bearer ${token}` });
 
+  // جلسة شغالة قبل إعادة التعيين: لو إلغاء الجلسات حصل، لازم ترجع مع المعاملة.
+  const live = await post("/v1/auth/login", {
+    mobile: "01000000301", password: "Employee-Pass-1", device_fingerprint: "device-resetfault-0301",
+  });
+  assert.equal(live.status, 200);
+  const liveToken = (await live.json()).token;
+
   const reset = await (await post("/v1/auth/reset", { mobile: "01000000301" })).json();
   assert.equal(typeof reset.dev_code, "string", "كود التطوير لازم يرجع في بيئة الاختبار");
 
-  // عطل جوه الـbatch: التدقيق بيفشل، فالمعاملة كلها بتتلغي.
+  // العطل بيتحقن كخطوة **جوه** المعاملة: لو الـbatch كله ما رجعش، الاختبار ده بيفشل.
   const faulty = await post("/v1/auth/reset/confirm", {
     mobile: "01000000301", code: reset.dev_code, new_password: "Brand-New-Pass-9",
-  }, { "x-fault": "audit" });
+  }, { "x-fault": "reset_tx" });
   assert.equal(faulty.status, 500, "الفشل المحقون لازم يظهر كخطأ مش نجاح");
 
-  // الكود لسه صالح: الاستهلاك اتلغى مع المعاملة.
+  // ١) الجلسة القديمة لسه شغالة (إلغاء الجلسات رجع مع المعاملة).
+  const alive = await fetch(`${BASE}/v1/me/permissions`, {
+    headers: { authorization: `Bearer ${liveToken}` },
+  });
+  assert.equal(alive.status, 200, "الجلسة القديمة ما كانش لازم تتلغي");
+
+  // ٢) كلمة المرور القديمة لسه شغالة، والجديدة ما اتحفظتش.
+  const oldPass = await post("/v1/auth/login", {
+    mobile: "01000000301", password: "Employee-Pass-1", device_fingerprint: "device-resetfault-0301",
+  });
+  assert.equal(oldPass.status, 200, "كلمة المرور القديمة لازم تفضل شغالة");
+  const newPass = await post("/v1/auth/login", {
+    mobile: "01000000301", password: "Brand-New-Pass-9", device_fingerprint: "device-resetfault-0301",
+  });
+  assert.equal(newPass.status, 401, "كلمة المرور الجديدة ما كانش لازم تتحفظ");
+
+  // ٣) الكود لسه صالح: الاستهلاك اتلغى مع المعاملة.
   const after = await post("/v1/auth/reset/confirm", {
     mobile: "01000000301", code: reset.dev_code, new_password: "Brand-New-Pass-9",
   });
@@ -406,4 +412,94 @@ test("تعبئة بصمة الموبايل: كل حساب بياخد بصمة و
   const result = await verify.json();
   assert.ok(result.total >= 1, `عدد الحسابات ${result.total}`);
   assert.equal(result.ok, result.total, `فشل: ${JSON.stringify(result.failed)}`);
+});
+
+test("إعادة التعيين: إلغاء الجلسات مربوطة بعدد صفوفها جوه المعاملة", async () => {
+  const token = await opsToken();
+  await makeUser(token, "01000000331");
+  const live = await post("/v1/auth/login", {
+    mobile: "01000000331", password: "Employee-Pass-1", device_fingerprint: "device-resetcount-0331",
+  });
+  assert.equal(live.status, 200);
+  const liveToken = (await live.json()).token;
+
+  const reset = await (await post("/v1/auth/reset", { mobile: "01000000331" })).json();
+  assert.equal(typeof reset.dev_code, "string");
+
+  // إلغاء الجلسات بيكتب صفر صف بدل صف واحد: الفحص جوه المعاملة لازم يفشّلها.
+  const faulty = await post("/v1/auth/reset/confirm", {
+    mobile: "01000000331", code: reset.dev_code, new_password: "Brand-New-Pass-9",
+  }, { "x-fault": "reset_drop_revoke" });
+  assert.equal(faulty.status, 500, "عدد صفوف غلط في إلغاء الجلسات لازم يفشّل المعاملة");
+
+  // ولا حاجة اتغيرت: الجلسة شغالة، الكود شغال، وكلمة المرور القديمة شغالة.
+  const alive = await fetch(`${BASE}/v1/me/permissions`, {
+    headers: { authorization: `Bearer ${liveToken}` },
+  });
+  assert.equal(alive.status, 200, "الجلسة القديمة ما كانش لازم تتلغي");
+  const oldPass = await post("/v1/auth/login", {
+    mobile: "01000000331", password: "Employee-Pass-1", device_fingerprint: "device-resetcount-0331",
+  });
+  assert.equal(oldPass.status, 200, "كلمة المرور القديمة لازم تفضل شغالة");
+  const retry = await post("/v1/auth/reset/confirm", {
+    mobile: "01000000331", code: reset.dev_code, new_password: "Brand-New-Pass-9",
+  });
+  assert.equal(retry.status, 200, "الكود لازم يفضل صالح بعد فشل المعاملة");
+});
+
+test("إعادة التعيين: الجلسات والأكواد بتتقفل كلها في المعاملة الناجحة", async () => {
+  const token = await opsToken();
+  await makeUser(token, "01000000332");
+  const live = await post("/v1/auth/login", {
+    mobile: "01000000332", password: "Employee-Pass-1", device_fingerprint: "device-resetok-00332",
+  });
+  assert.equal(live.status, 200);
+  const liveToken = (await live.json()).token;
+
+  const reset = await (await post("/v1/auth/reset", { mobile: "01000000332" })).json();
+  const confirm = await post("/v1/auth/reset/confirm", {
+    mobile: "01000000332", code: reset.dev_code, new_password: "Brand-New-Pass-9",
+  });
+  assert.equal(confirm.status, 200);
+
+  // الجلسة القديمة اتلغت، والكود اتحرق، والكلمة الجديدة هي الشغالة.
+  const revoked = await fetch(`${BASE}/v1/me/permissions`, {
+    headers: { authorization: `Bearer ${liveToken}` },
+  });
+  assert.equal(revoked.status, 401, "كل الجلسات القديمة لازم تتلغي");
+  const reused = await post("/v1/auth/reset/confirm", {
+    mobile: "01000000332", code: reset.dev_code, new_password: "Third-Pass-9x",
+  });
+  assert.notEqual(reused.status, 200, "الكود المستهلك ما يشتغلش تاني");
+  const newPass = await post("/v1/auth/login", {
+    mobile: "01000000332", password: "Brand-New-Pass-9", device_fingerprint: "device-resetok-00332",
+  });
+  assert.equal(newPass.status, 200, "كلمة المرور الجديدة لازم تشتغل");
+});
+
+test("تسجيل الجهاز جوه معاملة الدخول: محاولة فاشلة ما بتسيبش صف جهاز", async () => {
+  const token = await opsToken();
+  await makeUser(token, "01000000341");
+  const fingerprint = "device-txfail-0341";
+
+  // محاولة دخول من جهاز جديد، والمعاملة بتفشل جوه الكتابة (تدقيق).
+  const failed = await post("/v1/auth/login", {
+    mobile: "01000000341", password: "Employee-Pass-1", device_fingerprint: fingerprint,
+  }, { "x-fault": "audit" });
+  assert.equal(failed.status, 500, "الفشل المحقون لازم يظهر كخطأ");
+
+  // أول دخول ناجح من نفس الجهاز: لازم يتسجل «جهاز جديد» ويوصل إشعار لمدير التشغيل.
+  const ok = await post("/v1/auth/login", {
+    mobile: "01000000341", password: "Employee-Pass-1", device_fingerprint: fingerprint,
+  });
+  assert.equal(ok.status, 200);
+
+  const list = await fetch(`${BASE}/v1/me/notifications`, {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  assert.equal(list.status, 200);
+  const notes = await list.json();
+  const arrived = notes.find((note) =>
+    note.kind === "device_new_login" && String(note.body).includes("01000000341"));
+  assert.ok(arrived, "أول دخول ناجح على الجهاز لازم يوصل إشعار لمدير التشغيل");
 });

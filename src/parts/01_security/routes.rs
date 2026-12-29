@@ -83,6 +83,7 @@ const FAULT_NAMES: &[&str] = &[
     "audit",
     "bootstrap",
     "password_update",
+    "reset_tx",
 ];
 
 /// طول كلمة المرور الأدنى: من الإعدادات، محصور بين ١٢ و١٢٨. أي قيمة غلط بترجع للأرضية.
@@ -1457,14 +1458,14 @@ pub async fn reset_password_confirm(mut req: Request, env: &Env, cfg: &Config) -
         return Err(ApiError::Validation("كلمة المرور الجديدة قصيرة"));
     }
 
-    // ١ب) محاكاة فشل خطوات إعادة التعيين: قبل أي استهلاك للكود، فمفيش تغيير
-    //     ومفيش استهلاك — والكود بيفضل صالح.
+    // ١ب) محاكاة فشل خطوات إعادة التعيين قبل أي استهلاك للكود: بتثبت إن الكود
+    //     ما بيستهلكش لو الفشل حصل قبل المعاملة خالص.
     if fault(&req, cfg, "password_update")? {
         return Err(ApiError::Internal("password update failed"));
     }
-    if fault(&req, cfg, "audit")? {
-        return Err(ApiError::Internal("audit write failed"));
-    }
+    // ١ج) محاكاة فشل **جوه** المعاملة: الجملة الفاشلة بتتحقن كخطوة جوّه الـbatch
+    //     (مش فحص قبله)، فلو الـbatch فشل لازم كل الكتابات ترجع.
+    let inject_reset_tx = fault(&req, cfg, "reset_tx")?;
 
     // ٢) حجز محاولة التأكيد (fail-closed، ذري).
     let reserved = reserve_attempt(
@@ -1591,7 +1592,7 @@ pub async fn reset_password_confirm(mut req: Request, env: &Env, cfg: &Config) -
                     OR EXISTS (SELECT 1 FROM password_resets WHERE user_id = ?1 AND used_at IS NULL)",
                 vec![wasm_bindgen::JsValue::from_str(&row.user_id)],
             ),
-            if fault(&req, cfg, "audit")? {
+            if inject_reset_tx {
                 // عطل جوه المعاملة: بيفشّل الـbatch كله، فمفيش استهلاك ولا تغيير.
                 ("INSERT INTO audit_log (actor_user_id, action) VALUES (NULL, NULL)", Vec::new())
             } else {
@@ -1599,7 +1600,15 @@ pub async fn reset_password_confirm(mut req: Request, env: &Env, cfg: &Config) -
             },
         ],
     )
-    .await?;
+    .await
+    .map_err(|error| {
+        if inject_reset_tx {
+            worker::console_error!("reset transaction aborted: injected fault");
+            ApiError::Internal("reset transaction aborted: injected fault")
+        } else {
+            error
+        }
+    })?;
 
     // كل خطوة مربوطة بعدد صفوفها: الاستهلاك، تحديث كلمة المرور، والتدقيق.
     let consume = changes.first().copied().unwrap_or(0);

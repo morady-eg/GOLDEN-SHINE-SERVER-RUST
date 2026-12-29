@@ -219,7 +219,7 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         "/v1/auth/devices" => crate::parts::security::routes::register_device(req, env, cfg).await,
         "/v1/users" => crate::parts::security::routes::create_user(req, env, cfg).await,
         "/v1/employees" => crate::parts::people::routes::create_employee(req, env, cfg).await,
-        "/v1/employees/import" => crate::parts::people::routes::import_employees(req, env).await,
+        "/v1/employees/import" => crate::parts::people::routes::import_employees(req, env, cfg).await,
         _ if employee_id(&path).is_some() => {
             let id = employee_id(&path).unwrap_or_default();
             match method_name(&req.method()) {

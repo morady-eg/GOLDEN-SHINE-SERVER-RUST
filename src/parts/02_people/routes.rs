@@ -1,5 +1,7 @@
 //! مسارات الموظفين. بند ٣: كود الموظف — توليد على السيرفر وحجز دائم.
 
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 use worker::*;
 
@@ -48,6 +50,11 @@ struct IdRow {
 #[derive(Deserialize)]
 struct CountRow {
     c: i64,
+}
+
+#[derive(Deserialize)]
+struct CodeRow {
+    code: String,
 }
 
 /// `POST /v1/employees` — إنشاء موظف بكود مولَّد على السيرفر.
@@ -531,6 +538,9 @@ pub async fn patch_employee(mut req: Request, env: &Env, id: &str) -> Result<Res
         }
     }
     if let Some(hired_at) = body.hired_at.as_deref() {
+        if !valid_date(hired_at) {
+            return Err(ApiError::Validation("تاريخ التعيين غلط — لازم YYYY-MM-DD أو تاريخ ووقت"));
+        }
         if hired_at != current.hired_at {
             changes.push(("hired_at", Some(current.hired_at.clone()), Some(hired_at.to_string())));
         }
@@ -1126,7 +1136,7 @@ struct NameRow {
 }
 
 /// `POST /v1/employees/import`
-pub async fn import_employees(mut req: Request, env: &Env) -> Result<Response, ApiError> {
+pub async fn import_employees(mut req: Request, env: &Env, cfg: &Config) -> Result<Response, ApiError> {
     let actor = require(&req, env, "employees.create").await?;
     let body: ImportBody = req
         .json()
@@ -1293,69 +1303,134 @@ pub async fn import_employees(mut req: Request, env: &Env) -> Result<Response, A
         );
     }
 
-    // الحجز والكتابة في **معاملة واحدة**: لو أي صف فشل، كل الحجوزات بترجع معاه.
-    let mut statements: Vec<(&str, Vec<wasm_bindgen::JsValue>)> = Vec::new();
-    let mut created: Vec<serde_json::Value> = Vec::new();
-    let mut codes: Vec<String> = Vec::new();
+    // الأكواد: المحجوز والمستخدم بنجمعه الأول، وبعدين كل صف بياخد كود فاضي ومش مكرر جوه الملف.
+    let mut taken: HashSet<String> = HashSet::new();
+    let reserved = bound(&db, "SELECT code FROM employee_code_reservations", &[])?
+        .all()
+        .await
+        .map_err(|_| ApiError::Internal("failed to read code reservations"))?
+        .results::<CodeRow>()
+        .map_err(|_| ApiError::Internal("failed to read code reservations"))?;
+    taken.extend(reserved.into_iter().map(|row| row.code));
+    let used = bound(&db, "SELECT code FROM employees", &[])?
+        .all()
+        .await
+        .map_err(|_| ApiError::Internal("failed to read employee codes"))?
+        .results::<CodeRow>()
+        .map_err(|_| ApiError::Internal("failed to read employee codes"))?;
+    taken.extend(used.into_iter().map(|row| row.code));
+
+    // التشفير مرة واحدة لكل صف (مش مع كل إعادة محاولة).
+    let mut encrypted: Vec<(String, String)> = Vec::with_capacity(prepared.len());
     for row in &prepared {
-        let code = super::code::candidate()?;
-        let employee_id = crate::parts::security::session::uuid_like()?;
-        statements.push((
-            "INSERT INTO employee_code_reservations (code) VALUES (?1)",
-            vec![wasm_bindgen::JsValue::from_str(&code)],
-        ));
-        let mobile_encrypted = field_crypto::encrypt(env, &row.mobile)?;
-        let national_encrypted = field_crypto::encrypt(env, &row.national_id)?;
-        codes.push(code.clone());
-        created.push(serde_json::json!({ "id": employee_id, "code": code, "name_ar": row.name_ar }));
-        statements.push((
-            "INSERT INTO employee_status_history (id, employee_id, status, effective_at, changed_by_user_id)
-             SELECT ?1, ?2, 'active', ?3, ?4 WHERE EXISTS (SELECT 1 FROM employees WHERE id = ?2)",
-            vec![
-                wasm_bindgen::JsValue::from_str(&crate::parts::security::session::uuid_like()?),
-                wasm_bindgen::JsValue::from_str(&employee_id),
-                wasm_bindgen::JsValue::from_str(&row.hired_at),
-                wasm_bindgen::JsValue::from_str(&actor.id),
-            ],
-        ));
-        statements.push((
-            "INSERT INTO employees (id, code, name_ar, job_id, department, site_id, shift_id,
-                                    supervisor_id, weekly_off_day, status, hired_at,
-                                    national_id_enc, national_id_hash, mobile_enc, mobile_hash)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'active', ?10, ?11, ?12, ?13, ?14)",
-            vec![
-                wasm_bindgen::JsValue::from_str(&employee_id),
-                wasm_bindgen::JsValue::from_str(&code),
-                wasm_bindgen::JsValue::from_str(&row.name_ar),
-                wasm_bindgen::JsValue::from_str(&row.job_id),
-                wasm_bindgen::JsValue::from_str(&row.department),
-                opt(&row.site_id),
-                wasm_bindgen::JsValue::from_str(&row.shift_id),
-                opt(&row.supervisor_id),
-                match row.weekly_off_day {
-                    Some(day) => wasm_bindgen::JsValue::from_f64(day as f64),
-                    None => wasm_bindgen::JsValue::NULL,
-                },
-                wasm_bindgen::JsValue::from_str(&row.hired_at),
-                wasm_bindgen::JsValue::from_str(&national_encrypted),
-                wasm_bindgen::JsValue::from_str(&row.national_index),
-                wasm_bindgen::JsValue::from_str(&mobile_encrypted),
-                wasm_bindgen::JsValue::from_str(&row.mobile_index),
-            ],
+        encrypted.push((
+            field_crypto::encrypt(env, &row.mobile)?,
+            field_crypto::encrypt(env, &row.national_id)?,
         ));
     }
-    statements.push((
-        "INSERT INTO audit_log (actor_user_id, actor_role, action, entity_type, entity_id, old_value, new_value)
-         VALUES (?1, ?2, 'employee.import', 'employee', NULL, 'none', ?3)",
-        vec![
-            wasm_bindgen::JsValue::from_str(&actor.id),
-            wasm_bindgen::JsValue::from_str(&actor.role_code),
-            wasm_bindgen::JsValue::from_str(&format!("imported:{}", prepared.len())),
-        ],
-    ));
-    run_batch_n(&db, statements)
-        .await
-        .map_err(|_| ApiError::Internal("failed to import employees"))?;
+
+    // الحجز والكتابة في **معاملة واحدة**: لو أي صف فشل، كل الحجوزات بترجع معاه.
+    // ولو كود اتاخد في نفس اللحظة من مسار تاني، بنعيد المحاولة بأكواد تانية (٥ محاولات).
+    let mut created: Vec<serde_json::Value> = Vec::new();
+    let mut done = false;
+    let mut attempts = 0;
+    while attempts < 5 && !done {
+        attempts += 1;
+        created.clear();
+        let mut chosen: HashSet<String> = HashSet::new();
+        let mut codes: Vec<String> = Vec::with_capacity(prepared.len());
+        let mut statements: Vec<(&str, Vec<wasm_bindgen::JsValue>)> = Vec::new();
+        for (row, (mobile_encrypted, national_encrypted)) in prepared.iter().zip(encrypted.iter()) {
+            // كود فاضي ومش مكرر جوه الملف.
+            let mut code = super::code::candidate()?;
+            let mut tries = 0;
+            while taken.contains(&code) || chosen.contains(&code) {
+                code = super::code::candidate()?;
+                tries += 1;
+                if tries > 500 {
+                    return Err(ApiError::Internal("failed to allocate employee code"));
+                }
+            }
+            chosen.insert(code.clone());
+            codes.push(code.clone());
+
+            let employee_id = crate::parts::security::session::uuid_like()?;
+            created.push(serde_json::json!({ "id": employee_id, "code": code, "name_ar": row.name_ar }));
+            statements.push((
+                "INSERT INTO employees (id, code, name_ar, job_id, department, site_id, shift_id,
+                                        supervisor_id, weekly_off_day, status, hired_at,
+                                        national_id_enc, national_id_hash, mobile_enc, mobile_hash)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'active', ?10, ?11, ?12, ?13, ?14)",
+                vec![
+                    wasm_bindgen::JsValue::from_str(&employee_id),
+                    wasm_bindgen::JsValue::from_str(&code),
+                    wasm_bindgen::JsValue::from_str(&row.name_ar),
+                    wasm_bindgen::JsValue::from_str(&row.job_id),
+                    wasm_bindgen::JsValue::from_str(&row.department),
+                    opt(&row.site_id),
+                    wasm_bindgen::JsValue::from_str(&row.shift_id),
+                    opt(&row.supervisor_id),
+                    match row.weekly_off_day {
+                        Some(day) => wasm_bindgen::JsValue::from_f64(day as f64),
+                        None => wasm_bindgen::JsValue::NULL,
+                    },
+                    wasm_bindgen::JsValue::from_str(&row.hired_at),
+                    wasm_bindgen::JsValue::from_str(national_encrypted),
+                    wasm_bindgen::JsValue::from_str(&row.national_index),
+                    wasm_bindgen::JsValue::from_str(mobile_encrypted),
+                    wasm_bindgen::JsValue::from_str(&row.mobile_index),
+                ],
+            ));
+            // سجل الحالة **بعد** إنشاء الموظف، عشان الصف يلاقيه.
+            statements.push((
+                "INSERT INTO employee_status_history (id, employee_id, status, effective_at, changed_by_user_id)
+                 VALUES (?1, ?2, 'active', ?3, ?4)",
+                vec![
+                    wasm_bindgen::JsValue::from_str(&crate::parts::security::session::uuid_like()?),
+                    wasm_bindgen::JsValue::from_str(&employee_id),
+                    wasm_bindgen::JsValue::from_str(&row.hired_at),
+                    wasm_bindgen::JsValue::from_str(&actor.id),
+                ],
+            ));
+            statements.push((
+                "INSERT INTO employee_code_reservations (code) VALUES (?1) ON CONFLICT DO NOTHING",
+                vec![wasm_bindgen::JsValue::from_str(&code)],
+            ));
+        }
+        if crate::parts::security::routes::fault(&req, cfg, "employee_tx")? {
+            // عطل محقون في آخر خطوة: المعاملة كلها بترجع — صفر موظفين وصفر حجوزات.
+            statements.push(("INSERT INTO audit_log (actor_user_id) VALUES (NULL)", Vec::new()));
+        }
+        statements.push((
+            "INSERT INTO audit_log (actor_user_id, actor_role, action, entity_type, entity_id, old_value, new_value)
+             VALUES (?1, ?2, 'employee.import', 'employee', NULL, 'none', ?3)",
+            vec![
+                wasm_bindgen::JsValue::from_str(&actor.id),
+                wasm_bindgen::JsValue::from_str(&actor.role_code),
+                wasm_bindgen::JsValue::from_str(&format!("imported:{}", prepared.len())),
+            ],
+        ));
+
+        match run_batch_n(&db, statements).await {
+            Ok(_) => done = true,
+            Err(error) => {
+                // هل الفشل سببه كود اتاخد في نفس اللحظة؟ لو أيوه نعيد المحاولة بأكواد تانية.
+                let mut conflict = false;
+                for code in &codes {
+                    if reservation_taken(&db, code).await? {
+                        taken.insert(code.clone());
+                        conflict = true;
+                    }
+                }
+                if !conflict {
+                    return Err(error);
+                }
+            }
+        }
+    }
+    if !done {
+        return Err(ApiError::Internal("failed to allocate employee code"));
+    }
 
     http::json(&serde_json::json!({ "ok": true, "imported": created.len(), "employees": created }), 201)
 }
@@ -1408,22 +1483,51 @@ async fn reservation_taken(db: &worker::D1Database, code: &str) -> Result<bool, 
     Ok(row.map(|value| value.c).unwrap_or(0) > 0)
 }
 
-/// تحقق من التاريخ بنفس قواعد الـtrigger: `YYYY-MM-DD`، أو تاريخ + وقت كامل.
+/// تحقق من التاريخ بنفس شرط الـtrigger في `0010_hired_at_strict` بالحرف:
+/// `YYYY-MM-DD` حقيقي، أو `YYYY-MM-DDTHH:MM` وأي حاجة بعدها لازم تبدأ بـ`: . Z + -`.
 pub fn valid_date(text: &str) -> bool {
     let text = text.trim();
-    let date_part = &text[..text.len().min(10)];
-    let bytes = date_part.as_bytes();
-    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+    if !text.is_ascii() {
         return false;
     }
-    let year: i32 = match date_part[0..4].parse() { Ok(value) => value, Err(_) => return false };
-    let month: u32 = match date_part[5..7].parse() { Ok(value) => value, Err(_) => return false };
-    let day: u32 = match date_part[8..10].parse() { Ok(value) => value, Err(_) => return false };
-    if !(1900..=2200).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+    let date_ok = |part: &str| -> bool {
+        let bytes = part.as_bytes();
+        if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+            return false;
+        }
+        if !part[0..4].bytes().all(|b| b.is_ascii_digit())
+            || !part[5..7].bytes().all(|b| b.is_ascii_digit())
+            || !part[8..10].bytes().all(|b| b.is_ascii_digit())
+        {
+            return false;
+        }
+        let year: i32 = part[0..4].parse().unwrap_or(0);
+        let month: u32 = part[5..7].parse().unwrap_or(0);
+        let day: u32 = part[8..10].parse().unwrap_or(0);
+        if !(1..=12).contains(&month) || day == 0 {
+            return false;
+        }
+        let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+        let last_day = match month {
+            1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+            4 | 6 | 9 | 11 => 30,
+            2 => {
+                if leap {
+                    29
+                } else {
+                    28
+                }
+            }
+            _ => 0,
+        };
+        day <= last_day
+    };
+    let bytes = text.as_bytes();
+    if bytes.len() == 10 {
+        return date_ok(text);
+    }
+    if bytes.len() < 16 || bytes[10] != b'T' || bytes[13] != b':' || !date_ok(&text[0..10]) {
         return false;
     }
-    if text.len() == 10 {
-        return true;
-    }
-    text.len() >= 16 && text.as_bytes()[10] == b'T' && text.as_bytes()[13] == b':'
+    bytes.len() == 16 || matches!(bytes[16], b':' | b'.' | b'Z' | b'+' | b'-')
 }

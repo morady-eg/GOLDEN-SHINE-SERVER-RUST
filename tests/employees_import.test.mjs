@@ -89,3 +89,48 @@ test("بند ١٣: تاريخ غلط بيتكشف في الفحص الجاف ق�
   const body = await res.json();
   assert.ok(body.errors.some((error) => error.field === "hired_at"), `مفيش خطأ تاريخ: ${JSON.stringify(body.errors)}`);
 });
+
+test("بند ١٤: تاريخ زي 2026-12-01T10:00X بيتكشف في الفحص الجاف (مطابقة الـtrigger)", async () => {
+  const token = await opsToken();
+  const payload = await fixture();
+  const bad = {
+    dry_run: true,
+    rows: [{ ...payload.rows[0], mobile: "01000005098", national_id: "29001011235098", hired_at: "2026-12-01T10:00X" }],
+  };
+  const res = await post("/v1/employees/import", bad, { authorization: `Bearer ${token}` });
+  assert.equal(res.status, 422, `لازم 422: ${res.status}`);
+  const body = await res.json();
+  assert.ok(body.errors.some((error) => error.field === "hired_at"), JSON.stringify(body.errors));
+
+  const ok = {
+    dry_run: true,
+    rows: [{ ...payload.rows[0], mobile: "01000005097", national_id: "29001011235097", hired_at: "2026-12-01T10:00:00Z" }],
+  };
+  const fine = await post("/v1/employees/import", ok, { authorization: `Bearer ${token}` });
+  assert.equal(fine.status, 200, `تاريخ ووقت كامل لازم يعدي: ${fine.status}`);
+});
+
+test("بند ١٤: استيراد ٥٠٠ صف — كل الأكواد مختلفة ومحجوزة", async () => {
+  const token = await opsToken();
+  const payload = await fixture();
+  const template = payload.rows[0];
+  const rows = Array.from({ length: 500 }, (_, index) => {
+    const serial = String(4000 + index);
+    return {
+      ...template,
+      name_ar: `موظف استيراد ${serial}`,
+      mobile: `0100004${serial}`,
+      national_id: `2900101123${serial}`,
+      hired_at: "2026-12-01",
+    };
+  });
+  const res = await post("/v1/employees/import", { rows }, { authorization: `Bearer ${token}` });
+  const body = await res.json();
+  assert.equal(res.status, 201, `استيراد ٥٠٠ صف فشل: ${res.status} ${JSON.stringify(body).slice(0, 300)}`);
+  assert.equal(body.imported, 500, `عدد المستورد ${body.imported}`);
+  const codes = body.employees.map((employee) => employee.code);
+  assert.equal(new Set(codes).size, 500, "فيه كود مكرر جوه الملف");
+  for (const code of codes) {
+    assert.match(code, /^[0-9]{4}$/, `كود غلط: ${code}`);
+  }
+});

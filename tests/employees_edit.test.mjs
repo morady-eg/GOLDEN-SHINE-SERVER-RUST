@@ -135,3 +135,12 @@ test("بند ٦: PATCH بيقدر يفضّي المشرف والموقع (NULL �
   assert.equal(after.supervisor_id, null, `المشرف لسه ${after.supervisor_id}`);
   assert.equal(after.site_id, null, `الموقع لسه ${after.site_id}`);
 });
+
+test("بند ١٤: تاريخ تعيين غلط في PATCH = 422 مش 500", async () => {
+  const token = await opsToken();
+  const created = await makeEmployee(token, "4010");
+  const bad = await patch(`/v1/employees/${created.id}`, { hired_at: "2026-12-01T10:00X" }, { authorization: `Bearer ${token}` });
+  assert.equal(bad.status, 422, `تاريخ غلط لازم ٤٢٢: ${bad.status}`);
+  const fine = await patch(`/v1/employees/${created.id}`, { hired_at: "2026-12-02T10:00:00Z" }, { authorization: `Bearer ${token}` });
+  assert.equal(fine.status, 200, `تاريخ ووقت كامل لازم يعدي: ${fine.status}`);
+});

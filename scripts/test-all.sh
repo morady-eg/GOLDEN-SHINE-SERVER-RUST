@@ -372,6 +372,38 @@ fault_code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "authorization: B
 res_after=$(npx wrangler d1 execute gs-payroll-local --local --json \
   --command "SELECT count(*) AS c FROM employee_code_reservations" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
 note "إنشاء بعطل محقون رجّع ${fault_code:-?}، والحجوزات قبل ${res_before:-?} وبعد ${res_after:-?} (المطلوب متساويين)"
+# استيراد بعطل محقون في آخر خطوة: صفر موظفين جداد وصفر حجوزات يتيمة.
+emp_before=$(npx wrangler d1 execute gs-payroll-local --local --json \
+  --command "SELECT count(*) AS c FROM employees" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+imp_before=$(npx wrangler d1 execute gs-payroll-local --local --json \
+  --command "SELECT count(*) AS c FROM employee_code_reservations" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+imp_code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "authorization: Bearer $(curl -s -X POST -H 'content-type: application/json' -d '{"mobile":"01000000001","password":"Staging-Pass-1","device_fingerprint":"device-ops-0000000000"}' http://127.0.0.1:$PORT/v1/auth/login | grep -oE '"token": ?"[^"]+"' | cut -d'"' -f4)" \
+  -H 'content-type: application/json' -H 'x-fault: employee_tx' \
+  -d '{"rows":[{"name_ar":"موظف استيراد عطل","mobile":"01000007766","national_id":"29001011237766","job_id":"11111111-1111-4111-8111-111111111111","shift_id":"33333333-3333-4333-8333-333333333333","hired_at":"2026-12-01"}]}' \
+  http://127.0.0.1:$PORT/v1/employees/import)
+emp_after=$(npx wrangler d1 execute gs-payroll-local --local --json \
+  --command "SELECT count(*) AS c FROM employees" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+imp_after=$(npx wrangler d1 execute gs-payroll-local --local --json \
+  --command "SELECT count(*) AS c FROM employee_code_reservations" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+note "استيراد بعطل محقون رجّع ${imp_code:-?}، الموظفين ${emp_before:-?}→${emp_after:-?}، الحجوزات ${imp_before:-?}→${imp_after:-?} (المطلوب 500 والعددين متساويين)"
+[ "${imp_code:-0}" = "500" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- الاستيراد بعطل محقون مرجّعش 500"; }
+[ "${emp_before:-x}" = "${emp_after:-y}" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- الاستيراد بعطل محقون ساب موظفين"; }
+[ "${imp_before:-x}" = "${imp_after:-y}" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- الاستيراد بعطل محقون ساب حجوزات يتيمة"; }
+
+# كل موظف له صف حالة `active` واحد بالظبط، ومفيش موظف من غير سجل.
+no_history=$(npx wrangler d1 execute gs-payroll-local --local --json \
+  --command "SELECT count(*) AS c FROM employees e WHERE NOT EXISTS (SELECT 1 FROM employee_status_history h WHERE h.employee_id = e.id AND h.status = 'active')" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+dup_history=$(npx wrangler d1 execute gs-payroll-local --local --json \
+  --command "SELECT count(*) AS c FROM (SELECT employee_id FROM employee_status_history WHERE status = 'active' GROUP BY employee_id HAVING count(*) > 1)" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+note "موظفين من غير سجل حالة: ${no_history:-?} (المطلوب 0)، وسجلات مكررة: ${dup_history:-?} (المطلوب 0)"
+[ "${no_history:-1}" = "0" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- فيه موظف من غير سجل حالة"; }
+[ "${dup_history:-1}" = "0" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- فيه أكتر من صف حالة active لنفس الموظف"; }
+
 [ "${fault_code:-0}" = "500" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
 - العطل المحقون في الإنشاء ما رجعش 500"; }
 [ "${res_before:-x}" = "${res_after:-y}" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES

@@ -89,7 +89,7 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
 
     let allowed: &[&str] = match path.as_str() {
         "/" | "/v1/health" => &["GET"],
-        "/v1/admin/migrate" | "/v1/admin/db-check" | "/v1/admin/hash-bench" | "/v1/admin/hash-selftest" => &["POST"],
+        "/v1/admin/migrate" | "/v1/admin/db-check" | "/v1/admin/hash-bench" | "/v1/admin/hash-selftest" | "/v1/admin/crypto-bench" => &["POST"],
         "/v1/bootstrap"
         | "/v1/auth/login"
         | "/v1/auth/logout"
@@ -98,7 +98,7 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         | "/v1/auth/reset/confirm"
         | "/v1/auth/devices"
         | "/v1/users" => &["POST"],
-        "/v1/me/permissions" => &["GET"],
+        "/v1/me/permissions" | "/v1/me/notifications" => &["GET"],
         _ if is_user_action(&path, "block") || is_user_action(&path, "unblock") => &["POST"],
         _ if is_user_action(&path, "permissions") => &["PUT"],
         _ if is_user_action(&path, "reset-password") => &["POST"],
@@ -117,11 +117,13 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         "/v1/admin/db-check" => foundation::db_check::run(&req, env, cfg).await,
         "/v1/admin/hash-bench" => hash_bench(&req, env, cfg).await,
         "/v1/admin/hash-selftest" => hash_selftest(&req, env, cfg).await,
+        "/v1/admin/crypto-bench" => crate::parts::security::routes::crypto_bench(req, env, cfg).await,
         "/v1/bootstrap" => crate::parts::security::routes::bootstrap(req, env, cfg).await,
         "/v1/auth/login" => crate::parts::security::routes::login(req, env, cfg).await,
         "/v1/auth/logout" => crate::parts::security::routes::logout(&req, env, cfg).await,
         "/v1/auth/password" => crate::parts::security::routes::change_password(req, env, cfg).await,
         "/v1/me/permissions" => crate::parts::security::routes::my_permissions(&req, env).await,
+        "/v1/me/notifications" => crate::parts::security::routes::my_notifications(req, env).await,
         "/v1/auth/reset" => crate::parts::security::routes::reset_password(req, env, cfg).await,
         "/v1/auth/reset/confirm" => crate::parts::security::routes::reset_password_confirm(req, env, cfg).await,
         "/v1/auth/devices" => crate::parts::security::routes::register_device(req, env, cfg).await,

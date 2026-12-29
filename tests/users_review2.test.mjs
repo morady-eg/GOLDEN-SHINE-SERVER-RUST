@@ -278,3 +278,46 @@ test("فشل التدقيق في الدخول: مفيش جلسة يتيمة", as
   });
   assert.equal(ok.status, 200);
 });
+
+test("التشفير: دورة كاملة ناجحة، القيمة مش ظاهرة، والتوكن مطلوب", async () => {
+  const res = await post("/v1/admin/crypto-bench", {}, { "x-migrate-token": MIGRATE });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.roundtrip_ok, true, "التشفير والفك لازم يرجّعوا نفس القيمة");
+  assert.equal(body.plaintext_visible_in_ciphertext, false, "القيمة الأصلية ممنوع تظهر في النص المشفّر");
+  assert.ok(body.encrypt_ms_avg < 10, `تشفير أبطأ من ميزانية الخطة: ${body.encrypt_ms_avg}ms`);
+  assert.ok(body.decrypt_ms_avg < 10, `فك أبطأ من ميزانية الخطة: ${body.decrypt_ms_avg}ms`);
+
+  const forbidden = await post("/v1/admin/crypto-bench", {});
+  assert.equal(forbidden.status, 403);
+});
+
+test("كود إعادة التعيين بيوصل للموظف كإشعار جوه التطبيق", async () => {
+  const token = await opsToken();
+  await makeUser(token, "01000000108");
+  // جهاز مسجل للموظف
+  const login = await post("/v1/auth/login", {
+    mobile: "01000000108", password: "Employee-Pass-1", device_fingerprint: "device-notify-000000001",
+  });
+  assert.equal(login.status, 200);
+  const employeeToken = (await login.json()).token;
+
+  const reset = await post("/v1/auth/reset", { mobile: "01000000108" });
+  assert.equal(reset.status, 200);
+  assert.equal((await reset.json()).ok, true);
+
+  const list = await fetch(`${BASE}/v1/me/notifications`, {
+    headers: { authorization: `Bearer ${employeeToken}` },
+  });
+  assert.equal(list.status, 200);
+  const notifications = await list.json();
+  const codeNote = notifications.find((note) => note.kind === "reset_code");
+  assert.ok(codeNote, "لازم إشعار فيه كود إعادة التعيين");
+  const data = JSON.parse(codeNote.data);
+  assert.match(data.code, /^\d{8}$/, "الكود لازم يكون ٨ أرقام");
+
+  const confirm = await post("/v1/auth/reset/confirm", {
+    mobile: "01000000108", code: data.code, new_password: "Brand-New-Pass-9",
+  });
+  assert.equal(confirm.status, 200, "الكود اللي وصل في الإشعار لازم يشتغل");
+});

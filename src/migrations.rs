@@ -41,4 +41,6 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: "0032_audit_values", sql: include_str!("../migrations/0032_audit_values.sql") },
     Migration { version: "0033_session_device_required", sql: include_str!("../migrations/0033_session_device_required.sql") },
     Migration { version: "0034_device_new_login", sql: include_str!("../migrations/0034_device_new_login.sql") },
+    Migration { version: "0035_pii_encryption", sql: include_str!("../migrations/0035_pii_encryption.sql") },
+    Migration { version: "0036_reset_code_notification", sql: include_str!("../migrations/0036_reset_code_notification.sql") },
 ];

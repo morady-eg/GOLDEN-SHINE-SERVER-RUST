@@ -9,6 +9,7 @@ use worker::{Env, Request, Response};
 use crate::config::Config;
 use crate::error::ApiError;
 use crate::http;
+use crate::parts::security::field_crypto;
 use crate::parts::security::hash;
 use crate::parts::security::session;
 
@@ -602,9 +603,9 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
 
     }
 
-    session::revoke_all(&db, &user.id, "new_login")
-        .await
-        .map_err(|_| ApiError::Internal("failed to revoke previous sessions"))?;
+    // الجلسات القديمة بتتلغي بـtrigger `sessions_revoke_previous` جوه نفس جملة
+    // الإدخال (ترحيل 0029)، فمفيش revoke قبل الإنشاء: لو الإنشاء فشل، الجلسة
+    // القديمة ما بتضيعش.
 
     // قاعدة ٢٣ ديسمبر: الجلسة تفضل مفتوحة وتنتهي بس لما كلمة المرور تتغير
     // أو الحساب ينتقل لجهاز تاني. عشان كده المدة طويلة جدًا (حد تقني)، والإبطال
@@ -999,6 +1000,17 @@ async fn require(req: &Request, env: &Env, permission: &str) -> Result<UserRow, 
     let permissions = permissions_for(env, &user.id).await?;
     if !permissions.iter().any(|key| key == permission) {
         return Err(ApiError::Forbidden("missing permission"));
+    }
+    Ok(user)
+}
+
+/// مسارات إدارية حساسة (إعادة تعيين كلمة مرور، اعتماد/حظر جهاز): **رتبة ops بس**.
+/// `permissions.edit` مش كفاية — deputy عنده قراءة واعتماد قفل الشهر، مش إدارة حسابات.
+async fn require_ops(req: &Request, env: &Env) -> Result<UserRow, ApiError> {
+    let token = bearer(req).ok_or(ApiError::Unauthorized)?;
+    let user = current_user(env, &token).await?.ok_or(ApiError::Unauthorized)?;
+    if user.role_code != "ops" {
+        return Err(ApiError::Forbidden("ops only"));
     }
     Ok(user)
 }
@@ -1401,6 +1413,39 @@ pub async fn reset_password(mut req: Request, env: &Env, cfg: &Config) -> Result
             ],
         )
         .await?;
+        // قناة التسليم (قرار ٥١ + مراجعة ٦): لو الموظف عنده جهاز مسجل، الكود
+        // بيتسجل كإشعار ليه جوه التطبيق (مشفّر داخل data_json)، وبيتعرض على شاشته
+        // من `GET /v1/me/notifications`. لو مفيش جهاز، مفيش كود — مدير التشغيل.
+        let has_device = bound(
+            &db,
+            "SELECT id FROM devices WHERE user_id = ?1 AND blocked = 0 LIMIT 1",
+            &[wasm_bindgen::JsValue::from_str(&user.id)],
+        )?
+        .first::<IdRow>(None)
+        .await
+        .map_err(|_| ApiError::Internal("failed to read device"))?
+        .is_some();
+        if has_device {
+            let payload = field_crypto::encrypt(env, &format!("{{\"code\":\"{}\"}}", code))?;
+            let notification_id = session::uuid_like()?;
+            run_batch_n(
+                &db,
+                vec![(
+                    "INSERT INTO notifications (id, user_id, kind, title_ar, body_ar, data_json, dedupe_key)
+                     VALUES (?1, ?2, 'reset_code', 'كود إعادة تعيين كلمة المرور',
+                             'الكود صالح ١٥ دقيقة. لو مش انت اللي طلبته، كلّم مدير التشغيل.',
+                             ?3, ?4)",
+                    vec![
+                        wasm_bindgen::JsValue::from_str(&notification_id),
+                        wasm_bindgen::JsValue::from_str(&user.id),
+                        wasm_bindgen::JsValue::from_str(&payload),
+                        wasm_bindgen::JsValue::from_str(&format!("reset_code:{}", reset_id)),
+                    ],
+                )],
+            )
+            .await?;
+        }
+
         // الكود ما بيرجعش في الاستجابة أبدًا في الإنتاج (قرار ٢٩ ديسمبر ٢٠٢٦):
         // بيتبعت إشعار للجهاز المسجل، ولو مفيش جهاز مسجل مفيش كود ومدير التشغيل
         // هو اللي بيعمل إعادة التعيين. الاستثناء الوحيد: بيئة التطوير للاختبار.
@@ -1567,9 +1612,16 @@ pub async fn reset_password_confirm(mut req: Request, env: &Env, cfg: &Config) -
     )
     .await?;
 
-    // أول statement: لو صفر، يبقى الكود كان مستهلك قبلنا ومفيش أي تغيير حصل.
-    if changes.first().copied().unwrap_or(0) != 1 {
+    // كل خطوة مربوطة بعدد صفوفها: الاستهلاك، تحديث كلمة المرور، والتدقيق.
+    let consume = changes.first().copied().unwrap_or(0);
+    let password_update = changes.get(1).copied().unwrap_or(0);
+    let audit_row = changes.get(4).copied().unwrap_or(0);
+    if consume != 1 {
         return Err(ApiError::Validation("الكود مستخدم بالفعل"));
+    }
+    if password_update != 1 || audit_row != 1 {
+        // المعاملة اتلغت بالكامل: مفيش استهلاك ولا تغيير.
+        return Err(ApiError::Internal("reset transaction did not complete"));
     }
 
     http::json(&OkBody { ok: true }, 200)
@@ -1651,7 +1703,7 @@ pub async fn register_device(mut req: Request, env: &Env, cfg: &Config) -> Resul
 
 /// `POST /v1/devices/:id/block` — حظر جهاز: بيوقف جلساته فورًا وبيمنع الدخول منه.
 pub async fn block_device(req: Request, env: &Env, cfg: &Config, device_id: &str) -> Result<Response, ApiError> {
-    let actor = require(&req, env, "permissions.edit").await?;
+    let actor = require_ops(&req, env).await?;
     let db = env
         .d1("DB")
         .map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
@@ -1716,7 +1768,7 @@ pub async fn admin_reset_password(
     cfg: &Config,
     user_id: &str,
 ) -> Result<Response, ApiError> {
-    let actor = require(&req, env, "permissions.edit").await?;
+    let actor = require_ops(&req, env).await?;
     let db = env
         .d1("DB")
         .map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
@@ -1802,7 +1854,7 @@ pub async fn approve_device(
     cfg: &Config,
     device_id: &str,
 ) -> Result<Response, ApiError> {
-    let actor = require(&req, env, "permissions.edit").await?;
+    let actor = require_ops(&req, env).await?;
     let db = env
         .d1("DB")
         .map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
@@ -1832,4 +1884,111 @@ pub async fn approve_device(
         return Err(ApiError::NotFound);
     }
     http::json(&OkBody { ok: true }, 200)
+}
+
+#[derive(Serialize)]
+struct CryptoBenchView {
+    rounds: u32,
+    encrypt_ms_avg: f64,
+    decrypt_ms_avg: f64,
+    index_ms_avg: f64,
+    roundtrip_ok: bool,
+    plaintext_visible_in_ciphertext: bool,
+}
+
+/// `POST /v1/admin/crypto-bench` — قياس تكلفة التشفير/الفك/الفهرس جوه الـWorker.
+pub async fn crypto_bench(req: Request, env: &Env, cfg: &Config) -> Result<Response, ApiError> {
+    if fault(&req, cfg, "audit")? {
+        // مش محتاج حقن عطل هنا؛ بس بنحترم نفس المسار.
+    }
+    let expected = cfg
+        .migrate_token
+        .as_deref()
+        .ok_or(ApiError::Forbidden("bench is disabled"))?;
+    let provided = req
+        .headers()
+        .get("x-migrate-token")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    if !crate::secure::ct_eq(&provided, expected) {
+        return Err(ApiError::Forbidden("bad bench token"));
+    }
+
+    let rounds: u32 = 200;
+    let sample = "01000000001";
+    let mut ciphertext = String::new();
+
+    let started = js_sys::Date::now();
+    for _ in 0..rounds {
+        ciphertext = field_crypto::encrypt(env, sample)?;
+    }
+    let encrypt_ms = (js_sys::Date::now() - started) / rounds as f64;
+
+    let started = js_sys::Date::now();
+    let mut last = String::new();
+    for _ in 0..rounds {
+        last = field_crypto::decrypt(env, &ciphertext)?;
+    }
+    let decrypt_ms = (js_sys::Date::now() - started) / rounds as f64;
+
+    let started = js_sys::Date::now();
+    for _ in 0..rounds {
+        let _ = field_crypto::blind_index(env, sample)?;
+    }
+    let index_ms = (js_sys::Date::now() - started) / rounds as f64;
+
+    http::json(
+        &CryptoBenchView {
+            rounds,
+            encrypt_ms_avg: encrypt_ms,
+            decrypt_ms_avg: decrypt_ms,
+            index_ms_avg: index_ms,
+            roundtrip_ok: last == sample,
+            plaintext_visible_in_ciphertext: ciphertext.contains(sample),
+        },
+        200,
+    )
+}
+
+#[derive(Serialize, Deserialize)]
+struct NotificationView {
+    id: String,
+    kind: String,
+    title: String,
+    body: String,
+    data: String,
+    created_at: String,
+}
+
+/// `GET /v1/me/notifications` — إشعارات الموظف نفسه (فيها كود إعادة التعيين لو موجود).
+pub async fn my_notifications(req: Request, env: &Env) -> Result<Response, ApiError> {
+    let token = bearer(&req).ok_or(ApiError::Unauthorized)?;
+    let user = current_user(env, &token).await?.ok_or(ApiError::Unauthorized)?;
+    let db = env
+        .d1("DB")
+        .map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
+    let rows = bound(
+        &db,
+        "SELECT id, kind, title_ar AS title, body_ar AS body, data_json AS data, created_at
+           FROM notifications WHERE user_id = ?1 ORDER BY created_at DESC LIMIT 50",
+        &[wasm_bindgen::JsValue::from_str(&user.id)],
+    )?
+    .all()
+    .await
+    .map_err(|_| ApiError::Internal("failed to read notifications"))?
+    .results::<NotificationView>()
+    .map_err(|_| ApiError::Internal("failed to decode notifications"))?;
+
+    // فك تشفير الحقول المشفّرة (كود إعادة التعيين) قبل العرض.
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let data = if row.kind == "reset_code" {
+            field_crypto::decrypt(env, &row.data).unwrap_or_else(|_| "{}".to_string())
+        } else {
+            row.data
+        };
+        out.push(NotificationView { data, ..row });
+    }
+    http::json(&out, 200)
 }

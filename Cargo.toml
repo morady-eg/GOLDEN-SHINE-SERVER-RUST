@@ -18,6 +18,8 @@ pbkdf2 = "0.12"
 sha2 = "0.10"
 hmac = "0.12"
 argon2 = "0.5"
+aes-gcm = "0.10"
+getrandom = { version = "0.2", features = ["js"] }
 
 [features]
 default = []

@@ -170,6 +170,12 @@ assert_empty_db "$PORT" || { note "القاعدة مش فاضية — وقفت �
 run_suite "أساسي" tests/foundation.test.mjs tests/security.test.mjs tests/users.test.mjs tests/users_review2.test.mjs || true
 kill_all; wait_gone || true
 
+multi=$(npx wrangler d1 execute gs-payroll-local --local --json \
+  --command "SELECT count(*) AS c FROM (SELECT user_id FROM sessions WHERE revoked_at IS NULL GROUP BY user_id HAVING count(*) > 1)" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+note "حسابات عندها أكتر من جلسة نشطة: ${multi:-?} (المطلوب 0)"
+[ "${multi:-1}" = "0" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- فيه حساب عنده أكتر من جلسة نشطة"; }
+
 notif=$(npx wrangler d1 execute gs-payroll-local --local --json \
   --command "SELECT count(*) AS c FROM notifications WHERE kind = 'device_new_login'" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
 note "إشعارات دخول جهاز جديد لمدير التشغيل: ${notif:-?} (المطلوب >= 1)"

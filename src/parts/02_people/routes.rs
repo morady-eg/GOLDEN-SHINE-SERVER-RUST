@@ -1092,6 +1092,12 @@ pub async fn create_shift(mut req: Request, env: &Env) -> Result<Response, ApiEr
 }
 
 #[derive(Deserialize)]
+struct SiteStatusRow {
+    id: String,
+    status: String,
+}
+
+#[derive(Deserialize)]
 struct CloseSiteBody {
     reason: Option<String>,
 }
@@ -1101,12 +1107,13 @@ pub async fn close_site(mut req: Request, env: &Env, id: &str) -> Result<Respons
     let actor = require(&req, env, "employees.edit").await?;
     let body: CloseSiteBody = req.json().await.unwrap_or(CloseSiteBody { reason: None });
     let db = env.d1("DB").map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
-    let exists = bound(&db, "SELECT id FROM sites WHERE id = ?1", &[wasm_bindgen::JsValue::from_str(id)])?
-        .first::<IdRow>(None)
+    let site = bound(&db, "SELECT id, status FROM sites WHERE id = ?1", &[wasm_bindgen::JsValue::from_str(id)])?
+        .first::<SiteStatusRow>(None)
         .await
-        .map_err(|_| ApiError::Internal("failed to read site"))?;
-    if exists.is_none() {
-        return Err(ApiError::NotFound);
+        .map_err(|_| ApiError::Internal("failed to read site"))?
+        .ok_or(ApiError::NotFound)?;
+    if site.status != "active" {
+        return Err(ApiError::Conflict("الموقع مقفول بالفعل"));
     }
     let now = crate::parts::security::session::now_iso();
     let result = run_batch_n(

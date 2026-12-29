@@ -146,6 +146,7 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         | "/v1/employees" => &["POST"],
         "/v1/me/permissions" | "/v1/me/notifications" => &["GET"],
         _ if employee_id(&path).is_some() => &["GET", "PATCH", "DELETE"],
+        _ if employee_action(&path).map(|(action, _)| action) == Some("photo") => &["PUT"],
         _ if employee_action(&path).is_some() => &["POST"],
         _ if id_card_path(&path).is_some() => &["PUT"],
         _ if path == "/v1/job-titles" || path == "/v1/sites" || path == "/v1/shifts" => &["POST"],

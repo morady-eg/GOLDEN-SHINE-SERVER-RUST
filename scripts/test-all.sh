@@ -323,6 +323,10 @@ start_server wrangler.test.toml "$PORT" /tmp/server-employees.log
 wait_health "$PORT" 60 /tmp/server-employees.log || { note "السيرفر ما ردّش"; exit 1; }
 curl -s -m 60 -o /dev/null -X POST -H "x-migrate-token: $MIGRATE_TOKEN" \
   -H 'content-type: application/json' -d '{}' "http://127.0.0.1:$PORT/v1/admin/migrate"
+# أول حساب (مدير تشغيل) قبل اختبارات الموظفين.
+curl -s -m 60 -o /dev/null -X POST -H "x-bootstrap-token: $BOOTSTRAP_TOKEN" \
+  -H 'content-type: application/json' -d '{"mobile":"01000000001","password":"Staging-Pass-1"}' \
+  "http://127.0.0.1:$PORT/v1/bootstrap"
 npx wrangler d1 execute gs-payroll-local --local --file tests/fixtures/employees-base.sql >/tmp/employees-base.log 2>&1 \
   || { note "تحميل البيانات الأساسية فشل"; FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
 - تحميل بيانات الموظفين الأساسية فشل"; }

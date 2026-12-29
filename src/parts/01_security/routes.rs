@@ -84,6 +84,8 @@ const FAULT_NAMES: &[&str] = &[
     "bootstrap",
     "password_update",
     "reset_tx",
+    "reset_drop_revoke",
+    "reset_drop_codes",
 ];
 
 /// طول كلمة المرور الأدنى: من الإعدادات، محصور بين ١٢ و١٢٨. أي قيمة غلط بترجع للأرضية.
@@ -1522,7 +1524,47 @@ pub async fn reset_password_confirm(mut req: Request, env: &Env, cfg: &Config) -
     // فلو الكود كان مستهلك من طلب تاني مفيش أي حاجة بتتغير (ولا حتى سطر تدقيق).
     // علامة العملية: UUID فريد لكل طلب، وكل خطوة في المعاملة مشروطة بيه،
     // فمفيش طلبين يقدروا يشتركوا في نفس «الاستهلاك» حتى في نفس المللي ثانية.
+    // عدد الصفوف المتوقع لكل خطوة بيتقاس **قبل** المعاملة، والفحص بيقارن بيه
+    // **جوه** المعاملة: أي خطوة بتكتب عدد صفوف مختلف = المعاملة تفشل وترجع كلها.
+    let expected = bound(
+        &db,
+        "SELECT (SELECT count(*) FROM sessions WHERE user_id = ?1 AND revoked_at IS NULL) AS sessions_active,
+                (SELECT count(*) FROM password_resets WHERE user_id = ?1 AND used_at IS NULL) AS codes_active",
+        &[wasm_bindgen::JsValue::from_str(&row.user_id)],
+    )?
+    .first::<ResetCounts>(None)
+    .await
+    .map_err(|_| ApiError::Internal("failed to count reset state"))?
+    .ok_or(ApiError::Internal("reset state count returned no row"))?;
+    let expected_sessions = expected.sessions_active.unwrap_or(-1);
+    let expected_codes = expected.codes_active.unwrap_or(-1);
+    if expected_sessions < 0 || expected_codes < 1 {
+        return Err(ApiError::Internal("reset state count is invalid"));
+    }
+    // عطل اختياري: بيخلّي إحدى الخطوتين تكتب صفر صف، عشان يتثبت إن فحص العدد جوه
+    // المعاملة بيمنع الاعتماد.
+    let drop_revoke = fault(&req, cfg, "reset_drop_revoke")?;
+    let drop_codes = fault(&req, cfg, "reset_drop_codes")?;
+
     let marker = session::uuid_like()?;
+    let revoke_sql = if drop_revoke {
+        "UPDATE sessions SET revoked_at = ?1, revoked_reason = 'password_reset'
+         WHERE user_id = ?2 AND revoked_at IS NULL AND 0 = 1
+           AND EXISTS (SELECT 1 FROM password_resets WHERE id = ?3 AND used_by = ?4)"
+    } else {
+        "UPDATE sessions SET revoked_at = ?1, revoked_reason = 'password_reset'
+         WHERE user_id = ?2 AND revoked_at IS NULL
+           AND EXISTS (SELECT 1 FROM password_resets WHERE id = ?3 AND used_by = ?4)"
+    };
+    let codes_sql = if drop_codes {
+        "UPDATE password_resets SET used_at = ?1, used_by = ?4
+         WHERE user_id = ?2 AND used_at IS NULL AND 0 = 1
+           AND EXISTS (SELECT 1 FROM password_resets WHERE id = ?3 AND used_by = ?4)"
+    } else {
+        "UPDATE password_resets SET used_at = ?1, used_by = ?4
+         WHERE user_id = ?2 AND used_at IS NULL
+           AND EXISTS (SELECT 1 FROM password_resets WHERE id = ?3 AND used_by = ?4)"
+    };
     let changes = run_batch_n(
         &db,
         vec![
@@ -1550,9 +1592,7 @@ pub async fn reset_password_confirm(mut req: Request, env: &Env, cfg: &Config) -
                 ],
             ),
             (
-                "UPDATE sessions SET revoked_at = ?1, revoked_reason = 'password_reset'
-                 WHERE user_id = ?2 AND revoked_at IS NULL
-                   AND EXISTS (SELECT 1 FROM password_resets WHERE id = ?3 AND used_by = ?4)",
+                revoke_sql,
                 vec![
                     wasm_bindgen::JsValue::from_str(&now),
                     wasm_bindgen::JsValue::from_str(&row.user_id),
@@ -1561,9 +1601,7 @@ pub async fn reset_password_confirm(mut req: Request, env: &Env, cfg: &Config) -
                 ],
             ),
             (
-                "UPDATE password_resets SET used_at = ?1, used_by = ?4
-                 WHERE user_id = ?2 AND used_at IS NULL
-                   AND EXISTS (SELECT 1 FROM password_resets WHERE id = ?3 AND used_by = ?4)",
+                codes_sql,
                 vec![
                     wasm_bindgen::JsValue::from_str(&now),
                     wasm_bindgen::JsValue::from_str(&row.user_id),
@@ -1586,11 +1624,24 @@ pub async fn reset_password_confirm(mut req: Request, env: &Env, cfg: &Config) -
                 vec![wasm_bindgen::JsValue::from_f64(reserved as f64)],
             ),
             (
+                // الفحص النهائي جوه المعاملة: مفيش جلسة نشطة ولا كود شغّال باقي،
+                // وكل خطوة كتبت بالظبط عدد الصفوف المتوقع.
                 "INSERT INTO audit_log (actor_user_id, action)
                  SELECT NULL, NULL
-                 WHERE EXISTS (SELECT 1 FROM sessions WHERE user_id = ?1 AND revoked_at IS NULL)
-                    OR EXISTS (SELECT 1 FROM password_resets WHERE user_id = ?1 AND used_at IS NULL)",
-                vec![wasm_bindgen::JsValue::from_str(&row.user_id)],
+                 WHERE EXISTS (SELECT 1 FROM password_resets WHERE id = ?6 AND used_by = ?4)
+                   AND ((SELECT count(*) FROM sessions WHERE user_id = ?1 AND revoked_at IS NULL) > 0
+                     OR (SELECT count(*) FROM password_resets WHERE user_id = ?1 AND used_at IS NULL) > 0
+                     OR (SELECT count(*) FROM sessions
+                          WHERE user_id = ?1 AND revoked_reason = 'password_reset' AND revoked_at = ?2) <> ?3
+                     OR (SELECT count(*) FROM password_resets WHERE user_id = ?1 AND used_by = ?4) <> ?5)",
+                vec![
+                    wasm_bindgen::JsValue::from_str(&row.user_id),
+                    wasm_bindgen::JsValue::from_str(&now),
+                    wasm_bindgen::JsValue::from_f64(expected_sessions as f64),
+                    wasm_bindgen::JsValue::from_str(&marker),
+                    wasm_bindgen::JsValue::from_f64(expected_codes as f64),
+                    wasm_bindgen::JsValue::from_str(&row.reset_id),
+                ],
             ),
             if inject_reset_tx {
                 // عطل جوه المعاملة: بيفشّل الـbatch كله، فمفيش استهلاك ولا تغيير.
@@ -1615,12 +1666,19 @@ pub async fn reset_password_confirm(mut req: Request, env: &Env, cfg: &Config) -
     let password_update = changes.get(1).copied().unwrap_or(0);
     let audit_row = changes.get(4).copied().unwrap_or(0);
     let attempt_update = changes.get(5).copied().unwrap_or(0);
+    let sessions_revoked = changes.get(2).copied().unwrap_or(0) as i64;
+    let codes_invalidated = changes.get(3).copied().unwrap_or(0) as i64;
     if consume != 1 {
         return Err(ApiError::Validation("الكود مستخدم بالفعل"));
     }
     if password_update != 1 || audit_row != 1 || attempt_update != 1 {
         // المعاملة اتلغت بالكامل: مفيش استهلاك ولا تغيير.
         return Err(ApiError::Internal("reset transaction did not complete"));
+    }
+    // عدد الصفوف المتوقع: إلغاء الجلسات = كل الجلسات النشطة، وإبطال الأكواد = كل
+    // الأكواد الشغّالة ما عدا الكود اللي اتحرق في الخطوة الأولى.
+    if sessions_revoked != expected_sessions || codes_invalidated != expected_codes - 1 {
+        return Err(ApiError::Internal("reset steps did not write the expected rows"));
     }
     // فحص بعد المعاملة: مفيش جلسة نشطة ولا كود شغّال باقيين للمستخدم.
     let leftover = bound(
@@ -1638,6 +1696,12 @@ pub async fn reset_password_confirm(mut req: Request, env: &Env, cfg: &Config) -
     }
 
     http::json(&OkBody { ok: true }, 200)
+}
+
+#[derive(Deserialize)]
+struct ResetCounts {
+    sessions_active: Option<i64>,
+    codes_active: Option<i64>,
 }
 
 #[derive(Deserialize)]

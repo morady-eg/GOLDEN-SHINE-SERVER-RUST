@@ -309,11 +309,11 @@ pub async fn check_in(mut req: Request, env: &Env) -> Result<Response, ApiError>
     let nearest = nearest_site(&db, body.lat, body.lng).await?;
     let (site, distance) = match nearest {
         Some(found) => found,
-        None => return Err(ApiError::Forbidden("مفيش مواقع مسجلة — البصمة مرفوضة")),
+        None => return Err(ApiError::OutOfSiteRange("مفيش مواقع مسجلة")),
     };
     let inside = distance <= site.radius_m as f64;
     if !inside && bool_setting(env, "attendance.reject_outside_company").await? {
-        return Err(ApiError::Forbidden("البصمة بره كل مواقع الشركة — مرفوضة"));
+        return Err(ApiError::OutOfSiteRange("بره كل مواقع الشركة"));
     }
 
     let mut review_reasons: Vec<String> = Vec::new();
@@ -334,7 +334,7 @@ pub async fn check_in(mut req: Request, env: &Env) -> Result<Response, ApiError>
     let own_site = employee.site_id.as_deref() == Some(site.id.as_str());
     if !own_site {
         if bool_setting(env, "attendance.reject_out_of_site").await? {
-            return Err(ApiError::Forbidden("البصمة بره موقعك — مرفوضة"));
+            return Err(ApiError::OutOfSiteRange("بصمة بره موقع الموظف والسويتش مقفول"));
         }
         if employee.site_id.is_some() {
             review_reasons.push("بصمة في موقع تاني".to_string());
@@ -515,10 +515,11 @@ struct AttendanceRow {
     review_status: String,
     review_reason: Option<String>,
     counts_as_paid_day: i64,
+    original_json: Option<String>,
 }
 
 const ATTENDANCE_COLUMNS: &str = "id, employee_id, site_id, shift_id, work_date, check_in_at,
-     status, late_minutes, review_status, review_reason, counts_as_paid_day";
+     status, late_minutes, review_status, review_reason, counts_as_paid_day, original_json";
 
 async fn load_attendance(db: &worker::D1Database, id: &str) -> Result<AttendanceRow, ApiError> {
     bound(
@@ -796,6 +797,9 @@ async fn day_status(
             "site_id": row.site_id,
             "late_minutes": row.late_minutes,
             "review_reason": row.review_reason,
+            "review_status": row.review_status,
+            "original": row.original_json.as_deref()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok()),
             "attendance_id": row.id,
         }));
     }

@@ -74,3 +74,20 @@
 `/v1/approvals/:id/approve` فينفّذ اليوم في نفس المعاملة. حامل `final.weekly_leave` بيختصر الخطوة.
 **الرصيد البديل:** لو الموظف بصم في يوم راحة معتمد، الجزء ٤ بيسجّل اليوم كحضور + راحة حضرها +
 رصيد بديل (`rest_day_substitutes`)؛ استهلاك الرصيد في حساب المرتب (الجزء ٦).
+
+## البصمة والتصنيف وحالة اليوم (بند ٣)
+
+| المسار | الميثود | الصلاحية | ملاحظات |
+|---|---|---|---|
+| `/v1/attendance/check-in` | POST | `attendance.checkin` (الموظف لنفسه) | `{lat, lng, accuracy_m, captured_at, offline?, site_id?, client_uuid?}`. بره كل المواقع = **422 `out_of_site_range`**، قراءة أقدم من `attendance.max_reading_age_seconds` = 422، بصمة تانية في نفس اليوم = 409. الرد: `work_date`, `status`, `late_minutes`, `needs_review`, `review_reason`, `counts_as_paid_day`, `rest_day` |
+| `/v1/attendance/:id/review/approve` | POST | `attendance.review.approve` | ops أو `final.attendance_review` = نهائي؛ المشرف العام = **202** `pending_approval`؛ البصمة اللي مش في المراجعة = 409 |
+| `/v1/attendance/:id/review/reject` | POST | `attendance.review.reject` | `{reason?}`؛ اليوم يبقى **غياب** وما بيتحسبش |
+| `/v1/attendance/:id/review/edit` | POST | `attendance.review.edit` | `{check_in_at?, shift_id?, reason?}`؛ اليوم يبقى حضور، والقيمة القديمة محفوظة في `original_json` وبتظهر في `original` |
+| `/v1/attendance/day?employee_id=&date=` | GET | `attendance.view.all` أو `attendance.view.own` لنفسه | `present` / `late` / `absent` / `rest` / `review` / `not_recorded` / `outside_employment` |
+| `/v1/attendance/calendar?employee_id=&month=` | GET | نفس السابق | كل أيام الشهر بحالتها |
+
+**قواعد التصنيف (كل قيمة من الإعدادات):** النطاق لكل موقع (`sites.radius_m` + النقطة التانية)،
+`attendance.max_accuracy_m` (الحد شامل)، `attendance.max_reading_age_seconds`، `attendance.review_on_offline`،
+`attendance.nearest_shift_max_minutes`، `attendance.nearest_shift_tie_minutes`،
+`attendance.review_when_site_has_no_shifts`، `attendance.reject_outside_company`،
+`attendance.reject_out_of_site`، ونافذة الوردية والسماحية من `attendance_rules`.

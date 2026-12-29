@@ -53,4 +53,22 @@
 `expenses.request.own`. `rest_day_requests.provisional` من `0014` بقت غير مستخدمة: التدفق بقى عبر
 `approval_requests` (نفس بند ١).
 
-## بند ٣ — تحديد حالة اليوم (لم يبدأ)
+## بند ٣ — تحديد حالة اليوم (خلص)
+
+| # | القاعدة | الإثبات | الاختبار |
+|---|---|---|---|
+| ١ | بصمة في الموقع والوردية = حضور، والتأخير بعد السماحية | `04_attendance/classify.rs` (`check_in` + `choose_shift`) | `attendance_part4` — ١ |
+| ٢ | بره **كل** مواقع الشركة = ٤٢٢ `out_of_site_range` وما تتسجلش | `check_in` + `ApiError::OutOfSiteRange` | `attendance_part4` — ٢، `gps_matrix` — ٧ب |
+| ٣ | موقع تاني = تتسجل + مراجعة على أقرب وردية | `check_in` (`reject_out_of_site` = ٠) | `attendance_part4` — ٢ و٣ |
+| ٤ | أوفلاين ودقة ضعيفة = مراجعة | `check_in` (`review_on_offline`, `max_accuracy_m`) | `attendance_part4` — ٢، `gps_matrix` — ٣ و٨ |
+| ٥ | موظف بلا وردية: أقرب وردية؛ أبعد من الحد أو تعادل = مراجعة | `choose_shift` | `gps_matrix` — ١–٧ |
+| ٦ | بصمة واحدة في اليوم | قيد فريد + ٤٠٩ | `attendance_part4` — ١ |
+| ٧ | يوم المراجعة مالوش أثر لحد القرار | `counts_as_paid_day = 0` + حالة اليوم `review` | `attendance_part4` — ٣ |
+| ٨ | اعتماد = حضور، رفض = غياب، تعديل = حضور والأصل محفوظ | `apply_review` + `original_json` | `attendance_part4` — ٣ و٦ |
+| ٩ | اعتماد المشرف مبدئي (٢٠٢) وops نهائي، و`final.attendance_review` بيتجاوز | `review` + `approvals::apply_request` | `attendance_part4` — ٣ |
+| ١٠ | لم يسجل بعد ← غياب بعد قفل النافذة، والتقويم بيغطي الشهر | `day_status` + `get_calendar` | `attendance_part4` — ٤ |
+| ١١ | بصمة في يوم راحة معتمد = حضور + راحة حضرها + رصيد بديل | `check_in` + `rest_day_substitutes` | `attendance_part4` — ٥ |
+| ١٢ | كل حدود GPS من الإعدادات وتغييرها بيغيّر النتيجة | `gps_matrix` (أربع حالات تغيير) | `gps_matrix` — ٢ |
+
+**قرارات تنفيذ:** حالة اليوم محسوبة عند القراءة (مفيش جدول حالة مخزّن)، لأن «لم يسجل بعد ← غياب»
+بتتغير مع الوقت من غير مهمة مجدولة. الرفض بره النطاق ٤٢٢ برمز خاص، والـ٤٠٣ للصلاحيات بس.

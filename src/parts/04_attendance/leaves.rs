@@ -661,12 +661,36 @@ pub async fn list_leaves(req: &Request, env: &Env) -> Result<Response, ApiError>
     .results::<RestDayRow>()
     .map_err(|_| ApiError::Internal("failed to read rest days"))?;
 
+    // أرصدة الأيام البديلة (اللي حضر في يوم راحته) — استهلاكها في حساب المرتب (الجزء ٦).
+    #[derive(Deserialize, serde::Serialize)]
+    struct SubstituteRow {
+        id: String,
+        rest_day_id: String,
+        work_date: String,
+        status: String,
+    }
+    let substitutes = bound(
+        &db,
+        "SELECT id, rest_day_id, work_date, status FROM rest_day_substitutes
+          WHERE employee_id = ?1 AND month = ?2 ORDER BY work_date",
+        &[
+            wasm_bindgen::JsValue::from_str(&employee_id),
+            wasm_bindgen::JsValue::from_str(&month),
+        ],
+    )?
+    .all()
+    .await
+    .map_err(|_| ApiError::Internal("failed to read substitutes"))?
+    .results::<SubstituteRow>()
+    .map_err(|_| ApiError::Internal("failed to read substitutes"))?;
+
     http::json(
         &serde_json::json!({
             "employee_id": employee_id,
             "month": month,
             "requests": requests,
             "rest_days": rest_days,
+            "substitutes": substitutes,
         }),
         200,
     )

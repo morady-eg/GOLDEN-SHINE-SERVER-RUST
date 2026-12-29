@@ -6,6 +6,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 
 const BASE = process.env.BASE_URL ?? "http://127.0.0.1:8787";
 const PASSWORD = "Staging-Pass-1";
@@ -43,18 +44,26 @@ function hhmm(date) {
 }
 const isoUtc = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
 
-/** موقع + وردية تبدأ قبل ٢٠ دقيقة من دلوقتي (النافذة مفتوحة) + موظف مربوط بيهم. */
+let caseSeq = 0;
+
+/** موقع + وردية تبدأ قبل ٢٠ دقيقة من دلوقتي (النافذة مفتوحة) + موظف مربوط بيهم.
+ * كل موظف في مكان مختلف عشان الموقع الأقرب يبقى موقعه هو. */
 async function makeWorker(suffix, options = {}) {
   const headers = await ops();
   const start = hhmm(new Date(cairoNow().getTime() - 20 * 60 * 1000));
   const shift = await (await post("/v1/shifts", {
     name_ar: `وردية بصمة ${suffix}`, start_time: start, duration_min: 480,
   }, headers)).json();
+  caseSeq += 1;
+  const lat = 31.05 + caseSeq * 0.05;
+  const lng = 29.75 + caseSeq * 0.05;
+  const otherLat = lat + 0.004;
+  const otherLng = lng + 0.004;
   const site = await (await post("/v1/sites", {
-    name_ar: `موقع بصمة ${suffix}`, lat: 31.2001, lng: 29.9187,
+    name_ar: `موقع بصمة ${suffix}`, lat, lng,
   }, headers)).json();
   const other = await (await post("/v1/sites", {
-    name_ar: `موقع تاني ${suffix}`, lat: 31.2400, lng: 29.9600,
+    name_ar: `موقع تاني ${suffix}`, lat: otherLat, lng: otherLng,
   }, headers)).json();
   for (const target of [site, other]) {
     const attached = await put(`/v1/sites/${target.id}/shifts`, { shift_ids: [shift.id] }, headers);
@@ -90,6 +99,10 @@ async function makeWorker(suffix, options = {}) {
     other,
     shift,
     start,
+    lat,
+    lng,
+    otherLat,
+    otherLng,
   };
 }
 
@@ -99,7 +112,7 @@ test("بند ٣: بصمة في الموقع والوردية = حضور، وال
   const today = cairoNow().toISOString().slice(0, 10);
 
   const res = await post("/v1/attendance/check-in", {
-    lat: 31.2001, lng: 29.9187, accuracy_m: 15, captured_at: isoUtc(),
+    lat: worker.lat, lng: worker.lng, accuracy_m: 15, captured_at: isoUtc(),
   }, emp);
   assert.equal(res.status, 201, `البصمة فشلت: ${res.status} ${JSON.stringify(await res.clone().json().catch(() => null))}`);
   const body = await res.json();
@@ -110,7 +123,7 @@ test("بند ٣: بصمة في الموقع والوردية = حضور، وال
 
   // بصمة تانية في نفس اليوم = ٤٠٩.
   const second = await post("/v1/attendance/check-in", {
-    lat: 31.2001, lng: 29.9187, accuracy_m: 15, captured_at: isoUtc(),
+    lat: worker.lat, lng: worker.lng, accuracy_m: 15, captured_at: isoUtc(),
   }, emp);
   assert.equal(second.status, 409, `بصمة تانية في نفس اليوم لازم ٤٠٩: ${second.status}`);
 
@@ -128,11 +141,12 @@ test("بند ٣: بره كل المواقع = رفض، وموقع تاني = م�
   const outside = await post("/v1/attendance/check-in", {
     lat: 30.0444, lng: 31.2357, accuracy_m: 15, captured_at: isoUtc(),
   }, emp);
-  assert.equal(outside.status, 403, `بره كل المواقع لازم ٤٠٣: ${outside.status}`);
+  assert.equal(outside.status, 422, `بره كل المواقع لازم ٤٢٢: ${outside.status}`);
+  assert.equal((await outside.clone().json()).error.code, "out_of_site_range", "رمز الخطأ بره النطاق");
 
   // في موقع تاني من مواقع الشركة: تتسجل + مراجعة.
   const otherSite = await post("/v1/attendance/check-in", {
-    lat: 31.2400, lng: 29.9600, accuracy_m: 15, captured_at: isoUtc(),
+    lat: worker.otherLat, lng: worker.otherLng, accuracy_m: 15, captured_at: isoUtc(),
   }, emp);
   assert.equal(otherSite.status, 201, `موقع تاني لازم تتسجل: ${otherSite.status}`);
   const otherBody = await otherSite.json();
@@ -142,7 +156,7 @@ test("بند ٣: بره كل المواقع = رفض، وموقع تاني = م�
   // أوفلاين على موقع الموظف: مراجعة.
   const offlineWorker = await makeWorker(`${RUN}33`);
   const offline = await post("/v1/attendance/check-in", {
-    lat: 31.2001, lng: 29.9187, accuracy_m: 15, captured_at: isoUtc(), offline: true,
+    lat: offlineWorker.lat, lng: offlineWorker.lng, accuracy_m: 15, captured_at: isoUtc(), offline: true,
   }, { authorization: `Bearer ${offlineWorker.token}` });
   assert.equal(offline.status, 201, `أوفلاين لازم تتسجل: ${offline.status}`);
   assert.equal((await offline.json()).needs_review, true, "أوفلاين = مراجعة");
@@ -154,7 +168,7 @@ test("بند ٣: المراجعة مالهاش أثر لحد قرار ops — ا
   const headers = await ops();
 
   const created = await (await post("/v1/attendance/check-in", {
-    lat: 31.2400, lng: 29.9600, accuracy_m: 15, captured_at: isoUtc(),
+    lat: worker.otherLat, lng: worker.otherLng, accuracy_m: 15, captured_at: isoUtc(),
   }, emp)).json();
   assert.equal(created.needs_review, true, "البصمة في موقع تاني = مراجعة");
 
@@ -176,7 +190,7 @@ test("بند ٣: المراجعة مالهاش أثر لحد قرار ops — ا
   // رفض مراجعة تانية = غياب.
   const secondWorker = await makeWorker(`${RUN}35`);
   const second = await (await post("/v1/attendance/check-in", {
-    lat: 31.2400, lng: 29.9600, accuracy_m: 15, captured_at: isoUtc(),
+    lat: worker.otherLat, lng: worker.otherLng, accuracy_m: 15, captured_at: isoUtc(),
   }, { authorization: `Bearer ${secondWorker.token}` })).json();
   const rejected = await post(`/v1/attendance/${second.id}/review/reject`, { reason: "بصمة في موقع تاني" }, await ops());
   assert.equal(rejected.status, 200, `الرفض فشل: ${rejected.status}`);
@@ -199,4 +213,55 @@ test("بند ٣: «لم يسجل بعد» قبل قفل الوردية و«غي�
   const month = yesterday.slice(0, 7);
   const calendar = await (await get(`/v1/attendance/calendar?employee_id=${worker.employee.id}&month=${month}`, headers)).json();
   assert.ok(Array.isArray(calendar.days) && calendar.days.length >= 28, `أيام التقويم: ${calendar.days?.length}`);
+});
+
+test("بند ٣: بصمة في يوم راحة معتمد = حضور + راحة حضرها + رصيد بديل", async () => {
+  const worker = await makeWorker(`${RUN}37`);
+  const emp = { authorization: `Bearer ${worker.token}` };
+  const today = cairoNow().toISOString().slice(0, 10);
+
+  const created = await post("/v1/leaves", { date: today }, emp);
+  assert.equal(created.status, 201, `طلب الراحة فشل: ${created.status}`);
+  const leave = await created.json();
+  const approved = await post(`/v1/leaves/${leave.id}/approve`, {}, await ops());
+  assert.equal(approved.status, 200, `اعتماد الراحة فشل: ${approved.status}`);
+
+  const res = await post("/v1/attendance/check-in", {
+    lat: worker.lat, lng: worker.lng, accuracy_m: 15, captured_at: isoUtc(),
+  }, emp);
+  assert.equal(res.status, 201, `البصمة في يوم الراحة فشلت: ${res.status}`);
+  const body = await res.json();
+  if (body.needs_review) throw new Error("DAYOFF:" + JSON.stringify(body) + " emp:" + JSON.stringify(worker.employee));
+  assert.equal(body.needs_review, false, "day off check-in");
+  assert.ok(body.rest_day, "البصمة اتحسبت على يوم الراحة المعتمد");
+
+  const month = today.slice(0, 7);
+  const calendar = await (await get(`/v1/leaves?employee_id=${worker.employee.id}&month=${month}`, await ops())).json();
+  const restDay = calendar.rest_days.find((row) => row.work_date === today);
+  assert.equal(restDay.status, "attended", `حالة يوم الراحة: ${restDay?.status}`);
+  assert.equal(calendar.substitutes.length, 1, "رصيد بديل واحد");
+  assert.equal(calendar.substitutes[0].rest_day_id, restDay.id, "الرصيد مربوط بيوم الراحة");
+});
+
+test("بند ٣: تعديل المراجعة = حضور، والأصل محفوظ", async () => {
+  const worker = await makeWorker(`${RUN}38`);
+  const emp = { authorization: `Bearer ${worker.token}` };
+  const created = await (await post("/v1/attendance/check-in", {
+    lat: worker.otherLat, lng: worker.otherLng, accuracy_m: 15, captured_at: isoUtc(),
+  }, emp)).json();
+  assert.equal(created.needs_review, true, "البصمة في موقع تاني = مراجعة");
+
+  const originalTime = "2026-12-29T19:00:00Z";
+  const edited = await post(`/v1/attendance/${created.id}/review/edit`, {
+    check_in_at: originalTime, reason: "تصحيح وقت البصمة",
+  }, await ops());
+  assert.equal(edited.status, 200, `التعديل فشل: ${edited.status}`);
+
+  const day = await (await get(
+    `/v1/attendance/day?employee_id=${worker.employee.id}&date=${created.work_date}`, await ops(),
+  )).json();
+  assert.ok(["present", "late"].includes(day.status), `بعد التعديل: ${day.status}`);
+  assert.equal(day.review_status, "edited", `حالة المراجعة: ${day.review_status}`);
+  assert.ok(day.original && day.original.check_in_at, "القيمة الأصلية محفوظة");
+  assert.notEqual(day.original.check_in_at, originalTime, "الأصل هو القيمة القديمة مش الجديدة");
 });

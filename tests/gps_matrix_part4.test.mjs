@@ -109,11 +109,9 @@ async function attempt(worker, { lat, lng, accuracy, ageSeconds = 20, offline = 
         : body.status === "late"
           ? "مقبولة (متأخر)"
           : "مقبولة"
-      : res.status === 403
+      : res.status === 422 || res.status === 403
         ? "مرفوضة"
-        : res.status === 422
-          ? "مرفوضة"
-          : `خطأ ${res.status}`;
+        : `خطأ ${res.status}`;
   return { status: res.status, verdict, reason: body.review_reason ?? body?.error?.message ?? "", body };
 }
 
@@ -174,7 +172,8 @@ test("مصفوفة GPS: الحالات الثمانية بالأرقام", async
   const outsideWorker = await makeWorker(`${RUN}48`, { lat: 31.5200, lng: 30.2200 });
   result = await attempt(outsideWorker, { lat: 31.5200 + shiftMeters(160), lng: 30.2200, accuracy: 20 });
   log({ case: "٧ب", input: "مسافة ١٦٠ م (> نطاق ١٥٠)", result: result.verdict, why: result.reason });
-  assert.equal(result.status, 403, "٧ب: بره النطاق ومفيش موقع تاني = مرفوضة");
+  assert.equal(result.status, 422, "٧ب: بره النطاق ومفيش موقع تاني = ٤٢٢");
+  assert.equal(result.body?.error?.code, "out_of_site_range", "٧ب: رمز الخطأ");
 
   // ٨) أوفلاين مع إشارة ضعيفة.
   worker = await makeWorker(`${RUN}49`);
@@ -208,7 +207,8 @@ test("مصفوفة GPS: الحدود من الإعدادات وتغييرها ب
   assert.equal((await call("PATCH", `/v1/sites/${worker.site.id}`, { radius_m: 100 }, await ops())).status, 200, "تعديل نطاق الموقع");
   result = await attempt(worker, { lat: 31.6200 + shiftMeters(140), lng: 30.3200, accuracy: 20 });
   log({ case: "ج", input: "نطاق ١٠٠ من الأدمن + مسافة ١٤٠", result: result.verdict, why: result.reason });
-  assert.equal(result.status, 403, "ج: بقت بره النطاق");
+  assert.equal(result.status, 422, "ج: بقت بره النطاق");
+  assert.equal(result.body?.error?.code, "out_of_site_range", "ج: رمز الخطأ");
 
   // د) سويتش الرفض بره كل المواقع: نخليه ٠ → نفس الحالة تبقى مراجعة مش رفض.
   assert.equal((await put("/v1/settings/attendance.reject_outside_company", { value: false }, await ops())).status, 200, "قفل سويتش الرفض");

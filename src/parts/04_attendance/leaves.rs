@@ -263,9 +263,8 @@ pub async fn create_leave(mut req: Request, env: &Env) -> Result<Response, ApiEr
     if employee.status == "suspended" && bool_setting(env, "leave.block_when_suspended").await? {
         return Err(ApiError::Forbidden("مفيش راحة مدفوعة أثناء الإيقاف"));
     }
-    if employee.weekly_off_day.is_some()
-        && !bool_setting(env, "leave.require_request_when_fixed").await?
-    {
+    // يوم ثابت في الملف = مفيش طلب: قاعدة مكتوبة، ومفيش إعداد يقدر يلغيها.
+    if employee.weekly_off_day.is_some() {
         return Err(ApiError::Conflict("يوم راحتك ثابت في ملفك — مفيش طلب"));
     }
     check_window(env, &date).await?;

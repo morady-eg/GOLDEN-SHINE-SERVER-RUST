@@ -101,7 +101,8 @@ pub async fn load_global_rules(db: &worker::D1Database) -> Result<Rules, ApiErro
     .first::<Rules>(None)
     .await
     .map_err(|_| ApiError::Internal("failed to read attendance rules"))?;
-    Ok(row.unwrap_or_default())
+    // مفيش افتراضي في الكود: صف القاعدة العامة غايب = ٥٠٠، مش ١٥/١٥/١٨٠/٤.
+    row.ok_or(ApiError::Internal("global attendance rules row is missing"))
 }
 
 #[derive(Deserialize, Debug)]

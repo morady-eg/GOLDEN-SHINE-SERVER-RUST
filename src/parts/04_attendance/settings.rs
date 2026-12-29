@@ -443,15 +443,24 @@ pub async fn int_setting_checked(env: &Env, key: &str) -> Result<i64, ApiError> 
         .value
         .parse::<i64>()
         .map_err(|_| ApiError::Internal("setting value is not a number"))?;
-    if let Some(min) = row.min_value.as_deref().and_then(|text| text.parse::<i64>().ok()) {
-        if value < min {
-            return Err(ApiError::Internal("setting value is below its minimum"));
-        }
+    // الحد لازم يكون موجود وصالح؛ حد ناقص أو مش رقم = ٥٠٠، مش «مفيش حد».
+    let min = row
+        .min_value
+        .as_deref()
+        .ok_or(ApiError::Internal("setting is missing its minimum"))?
+        .parse::<i64>()
+        .map_err(|_| ApiError::Internal("setting minimum is not a number"))?;
+    let max = row
+        .max_value
+        .as_deref()
+        .ok_or(ApiError::Internal("setting is missing its maximum"))?
+        .parse::<i64>()
+        .map_err(|_| ApiError::Internal("setting maximum is not a number"))?;
+    if value < min {
+        return Err(ApiError::Internal("setting value is below its minimum"));
     }
-    if let Some(max) = row.max_value.as_deref().and_then(|text| text.parse::<i64>().ok()) {
-        if value > max {
-            return Err(ApiError::Internal("setting value is above its maximum"));
-        }
+    if value > max {
+        return Err(ApiError::Internal("setting value is above its maximum"));
     }
     Ok(value)
 }
@@ -470,5 +479,9 @@ pub async fn bool_setting(env: &Env, key: &str) -> Result<bool, ApiError> {
     if value_type != "bool" {
         return Err(ApiError::Internal("setting has the wrong type"));
     }
-    Ok(matches!(value.as_str(), "1" | "true"))
+    match value.as_str() {
+        "1" | "true" => Ok(true),
+        "0" | "false" => Ok(false),
+        _ => Err(ApiError::Internal("setting value is not a valid bool")),
+    }
 }

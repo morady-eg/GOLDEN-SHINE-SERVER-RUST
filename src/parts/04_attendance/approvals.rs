@@ -152,7 +152,7 @@ struct DecisionBody {
 async fn apply_request(
     env: &Env,
     row: &RequestRow,
-    actor_id: &str,
+    actor: &UserRow,
 ) -> Result<Vec<(&'static str, Vec<wasm_bindgen::JsValue>)>, ApiError> {
     let payload: serde_json::Value = serde_json::from_str(&row.payload_json)
         .map_err(|_| ApiError::Validation("محتوى الطلب غير صالح"))?;
@@ -210,7 +210,7 @@ async fn apply_request(
                             decided_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'), decision_reason = ?2
                       WHERE id = ?3 AND status = 'pending'",
                     vec![
-                        wasm_bindgen::JsValue::from_str(&actor_id),
+                        wasm_bindgen::JsValue::from_str(&actor.id),
                         match payload.get("reason").and_then(|value| value.as_str()) {
                             Some(text) => wasm_bindgen::JsValue::from_str(text),
                             None => wasm_bindgen::JsValue::NULL,
@@ -230,7 +230,7 @@ async fn apply_request(
                         wasm_bindgen::JsValue::from_str(&employee_id),
                         wasm_bindgen::JsValue::from_str(work_date),
                         wasm_bindgen::JsValue::from_str(leave_request),
-                        wasm_bindgen::JsValue::from_str(&actor_id),
+                        wasm_bindgen::JsValue::from_str(&actor.id),
                     ],
                 ));
                 statements.push((
@@ -239,99 +239,32 @@ async fn apply_request(
                             decided_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
                       WHERE id = ?2 AND status = 'pending'",
                     vec![
-                        wasm_bindgen::JsValue::from_str(&actor_id),
+                        wasm_bindgen::JsValue::from_str(&actor.id),
                         wasm_bindgen::JsValue::from_str(leave_request),
                     ],
                 ));
             }
         }
         "attendance_review" => {
+            // نفس مسار المراجعة المباشرة بالحرف: قرار واحد، تنفيذ واحد.
             let attendance_id = payload
                 .get("attendance_id")
                 .and_then(|value| value.as_str())
                 .ok_or(ApiError::Validation("الطلب مش مربوط ببصمة"))?;
-            let action = payload
-                .get("action")
-                .and_then(|value| value.as_str())
-                .unwrap_or("approve");
-            let row = bound(
-                &db_for_approvals(env)?,
-                "SELECT id, review_status, status, check_in_at, shift_id FROM attendance WHERE id = ?1",
-                &[wasm_bindgen::JsValue::from_str(attendance_id)],
-            )?
-            .first::<ReviewRow>(None)
-            .await
-            .map_err(|_| ApiError::Internal("failed to read attendance"))?
-            .ok_or(ApiError::NotFound)?;
-            if row.review_status != "pending" {
+            let db = db_for_approvals(env)?;
+            let attendance = crate::parts::attendance::classify::load_attendance(&db, attendance_id).await?;
+            if attendance.review_status != "pending" {
                 return Err(ApiError::Conflict("البصمة دي مش في المراجعة"));
             }
-            let reason = payload
-                .get("reason")
-                .and_then(|value| value.as_str())
-                .map(wasm_bindgen::JsValue::from_str)
-                .unwrap_or(wasm_bindgen::JsValue::NULL);
-            match action {
-                "reject" => {
-                    statements.push((
-                        "UPDATE attendance
-                            SET status = 'absent', review_status = 'rejected', counts_as_paid_day = 0,
-                                reviewed_by_user_id = ?1, reviewed_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
-                                review_note = ?2
-                          WHERE id = ?3 AND review_status = 'pending'",
-                        vec![
-                            wasm_bindgen::JsValue::from_str(&actor_id),
-                            reason,
-                            wasm_bindgen::JsValue::from_str(attendance_id),
-                        ],
-                    ));
-                }
-                "edit" => {
-                    let check_in = payload
-                        .get("check_in_at")
-                        .and_then(|value| value.as_str())
-                        .map(|text| text.to_string())
-                        .unwrap_or_else(|| row.check_in_at.clone());
-                    let shift = payload
-                        .get("shift_id")
-                        .and_then(|value| value.as_str())
-                        .map(wasm_bindgen::JsValue::from_str)
-                        .unwrap_or_else(|| match row.shift_id.as_deref() {
-                            Some(value) => wasm_bindgen::JsValue::from_str(value),
-                            None => wasm_bindgen::JsValue::NULL,
-                        });
-                    statements.push((
-                        "UPDATE attendance
-                            SET status = 'present', review_status = 'edited', counts_as_paid_day = 1,
-                                check_in_at = ?1, shift_id = ?2,
-                                reviewed_by_user_id = ?3, reviewed_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
-                                review_note = ?4
-                          WHERE id = ?5 AND review_status = 'pending'",
-                        vec![
-                            wasm_bindgen::JsValue::from_str(&check_in),
-                            shift,
-                            wasm_bindgen::JsValue::from_str(&actor_id),
-                            reason,
-                            wasm_bindgen::JsValue::from_str(attendance_id),
-                        ],
-                    ));
-                }
-                _ => {
-                    statements.push((
-                        "UPDATE attendance
-                            SET status = CASE WHEN late_minutes > 0 THEN 'late' ELSE 'present' END,
-                                review_status = 'approved', counts_as_paid_day = 1,
-                                reviewed_by_user_id = ?1, reviewed_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
-                                review_note = ?2
-                          WHERE id = ?3 AND review_status = 'pending'",
-                        vec![
-                            wasm_bindgen::JsValue::from_str(&actor_id),
-                            reason,
-                            wasm_bindgen::JsValue::from_str(attendance_id),
-                        ],
-                    ));
-                }
-            }
+            let decision = crate::parts::attendance::classify::ReviewDecision {
+                action: payload.get("action").and_then(|value| value.as_str()).unwrap_or("approve"),
+                reason: payload.get("reason").and_then(|value| value.as_str()),
+                check_in_at: payload.get("check_in_at").and_then(|value| value.as_str()),
+                shift_id: payload.get("shift_id").and_then(|value| value.as_str()),
+            };
+            statements.extend(
+                crate::parts::attendance::classify::apply_review(&db, env, actor, &attendance, &decision).await?,
+            );
         }
         // الأنواع التانية بتتنفّذ في أجزائها (مصاريف، ورديات إضافية).
         _ => {}
@@ -389,8 +322,12 @@ async fn decide(
         row.kind.as_str(),
         "site_transfer" | "work_time_change" | "weekly_leave" | "attendance_review"
     );
+    // نوع لسه مفيش معالج ليه (مصاريف/ورديات إضافية) مايتعتمدش: مفيش «نجاح» بلا تنفيذ.
+    if approve && !has_apply {
+        return Err(ApiError::Conflict("النوع ده لسه مفيش معالج ليه — مينفعش يتعتمد"));
+    }
     if approve {
-        statements.extend(apply_request(env, &row, &actor.id).await?);
+        statements.extend(apply_request(env, &row, &actor).await?);
     }
     let applied = approve && has_apply;
     let decision = if approve { "approved" } else { "rejected" };
@@ -450,17 +387,6 @@ async fn decide(
         }),
         200,
     )
-}
-
-#[derive(Deserialize)]
-struct ReviewRow {
-    #[allow(dead_code)]
-    id: String,
-    review_status: String,
-    #[allow(dead_code)]
-    status: String,
-    check_in_at: String,
-    shift_id: Option<String>,
 }
 
 fn db_for_approvals(env: &Env) -> Result<worker::D1Database, ApiError> {

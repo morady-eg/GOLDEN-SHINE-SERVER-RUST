@@ -217,11 +217,15 @@ fn choose_shift(
         sorted.first().cloned()
     };
 
-    if let Some((shift_id, start, _)) = pick(&open) {
+    if let Some((shift_id, start, chosen_distance)) = pick(&open) {
         // تعادل بين ورديتين مفتوحتين = السيرفر مش قادر يحسم.
+        // المقارنة بين **مسافتين** (مسافة الوردية المختارة ومسافة الوردية التانية)،
+        // مش بين مسافة وتوقيت بداية الوردية — الخطأ ده كان بيخلي التعادل مايتكشفش.
         let tied = open
             .iter()
-            .filter(|row| row.0 != shift_id && (row.2 - start.abs()).abs() <= tie_minutes * 60)
+            .filter(|row| {
+                row.0 != shift_id && (row.2 - chosen_distance).abs() <= tie_minutes * 60
+            })
             .count();
         let work_date = date_of_utc(start);
         let late_minutes = ((check_in - start) / 60).max(0);
@@ -398,10 +402,6 @@ pub async fn check_in(mut req: Request, env: &Env) -> Result<Response, ApiError>
     };
 
     // ٥) يوم راحة معتمد؟ البصمة فيه = حضور مدفوع + راحة حضرها + رصيد بديل.
-    #[derive(Deserialize)]
-    struct RestRow {
-        id: String,
-    }
     let rest_day = bound(
         &db,
         "SELECT id FROM rest_days WHERE employee_id = ?1 AND work_date = ?2 AND status = 'approved'",
@@ -457,7 +457,9 @@ pub async fn check_in(mut req: Request, env: &Env) -> Result<Response, ApiError>
         ],
     )];
 
-    if let Some(rest) = &rest_day {
+    // بصمة في المراجعة مالهاش أي أثر: الراحة والرصيد البديل بيتحركوا وقت الاعتماد بس
+    // (في `apply_review`)، والرفض بيرجّعهم زي ما كانوا.
+    if let Some(rest) = rest_day.as_ref().filter(|_| !needs_review) {
         statements.push((
             "UPDATE rest_days SET status = 'attended' WHERE id = ?1 AND status = 'approved'",
             vec![wasm_bindgen::JsValue::from_str(&rest.id)],
@@ -503,8 +505,8 @@ pub async fn check_in(mut req: Request, env: &Env) -> Result<Response, ApiError>
 // ============ المراجعة ============
 
 #[derive(Deserialize, serde::Serialize)]
-struct AttendanceRow {
-    id: String,
+pub struct AttendanceRow {
+    pub id: String,
     employee_id: String,
     site_id: Option<String>,
     shift_id: Option<String>,
@@ -512,16 +514,21 @@ struct AttendanceRow {
     check_in_at: String,
     status: String,
     late_minutes: i64,
-    review_status: String,
+    pub review_status: String,
     review_reason: Option<String>,
     counts_as_paid_day: i64,
     original_json: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct RestRow {
+    id: String,
+}
+
 const ATTENDANCE_COLUMNS: &str = "id, employee_id, site_id, shift_id, work_date, check_in_at,
      status, late_minutes, review_status, review_reason, counts_as_paid_day, original_json";
 
-async fn load_attendance(db: &worker::D1Database, id: &str) -> Result<AttendanceRow, ApiError> {
+pub async fn load_attendance(db: &worker::D1Database, id: &str) -> Result<AttendanceRow, ApiError> {
     bound(
         db,
         &format!("SELECT {ATTENDANCE_COLUMNS} FROM attendance WHERE id = ?1"),
@@ -634,7 +641,13 @@ pub async fn review(mut req: Request, env: &Env, id: &str, action: &str) -> Resu
         );
     }
 
-    let statements = apply_review(&actor, &row, action, &body, false)?;
+    let decision = ReviewDecision {
+        action,
+        reason: body.reason.as_deref(),
+        check_in_at: body.check_in_at.as_deref(),
+        shift_id: body.shift_id.as_deref(),
+    };
+    let statements = apply_review(&db, env, &actor, &row, &decision).await?;
     run_batch_n(&db, statements)
         .await
         .map_err(|_| ApiError::Conflict("البصمة اتحسمت في نفس اللحظة — أعد القراءة"))?;
@@ -650,13 +663,23 @@ pub async fn review(mut req: Request, env: &Env, id: &str, action: &str) -> Resu
     )
 }
 
-/// بينفّذ قرار المراجعة (بيستخدم كمان من طلبات الموافقة بعد اعتماد ops).
-pub fn apply_review(
+/// قرار مراجعة البصمة.
+pub struct ReviewDecision<'a> {
+    pub action: &'a str,
+    pub reason: Option<&'a str>,
+    pub check_in_at: Option<&'a str>,
+    pub shift_id: Option<&'a str>,
+}
+
+/// بينفّذ قرار المراجعة — **المسار الوحيد** للمراجعة، سواء القرار اتنفّذ مباشرة
+/// أو ops اعتمد طلب المشرف من `approval_requests`. فالتعديل والرفض وحفظ الأصل
+/// وإعادة حساب التأخير ومنح راحة اليوم البديل بيحصلوا في الحالتين بنفس الكود.
+pub async fn apply_review(
+    db: &worker::D1Database,
+    env: &Env,
     actor: &UserRow,
     row: &AttendanceRow,
-    action: &str,
-    body: &ReviewBody,
-    _from_approval: bool,
+    decision: &ReviewDecision<'_>,
 ) -> Result<Vec<(&'static str, Vec<wasm_bindgen::JsValue>)>, ApiError> {
     let mut statements: Vec<(&'static str, Vec<wasm_bindgen::JsValue>)> = Vec::new();
     let original = serde_json::json!({
@@ -666,9 +689,30 @@ pub fn apply_review(
         "late_minutes": row.late_minutes,
     })
     .to_string();
+    let reason_value = match decision.reason {
+        Some(text) => wasm_bindgen::JsValue::from_str(text),
+        None => wasm_bindgen::JsValue::NULL,
+    };
 
-    match action {
+    match decision.action {
         "reject" => {
+            // الرفض بيرجّع يوم الراحة والرصيد البديل زي ما كانوا قبل البصمة.
+            statements.push((
+                "DELETE FROM rest_day_substitutes WHERE rest_day_id IN (
+                     SELECT id FROM rest_days WHERE employee_id = ?1 AND work_date = ?2)",
+                vec![
+                    wasm_bindgen::JsValue::from_str(&row.employee_id),
+                    wasm_bindgen::JsValue::from_str(&row.work_date),
+                ],
+            ));
+            statements.push((
+                "UPDATE rest_days SET status = 'approved'
+                  WHERE employee_id = ?1 AND work_date = ?2 AND status = 'attended'",
+                vec![
+                    wasm_bindgen::JsValue::from_str(&row.employee_id),
+                    wasm_bindgen::JsValue::from_str(&row.work_date),
+                ],
+            ));
             statements.push((
                 "UPDATE attendance
                     SET status = 'absent', review_status = 'rejected', counts_as_paid_day = 0,
@@ -677,10 +721,7 @@ pub fn apply_review(
                   WHERE id = ?4 AND review_status = 'pending'",
                 vec![
                     wasm_bindgen::JsValue::from_str(&actor.id),
-                    match body.reason.as_deref() {
-                        Some(text) => wasm_bindgen::JsValue::from_str(text),
-                        None => wasm_bindgen::JsValue::NULL,
-                    },
+                    reason_value,
                     wasm_bindgen::JsValue::from_str(&original),
                     wasm_bindgen::JsValue::from_str(&row.id),
                 ],
@@ -688,15 +729,21 @@ pub fn apply_review(
             statements.push(audit(actor, "attendance.rejected", &row.id, "pending".into(), "absent".into()));
         }
         "edit" => {
-            let check_in = body
+            let check_in = decision
                 .check_in_at
-                .clone()
+                .map(|text| text.to_string())
                 .unwrap_or_else(|| row.check_in_at.clone());
-            let shift = body.shift_id.clone().or_else(|| row.shift_id.clone());
+            let shift = decision
+                .shift_id
+                .map(|text| text.to_string())
+                .or_else(|| row.shift_id.clone());
+            // الوقت أو الوردية اتغيّروا: التأخير بيتحسب من جديد بنفس قواعد الموقع السارية.
+            let late = recompute_late(db, row, shift.as_deref(), &check_in).await?;
             statements.push((
                 "UPDATE attendance
-                    SET status = 'present', review_status = 'edited', counts_as_paid_day = 1,
-                        check_in_at = ?1, shift_id = ?2,
+                    SET status = CASE WHEN ?7 > 0 THEN 'late' ELSE 'present' END,
+                        review_status = 'edited', counts_as_paid_day = 1,
+                        check_in_at = ?1, shift_id = ?2, late_minutes = ?7,
                         reviewed_by_user_id = ?3, reviewed_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
                         review_note = ?4, original_json = ?5
                   WHERE id = ?6 AND review_status = 'pending'",
@@ -707,15 +754,14 @@ pub fn apply_review(
                         None => wasm_bindgen::JsValue::NULL,
                     },
                     wasm_bindgen::JsValue::from_str(&actor.id),
-                    match body.reason.as_deref() {
-                        Some(text) => wasm_bindgen::JsValue::from_str(text),
-                        None => wasm_bindgen::JsValue::NULL,
-                    },
+                    reason_value,
                     wasm_bindgen::JsValue::from_str(&original),
                     wasm_bindgen::JsValue::from_str(&row.id),
+                    wasm_bindgen::JsValue::from_f64(late as f64),
                 ],
             ));
             statements.push(audit(actor, "attendance.edited", &row.id, row.check_in_at.clone(), check_in));
+            grant_rest_day(db, env, row, &mut statements).await?;
         }
         _ => {
             statements.push((
@@ -727,17 +773,79 @@ pub fn apply_review(
                   WHERE id = ?3 AND review_status = 'pending'",
                 vec![
                     wasm_bindgen::JsValue::from_str(&actor.id),
-                    match body.reason.as_deref() {
-                        Some(text) => wasm_bindgen::JsValue::from_str(text),
-                        None => wasm_bindgen::JsValue::NULL,
-                    },
+                    reason_value,
                     wasm_bindgen::JsValue::from_str(&row.id),
                 ],
             ));
             statements.push(audit(actor, "attendance.approved", &row.id, "pending".into(), "approved".into()));
+            grant_rest_day(db, env, row, &mut statements).await?;
         }
     }
     Ok(statements)
+}
+
+/// التأخير من وقت البصمة والوردية والقواعد السارية (بعد السماحية).
+async fn recompute_late(
+    db: &worker::D1Database,
+    row: &AttendanceRow,
+    shift_id: Option<&str>,
+    check_in_at: &str,
+) -> Result<i64, ApiError> {
+    let Some(shift_id) = shift_id else {
+        return Ok(0);
+    };
+    let Some(shift) = shift_row(db, shift_id).await? else {
+        return Ok(0);
+    };
+    let (rules, _) = resolve_rules(db, row.site_id.as_deref()).await?;
+    let Some((start, _, _)) = window_seconds(&row.work_date, &shift.start_time, &rules) else {
+        return Ok(0);
+    };
+    let check_in = parse_utc(check_in_at).ok_or(ApiError::Validation("وقت البصمة غير صالح"))?;
+    let late = ((check_in - start) / 60).max(0);
+    Ok(if late > rules.grace_minutes { late } else { 0 })
+}
+
+/// البصمة اللي اتقبلت في يوم راحة معتمد: الراحة تتحول «حضرها» والرصيد البديل يتعمل.
+async fn grant_rest_day(
+    db: &worker::D1Database,
+    env: &Env,
+    row: &AttendanceRow,
+    statements: &mut Vec<(&'static str, Vec<wasm_bindgen::JsValue>)>,
+) -> Result<(), ApiError> {
+    let rest = bound(
+        db,
+        "SELECT id FROM rest_days WHERE employee_id = ?1 AND work_date = ?2 AND status = 'approved'",
+        &[
+            wasm_bindgen::JsValue::from_str(&row.employee_id),
+            wasm_bindgen::JsValue::from_str(&row.work_date),
+        ],
+    )?
+    .first::<RestRow>(None)
+    .await
+    .map_err(|_| ApiError::Internal("failed to read rest day"))?;
+    let Some(rest) = rest else {
+        return Ok(());
+    };
+    statements.push((
+        "UPDATE rest_days SET status = 'attended' WHERE id = ?1 AND status = 'approved'",
+        vec![wasm_bindgen::JsValue::from_str(&rest.id)],
+    ));
+    if bool_setting(env, "leave.substitute_on_attendance").await? {
+        let substitute_id = crate::parts::security::session::uuid_like()?;
+        statements.push((
+            "INSERT INTO rest_day_substitutes (id, employee_id, rest_day_id, work_date, month)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            vec![
+                wasm_bindgen::JsValue::from_str(&substitute_id),
+                wasm_bindgen::JsValue::from_str(&row.employee_id),
+                wasm_bindgen::JsValue::from_str(&rest.id),
+                wasm_bindgen::JsValue::from_str(&row.work_date),
+                wasm_bindgen::JsValue::from_str(&row.work_date[..7]),
+            ],
+        ));
+    }
+    Ok(())
 }
 
 // ============ حالة اليوم ============

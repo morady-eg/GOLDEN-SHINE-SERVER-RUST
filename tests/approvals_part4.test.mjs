@@ -217,3 +217,51 @@ test("بند ٤-١: مفيش خلط تعديلات في طلب واحد، وال
   const otherApprove = await post(`/v1/approvals/${requestId}/approve`, {}, second.headers);
   assert.equal(otherApprove.status, 403, `مشرف من غير مفتاح مايعتمدش — لازم ٤٠٣: ${otherApprove.status}`);
 });
+
+test("بند ٤-١: مفتاح التجاوز بيتفتح للمشرف العام — للدور وللشخص", async () => {
+  const gsUser = await supervisor("6051");
+  const target = await makeEmployee(await ops(), "6052");
+
+  // ١) للدور كله: ops بيفتح final.expenses لدور gs (كان ٤٢٢ قبل ترحيل 0052).
+  const granted = await put("/v1/roles/gs/permissions", { grant: ["final.expenses"] }, await ops());
+  assert.equal(granted.status, 200, `فتح final.expenses لدور gs فشل: ${granted.status} ${await granted.text()}`);
+  const mine = await (await get("/v1/me/permissions", gsUser.headers)).json();
+  assert.ok(mine.permissions.includes("final.expenses"),
+    `المشرف ما خدش المفتاح بعد فتحه للدور: ${mine.permissions.filter((k) => k.startsWith("final."))}`);
+
+  // ٢) نفس المفتاح بالتنفيذ: final.site_transfer للدور، والمشرف بينقل مباشرة من غير طلب.
+  const transfer = await put("/v1/roles/gs/permissions", { grant: ["final.site_transfer"] }, await ops());
+  assert.equal(transfer.status, 200, `فتح final.site_transfer لدور gs فشل: ${transfer.status}`);
+  const direct = await patch(`/v1/employees/${target.id}`, { site_id: SITE_A }, gsUser.headers);
+  assert.equal(direct.status, 200, `المشرف حامل المفتاح لازم ينفّذ مباشرة: ${direct.status} ${await direct.text()}`);
+  const profile = await (await get(`/v1/employees/${target.id}`, await ops())).json();
+  assert.equal(profile.site_id, SITE_A, `الموقع ما اتغيرش: ${profile.site_id}`);
+
+  // ٣) الحساس التاني زي ما هو: min_rank = 2، فالمشرف ماياخدش attendance.rules.edit.
+  const other = await put("/v1/roles/gs/permissions", { grant: ["attendance.rules.edit"] }, await ops());
+  assert.equal(other.status, 422, `مفتاح بحد رتبة ٢ لازم ٤٢٢ للمشرف: ${other.status}`);
+
+  // رجوع الحالة زي ما كانت.
+  const revoke = await put("/v1/roles/gs/permissions",
+    { revoke: ["final.expenses", "final.site_transfer"] }, await ops());
+  assert.equal(revoke.status, 200, `سحب المفاتيح فشل: ${revoke.status}`);
+  const after = await (await get("/v1/me/permissions", gsUser.headers)).json();
+  assert.ok(!after.permissions.some((key) => key.startsWith("final.")),
+    `مفاتيح لسه موجودة بعد السحب: ${after.permissions.filter((k) => k.startsWith("final."))}`);
+});
+
+test("بند ٤-١: دور الموظف ما يقدرش يحمل أي مفتاح من الستة", async () => {
+  const keys = [
+    "final.expenses", "final.weekly_leave", "final.attendance_review",
+    "final.extra_shifts", "final.work_time_change", "final.site_transfer",
+  ];
+  for (const key of keys) {
+    const roleGrant = await put("/v1/roles/employee/permissions", { grant: [key] }, await ops());
+    assert.equal(roleGrant.status, 422, `${key} لدور الموظف لازم ٤٢٢: ${roleGrant.status}`);
+  }
+
+  const staff = await makeUser(await ops(), "6061", "employee", "Emp-Final-2026!");
+  const personGrant = await put(`/v1/users/${staff.id}/permissions`,
+    { key: "final.expenses", effect: "grant" }, await ops());
+  assert.equal(personGrant.status, 403, `منح ${"final.expenses"} لموظف لازم ٤٠٣: ${personGrant.status}`);
+});

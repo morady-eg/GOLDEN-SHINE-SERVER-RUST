@@ -162,9 +162,11 @@ pub async fn set_role_permissions(mut req: Request, env: &Env, code: &str) -> Re
         let Some(permission) = found else {
             return Err(ApiError::Validation("مفتاح صلاحية مش موجود"));
         };
-        if role.code != "ops" && permission.is_sensitive == 1 {
+        // الحساس بيتفتح للرتبة اللي `min_rank` بيسمح بها أو أعلى (ops دايمًا).
+        // الستة `final.*` حدها المشرف العام بعد `0052`؛ باقي الحساس بيبدأ من نائب المدير.
+        if role.code != "ops" && permission.is_sensitive == 1 && role.rank < permission.min_rank {
             return Err(ApiError::Validation(
-                "المفتاح ده حساس وبيتفتح لمدير التشغيل بس",
+                "المفتاح ده حساس ورتبة الدور أقل من الحد المسموح",
             ));
         }
     }

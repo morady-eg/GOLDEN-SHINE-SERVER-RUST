@@ -36,6 +36,11 @@ EXPECTED = {
         "tables": ["approval_requests"],
         "columns": [("approval_requests", "applied")],
     },
+    # 0052 بيانات بس: بتنزّل حد الرتبة للمفاتيح الستة لرتبة المشرف العام.
+    "0052_final_keys_min_rank": {
+        "tables": [],
+        "columns": [],
+    },
     "0050_site_close_op": {
         "tables": [],
         "columns": [("sites", "close_op_id")],

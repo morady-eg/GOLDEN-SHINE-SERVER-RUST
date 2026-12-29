@@ -57,4 +57,5 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: "0049_site_group_one_per_site", sql: include_str!("../migrations/0049_site_group_one_per_site.sql") },
     Migration { version: "0050_site_close_op", sql: include_str!("../migrations/0050_site_close_op.sql") },
     Migration { version: "0051_approval_requests", sql: include_str!("../migrations/0051_approval_requests.sql") },
+    Migration { version: "0052_final_keys_min_rank", sql: include_str!("../migrations/0052_final_keys_min_rank.sql") },
 ];

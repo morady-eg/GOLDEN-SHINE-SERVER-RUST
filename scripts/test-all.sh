@@ -69,7 +69,8 @@ assert_empty_db() { # $1=port (السيرفر لازم يكون شغال)
 
 SERVER_PID=""
 start_server() { # $1=config $2=port $3=log
-  ensure_snippets
+  # مجلد tmp بتاع wrangler بيتلغبط لو فيه بقايا من تشغيل سابق.
+  rm -rf .wrangler/tmp 2>/dev/null
   npx wrangler dev -c "$1" --port "$2" --ip 127.0.0.1 >"$3" 2>&1 &
   SERVER_PID=$!
 }

@@ -87,6 +87,7 @@ const FAULT_NAMES: &[&str] = &[
     "reset_tx",
     "reset_drop_revoke",
     "reset_drop_codes",
+    "device_notify",
 ];
 
 /// طول كلمة المرور الأدنى: من الإعدادات، محصور بين ١٢ و١٢٨. أي قيمة غلط بترجع للأرضية.
@@ -686,7 +687,15 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
     // إشعار **أول دخول ناجح** لكل جهاز: مربوط بمفتاح منع تكرار واحد لكل جهاز، مش
     // بعلامة إدخال الجهاز — فالجهاز اللي اتسجل معلّق واتعمد بعدين بيوصل إشعاره
     // عند أول دخول ناجح عليه.
-    {
+    // `x-fault: device_notify` بيستبدل جملة الإشعار بجملة فاشلة **جوه** المعاملة،
+    // عشان يتثبت إن فشل الإشعار بيرجّع الجهاز والجلسة والتدقيق معاه.
+    if fault(&req, cfg, "device_notify")? {
+        login_statements.push((
+            "INSERT INTO notifications (id, user_id, kind, title_ar, body_ar, data_json, dedupe_key)
+             VALUES (NULL, NULL, NULL, NULL, NULL, NULL, NULL)",
+            Vec::new(),
+        ));
+    } else {
         login_statements.push((
             "INSERT INTO notifications (id, user_id, kind, title_ar, body_ar, data_json, dedupe_key)
              SELECT ?5, u.id, 'device_new_login',

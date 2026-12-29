@@ -551,3 +551,37 @@ test("إعادة التعيين لرقم مش موجود: نفس الرد الم
   });
   assert.notEqual(confirm.status, 200, "التأكيد لرقم مش موجود لازم يفشل");
 });
+
+test("فشل إشعار الجهاز: المعاملة بترجع كلها وإعادة المحاولة بتنجح بإشعار واحد", async () => {
+  const token = await opsToken();
+  await makeUser(token, "01000000381");
+  const fingerprint = "device-notifyfail-0381";
+
+  // عطل على جملة الإشعار نفسها: الجلسة والجهاز والتدقيق لازم يرجوا كلهم.
+  // IP خاص بالاختبار: عدّاد المحاولات الفاشلة لكل IP مشترك على مستوى المجموعة.
+  const ip = { "cf-connecting-ip": "198.51.100.42" };
+  const failed = await post("/v1/auth/login", {
+    mobile: "01000000381", password: "Employee-Pass-1", device_fingerprint: fingerprint,
+  }, { ...ip, "x-fault": "device_notify" });
+  assert.equal(failed.status, 500, "فشل الإشعار لازم يفشّل الدخول");
+
+  const before = await (await fetch(`${BASE}/v1/me/notifications`, {
+    headers: { authorization: `Bearer ${token}` },
+  })).json();
+  const halfWritten = before.filter((note) =>
+    note.kind === "device_new_login" && String(note.body).includes("01000000381"));
+  assert.equal(halfWritten.length, 0, "مفيش إشعار نصف مكتوب من محاولة فاشلة");
+
+  // إعادة المحاولة بعد شيل العطل: نجاح وإشعار واحد بالظبط.
+  const ok = await post("/v1/auth/login", {
+    mobile: "01000000381", password: "Employee-Pass-1", device_fingerprint: fingerprint,
+  }, ip);
+  assert.equal(ok.status, 200, "إعادة المحاولة لازم تنجح");
+
+  const after = await (await fetch(`${BASE}/v1/me/notifications`, {
+    headers: { authorization: `Bearer ${token}` },
+  })).json();
+  const arrived = after.filter((note) =>
+    note.kind === "device_new_login" && String(note.body).includes("01000000381"));
+  assert.equal(arrived.length, 1, `عدد إشعارات الجهاز كان ${arrived.length}`);
+});

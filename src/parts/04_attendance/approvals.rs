@@ -150,6 +150,7 @@ struct DecisionBody {
 
 /// بينفّذ التغيير اللي الطلب بيطلبه (بعد الموافقة).
 async fn apply_request(
+    env: &Env,
     row: &RequestRow,
     actor_id: &str,
 ) -> Result<Vec<(&'static str, Vec<wasm_bindgen::JsValue>)>, ApiError> {
@@ -244,7 +245,95 @@ async fn apply_request(
                 ));
             }
         }
-        // الأنواع التانية بتتنفّذ في أجزائها (مصاريف، بصمات، ورديات إضافية).
+        "attendance_review" => {
+            let attendance_id = payload
+                .get("attendance_id")
+                .and_then(|value| value.as_str())
+                .ok_or(ApiError::Validation("الطلب مش مربوط ببصمة"))?;
+            let action = payload
+                .get("action")
+                .and_then(|value| value.as_str())
+                .unwrap_or("approve");
+            let row = bound(
+                &db_for_approvals(env)?,
+                "SELECT id, review_status, status, check_in_at, shift_id FROM attendance WHERE id = ?1",
+                &[wasm_bindgen::JsValue::from_str(attendance_id)],
+            )?
+            .first::<ReviewRow>(None)
+            .await
+            .map_err(|_| ApiError::Internal("failed to read attendance"))?
+            .ok_or(ApiError::NotFound)?;
+            if row.review_status != "pending" {
+                return Err(ApiError::Conflict("البصمة دي مش في المراجعة"));
+            }
+            let reason = payload
+                .get("reason")
+                .and_then(|value| value.as_str())
+                .map(wasm_bindgen::JsValue::from_str)
+                .unwrap_or(wasm_bindgen::JsValue::NULL);
+            match action {
+                "reject" => {
+                    statements.push((
+                        "UPDATE attendance
+                            SET status = 'absent', review_status = 'rejected', counts_as_paid_day = 0,
+                                reviewed_by_user_id = ?1, reviewed_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+                                review_note = ?2
+                          WHERE id = ?3 AND review_status = 'pending'",
+                        vec![
+                            wasm_bindgen::JsValue::from_str(&actor_id),
+                            reason,
+                            wasm_bindgen::JsValue::from_str(attendance_id),
+                        ],
+                    ));
+                }
+                "edit" => {
+                    let check_in = payload
+                        .get("check_in_at")
+                        .and_then(|value| value.as_str())
+                        .map(|text| text.to_string())
+                        .unwrap_or_else(|| row.check_in_at.clone());
+                    let shift = payload
+                        .get("shift_id")
+                        .and_then(|value| value.as_str())
+                        .map(wasm_bindgen::JsValue::from_str)
+                        .unwrap_or_else(|| match row.shift_id.as_deref() {
+                            Some(value) => wasm_bindgen::JsValue::from_str(value),
+                            None => wasm_bindgen::JsValue::NULL,
+                        });
+                    statements.push((
+                        "UPDATE attendance
+                            SET status = 'present', review_status = 'edited', counts_as_paid_day = 1,
+                                check_in_at = ?1, shift_id = ?2,
+                                reviewed_by_user_id = ?3, reviewed_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+                                review_note = ?4
+                          WHERE id = ?5 AND review_status = 'pending'",
+                        vec![
+                            wasm_bindgen::JsValue::from_str(&check_in),
+                            shift,
+                            wasm_bindgen::JsValue::from_str(&actor_id),
+                            reason,
+                            wasm_bindgen::JsValue::from_str(attendance_id),
+                        ],
+                    ));
+                }
+                _ => {
+                    statements.push((
+                        "UPDATE attendance
+                            SET status = CASE WHEN late_minutes > 0 THEN 'late' ELSE 'present' END,
+                                review_status = 'approved', counts_as_paid_day = 1,
+                                reviewed_by_user_id = ?1, reviewed_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+                                review_note = ?2
+                          WHERE id = ?3 AND review_status = 'pending'",
+                        vec![
+                            wasm_bindgen::JsValue::from_str(&actor_id),
+                            reason,
+                            wasm_bindgen::JsValue::from_str(attendance_id),
+                        ],
+                    ));
+                }
+            }
+        }
+        // الأنواع التانية بتتنفّذ في أجزائها (مصاريف، ورديات إضافية).
         _ => {}
     }
     Ok(statements)
@@ -298,10 +387,10 @@ async fn decide(
     let mut statements: Vec<(&str, Vec<wasm_bindgen::JsValue>)> = Vec::new();
     let has_apply = matches!(
         row.kind.as_str(),
-        "site_transfer" | "work_time_change" | "weekly_leave"
+        "site_transfer" | "work_time_change" | "weekly_leave" | "attendance_review"
     );
     if approve {
-        statements.extend(apply_request(&row, &actor.id).await?);
+        statements.extend(apply_request(env, &row, &actor.id).await?);
     }
     let applied = approve && has_apply;
     let decision = if approve { "approved" } else { "rejected" };
@@ -361,4 +450,19 @@ async fn decide(
         }),
         200,
     )
+}
+
+#[derive(Deserialize)]
+struct ReviewRow {
+    #[allow(dead_code)]
+    id: String,
+    review_status: String,
+    #[allow(dead_code)]
+    status: String,
+    check_in_at: String,
+    shift_id: Option<String>,
+}
+
+fn db_for_approvals(env: &Env) -> Result<worker::D1Database, ApiError> {
+    db(env)
 }

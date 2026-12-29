@@ -100,6 +100,22 @@ fn override_scope(path: &str) -> Option<(String, String)> {
     Some((scope_type.to_string(), scope_id.to_string()))
 }
 
+/// `/v1/attendance/<id>/review/<action>`.
+fn review_action(path: &str) -> Option<(&'static str, String)> {
+    let rest = path.strip_prefix("/v1/attendance/")?;
+    let (id, tail) = rest.split_once("/review/")?;
+    if id.is_empty() {
+        return None;
+    }
+    let action = match tail {
+        "approve" => "approve",
+        "reject" => "reject",
+        "edit" => "edit",
+        _ => return None,
+    };
+    Some((action, id.to_string()))
+}
+
 /// `/v1/leaves/<id>/<action>` — اعتماد أو رفض طلب راحة.
 fn leave_action(path: &str) -> Option<(&'static str, String)> {
     let rest = path.strip_prefix("/v1/leaves/")?;
@@ -268,6 +284,9 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         "/v1/attendance-rules/effective" | "/v1/attendance-rules/window" => &["GET"],
         "/v1/permissions" | "/v1/roles" | "/v1/approvals" | "/v1/settings" => &["GET"],
         "/v1/leaves" => &["GET", "POST"],
+        "/v1/attendance/check-in" => &["POST"],
+        "/v1/attendance/day" | "/v1/attendance/calendar" => &["GET"],
+        _ if review_action(&path).is_some() => &["POST"],
         _ if leave_id(&path).is_some() => &["PATCH"],
         _ if leave_action(&path).is_some() => &["POST"],
         _ if rest_day_cancel(&path).is_some() => &["POST"],
@@ -365,6 +384,13 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         "/v1/roles" => crate::parts::attendance::permissions::list_roles(&req, env).await,
         "/v1/approvals" => crate::parts::attendance::approvals::list_requests(&req, env).await,
         "/v1/settings" => crate::parts::attendance::settings::list_settings(&req, env).await,
+        "/v1/attendance/check-in" => crate::parts::attendance::classify::check_in(req, env).await,
+        "/v1/attendance/day" => crate::parts::attendance::classify::get_day(&req, env).await,
+        "/v1/attendance/calendar" => crate::parts::attendance::classify::get_calendar(&req, env).await,
+        _ if review_action(&path).is_some() => {
+            let (action, id) = review_action(&path).unwrap_or_default();
+            crate::parts::attendance::classify::review(req, env, &id, action).await
+        }
         "/v1/leaves" => match method {
             "GET" => crate::parts::attendance::leaves::list_leaves(&req, env).await,
             _ => crate::parts::attendance::leaves::create_leave(req, env).await,

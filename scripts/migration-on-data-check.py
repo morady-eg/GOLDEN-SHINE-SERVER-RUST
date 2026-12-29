@@ -23,6 +23,10 @@ EXPECTED = {
         "tables": [],
         "columns": [("users", "status_op_id")],
     },
+    "0057_attendance_keys": {
+        "tables": [],
+        "columns": [],
+    },
     # 0056 إعادة بناء جدول: مفيش جدول/عمود جديد، والفحص إن الصفوف والقيود لسه زي ما هي.
     "0056_employee_shift_optional": {
         "tables": [],

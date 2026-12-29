@@ -108,9 +108,21 @@ pub async fn create_employee(mut req: Request, env: &Env, cfg: &Config) -> Resul
     .map(|row| row.department)
     .ok_or(ApiError::Validation("الوظيفة مش موجودة"))?;
 
-    ensure_exists(&db, "SELECT id FROM shifts WHERE id = ?1", &body.shift_id, "الوردية مش موجودة").await?;
+    ensure_exists(
+        &db,
+        "SELECT id FROM shifts WHERE id = ?1 AND active = 1",
+        &body.shift_id,
+        "الوردية مش موجودة أو مقفولة",
+    )
+    .await?;
     if let Some(site_id) = body.site_id.as_deref().filter(|value| !value.is_empty()) {
-        ensure_exists(&db, "SELECT id FROM sites WHERE id = ?1", site_id, "الموقع مش موجود").await?;
+        ensure_exists(
+            &db,
+            "SELECT id FROM sites WHERE id = ?1 AND status = 'active'",
+            site_id,
+            "الموقع مش موجود أو مقفول",
+        )
+        .await?;
     }
     if let Some(supervisor_id) = body.supervisor_id.as_deref().filter(|value| !value.is_empty()) {
         ensure_exists(
@@ -505,14 +517,26 @@ pub async fn patch_employee(mut req: Request, env: &Env, id: &str) -> Result<Res
 
     if let Some(site_id) = body.site_id.as_deref() {
         if !site_id.is_empty() {
-            ensure_exists(&db, "SELECT id FROM sites WHERE id = ?1", site_id, "الموقع مش موجود").await?;
+            ensure_exists(
+                &db,
+                "SELECT id FROM sites WHERE id = ?1 AND status = 'active'",
+                site_id,
+                "الموقع مش موجود أو مقفول",
+            )
+            .await?;
         }
         if Some(site_id) != current.site_id.as_deref() {
             changes.push(("site_id", current.site_id.clone(), Some(site_id.to_string())));
         }
     }
     if let Some(shift_id) = body.shift_id.as_deref() {
-        ensure_exists(&db, "SELECT id FROM shifts WHERE id = ?1", shift_id, "الوردية مش موجودة").await?;
+        ensure_exists(
+            &db,
+            "SELECT id FROM shifts WHERE id = ?1 AND active = 1",
+            shift_id,
+            "الوردية مش موجودة أو مقفولة",
+        )
+        .await?;
         if shift_id != current.shift_id {
             changes.push(("shift_id", Some(current.shift_id.clone()), Some(shift_id.to_string())));
         }

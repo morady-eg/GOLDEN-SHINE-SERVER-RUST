@@ -1016,6 +1016,25 @@ pub async fn update_shift(mut req: Request, env: &Env, id: &str) -> Result<Respo
         }
         None => current.active,
     };
+    // قفل الوردية وفيه موظفين نشطين عليها = 409 بعددهم (مش رفض صامت).
+    if current.active == 1 && active == 0 {
+        let busy = bound(
+            &db,
+            "SELECT count(*) AS c FROM employees WHERE shift_id = ?1 AND status = 'active'",
+            &[wasm_bindgen::JsValue::from_str(id)],
+        )?
+        .first::<CountRow>(None)
+        .await
+        .map_err(|_| ApiError::Internal("failed to count employees on shift"))?
+        .map(|row| row.c)
+        .unwrap_or(0);
+        if busy > 0 {
+            worker::console_log!("shift {id} still has {busy} active employees");
+            return Err(ApiError::Conflict(
+                "فيه موظفين نشطين على الوردية دي — انقلهم قبل ما تقفلها",
+            ));
+        }
+    }
 
     let clash = bound(
         &db,

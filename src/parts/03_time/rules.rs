@@ -188,11 +188,28 @@ pub async fn resolve_rules(
     Ok((rules, sources))
 }
 
-/// ثواني من ١٩٧٠ لوقت ISO بصيغة `YYYY-MM-DDTHH:MM:SSZ` (أو من غير `Z`).
-fn parse_iso_utc(text: &str) -> Option<i64> {
+/// نافذة الوردية بتوقيت القاهرة: `(shift_start_utc, opens_utc, closes_utc)`.
+///
+/// المدخل وقت محلي صريح (توقيت القاهرة)، والتحويل لـUTC ببيانات المناطق (توقيت صيفي مصري)،
+/// ومفيش أي اعتماد على توقيت الجهاز.
+pub fn shift_window(shift_start_local: &str, rules: &Rules) -> Result<(String, String, String), ApiError> {
+    let start_local = super::cairo::parse_local(shift_start_local)
+        .ok_or(ApiError::Validation("بداية الوردية لازم تكون وقت صحيح بتوقيت القاهرة"))?;
+    let start = super::cairo::local_to_utc(start_local);
+    let opens = start - rules.window_open_minutes * 60;
+    let closes = start + rules.window_close_minutes * 60;
+    Ok((
+        super::cairo::format_utc(start),
+        super::cairo::format_utc(opens),
+        super::cairo::format_utc(closes),
+    ))
+}
+
+/// بيقرا `YYYY-MM-DDTHH:MM:SSZ` (UTC) اللي طلع من `shift_window`.
+pub fn parse_utc(text: &str) -> Option<i64> {
     let text = text.trim().trim_end_matches('Z');
     let bytes = text.as_bytes();
-    if bytes.len() < 16 || bytes[4] != b'-' || bytes[7] != b'-' || bytes[10] != b'T' || bytes[13] != b':' {
+    if bytes.len() < 16 || bytes[10] != b'T' || bytes[13] != b':' {
         return None;
     }
     let year: i64 = text[0..4].parse().ok()?;
@@ -201,55 +218,7 @@ fn parse_iso_utc(text: &str) -> Option<i64> {
     let hour: i64 = text[11..13].parse().ok()?;
     let minute: i64 = text[14..16].parse().ok()?;
     let second: i64 = if bytes.len() >= 19 { text[17..19].parse().unwrap_or(0) } else { 0 };
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 59 {
-        return None;
-    }
-    Some(days_from_civil(year, month, day) * 86_400 + hour * 3_600 + minute * 60 + second)
-}
-
-fn format_iso_utc(seconds: i64) -> String {
-    let days = seconds.div_euclid(86_400);
-    let rest = seconds.rem_euclid(86_400);
-    let (year, month, day) = civil_from_days(days);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
-        rest / 3_600,
-        (rest % 3_600) / 60,
-        rest % 60
-    )
-}
-
-/// أيام من ١٩٧٠-٠١-٠١ (خوارزمية Hinnant).
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = if year >= 0 { year } else { year - 399 } / 400;
-    let yoe = year - era * 400;
-    let mp = (month + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
-fn civil_from_days(days: i64) -> (i64, i64, i64) {
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let year = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    (if month <= 2 { year + 1 } else { year }, month, day)
-}
-
-/// نافذة الوردية: `(opens_at, closes_at)` بصيغة ISO UTC، من بداية الوردية كنقطة زمنية.
-pub fn shift_window(shift_start_iso: &str, rules: &Rules) -> Result<(String, String), ApiError> {
-    let start = parse_iso_utc(shift_start_iso)
-        .ok_or(ApiError::Validation("بداية الوردية لازم تكون وقت ISO"))?;
-    let opens = start - rules.window_open_minutes * 60;
-    let closes = start + rules.window_close_minutes * 60;
-    Ok((format_iso_utc(opens), format_iso_utc(closes)))
+    Some(super::cairo::days_from_civil(year, month, day) * 86_400 + hour * 3_600 + minute * 60 + second)
 }
 
 /// تطبيع شرائح التأخير: مصفوفة مرتبة تصاعديًا أو `None`.
@@ -293,26 +262,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn نافذة_الوردية_١٥_قبل_و٣_ساعات_بعد() {
+    fn نافذة_الوردية_شتوي_٧٤٥_و١١٠٠() {
         let rules = Rules::default();
-        let (opens, closes) = shift_window("2026-12-01T08:00:00Z", &rules).unwrap();
-        assert_eq!(opens, "2026-12-01T07:45:00Z");
-        assert_eq!(closes, "2026-12-01T11:00:00Z");
+        let (start, opens, closes) = shift_window("2026-12-01T08:00", &rules).unwrap();
+        assert_eq!(start, "2026-12-01T06:00:00Z", "شتوي +٢");
+        assert_eq!(opens, "2026-12-01T05:45:00Z");
+        assert_eq!(closes, "2026-12-01T09:00:00Z");
+        // بالتوقيت المحلي: ٧:٤٥ و١١:٠٠ لوردية ٨:٠٠.
+        let local_open = crate::parts::time::cairo::utc_to_local(crate::parts::time::cairo::local_to_utc(crate::parts::time::cairo::parse_local("2026-12-01T07:45").unwrap()));
+        assert_eq!(crate::parts::time::cairo::format_local(local_open), "2026-12-01T07:45");
     }
 
     #[test]
-    fn نافذة_وردية_بتعدي_نص_الليل() {
+    fn نافذة_الوردية_صيفي_فارق_تلات_ساعات() {
         let rules = Rules::default();
-        let (opens, closes) = shift_window("2026-12-01T23:30:00Z", &rules).unwrap();
-        assert_eq!(opens, "2026-12-01T23:15:00Z");
-        assert_eq!(closes, "2026-12-02T02:30:00Z");
+        let (start, opens, closes) = shift_window("2026-07-15T08:00", &rules).unwrap();
+        assert_eq!(start, "2026-07-15T05:00:00Z", "صيفي +٣");
+        assert_eq!(opens, "2026-07-15T04:45:00Z");
+        assert_eq!(closes, "2026-07-15T08:00:00Z");
+    }
+
+    #[test]
+    fn وردية_بتعدي_نص_الليل() {
+        let rules = Rules::default();
+        let (start, opens, closes) = shift_window("2026-12-01T23:30", &rules).unwrap();
+        assert_eq!(start, "2026-12-01T21:30:00Z");
+        assert_eq!(opens, "2026-12-01T21:15:00Z");
+        assert_eq!(closes, "2026-12-02T00:30:00Z");
     }
 
     #[test]
     fn وقت_غلط_بيترفض() {
         let rules = Rules::default();
-        assert!(shift_window("2026-12-01", &rules).is_err());
+        assert!(shift_window("2026-12-01", &rules).is_ok(), "تاريخ من غير وقت = منتصف الليل");
+        assert!(shift_window("2026-02-30T08:00", &rules).is_err(), "يوم ٣٠ في فبراير مرفوض");
         assert!(shift_window("", &rules).is_err());
+        assert!(shift_window("2026-12-01T25:00", &rules).is_err());
     }
 
     #[test]

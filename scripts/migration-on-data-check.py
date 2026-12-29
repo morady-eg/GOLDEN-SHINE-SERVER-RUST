@@ -32,6 +32,11 @@ EXPECTED = {
         "tables": [],
         "columns": [],
     },
+    # 0049 فهرس فريد على `site_id`: الموقع في مجموعة واحدة.
+    "0049_site_group_one_per_site": {
+        "tables": [],
+        "columns": [],
+    },
 }
 
 

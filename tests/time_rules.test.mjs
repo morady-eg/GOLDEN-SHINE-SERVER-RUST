@@ -159,3 +159,107 @@ test("بند ١٤: المشرف العام يقرا القواعد ومش بيع
   const write = await patch("/v1/attendance-rules", { grace_minutes: 5 }, gsHeaders);
   assert.equal(write.status, 403, `المشرف مايعدّلش القواعد — لازم ٤٠٣: ${write.status}`);
 });
+
+test("بند ١٨: نافذة الوردية بتوقيت القاهرة — صيفي وشتوي وحدود اليوم", async () => {
+  const headers = { authorization: `Bearer ${await opsToken()}` };
+  const shift = await (await post("/v1/shifts", { name_ar: "وردية نافذة ٣٠١٨", start_time: "08:00", duration_min: 480 }, headers)).json();
+
+  const summer = await get(`/v1/attendance-rules/window?shift_id=${shift.id}&date=2026-07-15`, headers);
+  assert.equal(summer.status, 200, `نافذة الصيف فشلت: ${summer.status}`);
+  const s = await summer.json();
+  assert.equal(s.shift_start_utc, "2026-07-15T05:00:00Z", `بداية صيفي: ${s.shift_start_utc}`);
+  assert.equal(s.opens_at, "2026-07-15T04:45:00Z", `فتح النافذة: ${s.opens_at}`);
+  assert.equal(s.closes_at, "2026-07-15T08:00:00Z", `قفل النافذة: ${s.closes_at}`);
+  assert.equal(s.opens_at_cairo, "2026-07-15T07:45", `الفتح بتوقيت القاهرة: ${s.opens_at_cairo}`);
+  assert.equal(s.closes_at_cairo, "2026-07-15T11:00", `القفل بتوقيت القاهرة: ${s.closes_at_cairo}`);
+  assert.equal(s.day_start_utc, "2026-07-14T21:00:00Z", `بداية اليوم: ${s.day_start_utc}`);
+
+  const winter = await (await get(`/v1/attendance-rules/window?shift_id=${shift.id}&date=2026-01-15`, headers)).json();
+  assert.equal(winter.shift_start_utc, "2026-01-15T06:00:00Z", `بداية شتوي: ${winter.shift_start_utc}`);
+  assert.equal(winter.opens_at, "2026-01-15T05:45:00Z", `فتح شتوي: ${winter.opens_at}`);
+  assert.equal(winter.closes_at, "2026-01-15T09:00:00Z", `قفل شتوي: ${winter.closes_at}`);
+  assert.equal(winter.opens_at_cairo, "2026-01-15T07:45");
+  assert.equal(winter.closes_at_cairo, "2026-01-15T11:00");
+
+  const badDate = await get(`/v1/attendance-rules/window?shift_id=${shift.id}&date=2026-02-30`, headers);
+  assert.equal(badDate.status, 422, `تاريخ غلط لازم ٤٢٢: ${badDate.status}`);
+});
+
+test("بند ١٨: ممنوع تعيين موظف على موقع مقفول أو وردية مقفولة", async () => {
+  const headers = { authorization: `Bearer ${await opsToken()}` };
+  const site = await (await post("/v1/sites", site("موقع مقفول ٣٠١٨"), headers)).json();
+  const shift = await (await post("/v1/shifts", { name_ar: "وردية مقفولة ٣٠١٨", start_time: "10:00", duration_min: 480 }, headers)).json();
+  const closed = await post(`/v1/sites/${site.id}/close`, { reason: "قفل للاختبار" }, headers);
+  assert.equal(closed.status, 200);
+
+  const onClosedSite = await post("/v1/employees", {
+    name_ar: "موظف موقع مقفول", mobile: "01000033018", national_id: "29001011233018",
+    job_id: JOB, shift_id: SHIFT, hired_at: "2026-12-01", site_id: site.id,
+  }, headers);
+  assert.equal(onClosedSite.status, 422, `موقع مقفول لازم ٤٢٢: ${onClosedSite.status}`);
+
+  const off = await patch(`/v1/shifts/${shift.id}`, { active: false }, headers);
+  assert.equal(off.status, 200, `قفل وردية فاضية فشل: ${off.status}`);
+
+  const onClosedShift = await post("/v1/employees", {
+    name_ar: "موظف وردية مقفولة", mobile: "01000033019", national_id: "29001011233019",
+    job_id: JOB, shift_id: shift.id, hired_at: "2026-12-01",
+  }, headers);
+  assert.equal(onClosedShift.status, 422, `وردية مقفولة لازم ٤٢٢: ${onClosedShift.status}`);
+});
+
+test("بند ١٨: قفل وردية عليها موظفين نشطين = 409، والمجموعات المتزامنة = 409", async () => {
+  const headers = { authorization: `Bearer ${await opsToken()}` };
+  const shift = await (await post("/v1/shifts", { name_ar: "وردية مشغولة ٣٠١٩", start_time: "12:00", duration_min: 480 }, headers)).json();
+  const employeeRes = await post("/v1/employees", {
+    name_ar: "موظف على الوردية", mobile: "01000033020", national_id: "29001011233020",
+    job_id: JOB, shift_id: shift.id, hired_at: "2026-12-01",
+  }, headers);
+  assert.equal(employeeRes.status, 201, `إنشاء الموظف فشل: ${employeeRes.status}`);
+
+  const lock = await patch(`/v1/shifts/${shift.id}`, { active: false }, headers);
+  assert.equal(lock.status, 409, `قفل وردية عليها موظفين لازم ٤٠٩: ${lock.status}`);
+
+  const siteA = await (await post("/v1/sites", site("موقع تزامن أ ٣٠١٩"), headers)).json();
+  const groupA = await (await post("/v1/site-groups", { name_ar: "مجموعة تزامن أ ٣٠١٩" }, headers)).json();
+  const groupB = await (await post("/v1/site-groups", { name_ar: "مجموعة تزامن ب ٣٠١٩" }, headers)).json();
+  const [first, second] = await Promise.all([
+    put(`/v1/site-groups/${groupA.id}/sites`, { site_ids: [siteA.id] }, headers),
+    put(`/v1/site-groups/${groupB.id}/sites`, { site_ids: [siteA.id] }, headers),
+  ]);
+  const statuses = [first.status, second.status].sort();
+  assert.deepEqual(statuses, [200, 409], `التزامن لازم ٢٠٠ و٤٠٩: ${statuses}`);
+});
+
+test("بند ١٨: المشرف العام مايشوفش استثناءات برّه مواقعه", async () => {
+  const headers = { authorization: `Bearer ${await opsToken()}` };
+  const mine = await (await post("/v1/sites", site("موقع استثناء ٣٠٢١"), headers)).json();
+  const other = await (await post("/v1/sites", site("موقع استثناء بعيد ٣٠٢١"), headers)).json();
+  const supervisor = await (await post("/v1/employees", {
+    name_ar: "مشرف استثناءات ٣٠٢١", mobile: "01000033021", national_id: "29001011233021",
+    job_id: "job-gs", shift_id: SHIFT, hired_at: "2026-12-01",
+  }, headers)).json();
+  await put(`/v1/sites/${mine.id}/supervisor`, { employee_id: supervisor.id }, headers);
+
+  await put(`/v1/attendance-rules/overrides/site/${mine.id}`, { field: "grace_minutes", value: 6 }, headers);
+  await put(`/v1/attendance-rules/overrides/site/${other.id}`, { field: "grace_minutes", value: 8 }, headers);
+
+  await post("/v1/users", {
+    mobile: "01000003021", role_code: "gs", password: PASSWORD, employee_id: supervisor.id,
+  }, headers);
+  const temp = (await (await post("/v1/auth/login", {
+    mobile: "01000003021", password: PASSWORD, device_fingerprint: "device-gs-overrides-0021",
+  })).json()).token;
+  await post("/v1/auth/password", { current_password: PASSWORD, new_password: "Gs-Over-2026!" }, { authorization: `Bearer ${temp}` });
+  const gsToken = (await (await post("/v1/auth/login", {
+    mobile: "01000003021", password: "Gs-Over-2026!", device_fingerprint: "device-gs-overrides-0021",
+  })).json()).token;
+  const gsHeaders = { authorization: `Bearer ${gsToken}` };
+
+  const listed = await get("/v1/attendance-rules", gsHeaders);
+  assert.equal(listed.status, 200, `قراءة المشرف فشلت: ${listed.status}`);
+  const body = await listed.json();
+  const siteScopes = body.overrides.filter((row) => row.scope_type === "site").map((row) => row.scope_id);
+  assert.ok(siteScopes.includes(mine.id), "استثناء موقع المشرف لازم يظهر");
+  assert.ok(!siteScopes.includes(other.id), `استثناء موقع برّه النطاق اتسرّب: ${siteScopes}`);
+});

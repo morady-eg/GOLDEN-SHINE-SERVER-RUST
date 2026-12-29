@@ -6,7 +6,7 @@ use worker::*;
 use crate::error::ApiError;
 use crate::http;
 use crate::parts::security::routes::{bound, require, run_batch_n};
-use super::rules::{limits, load_global_rules, normalize_tiers, resolve_rules, Rules, RULE_FIELDS};
+use super::rules::{limits, load_global_rules, normalize_tiers, resolve_rules, RULE_FIELDS};
 use super::routes::{audit, scope_site_ids};
 
 fn db(env: &Env) -> Result<worker::D1Database, ApiError> {
@@ -35,9 +35,10 @@ struct OverrideListRow {
 
 /// `GET /v1/attendance-rules` — القاعدة العامة + كل الاستثناءات.
 pub async fn get_rules(req: &Request, env: &Env) -> Result<Response, ApiError> {
-    require(req, env, "attendance.view.all").await?;
+    let actor = require(req, env, "attendance.view.all").await?;
     let db = db(env)?;
     let rules = load_global_rules(&db).await?;
+    let scope = scope_site_ids(&db, &actor).await?;
     let overrides = bound(
         &db,
         "SELECT scope_type, scope_id, field, value_int, updated_at FROM rule_overrides
@@ -49,7 +50,35 @@ pub async fn get_rules(req: &Request, env: &Env) -> Result<Response, ApiError> {
     .map_err(|_| ApiError::Internal("failed to read overrides"))?
     .results::<OverrideListRow>()
     .map_err(|_| ApiError::Internal("failed to read overrides"))?;
-    http::json(&serde_json::json!({ "rules": rules, "overrides": overrides }), 200)
+
+    // المشرف العام بيشوف استثناءات مواقعه بس (استثناء الموقع لموقعه، واستثناء المجموعة
+    // لو المجموعة فيها موقع من مواقعه). ops/gm بيشوفوا الكل.
+    let visible: Vec<OverrideListRow> = match &scope {
+        None => overrides,
+        Some(allowed) => {
+            let members = bound(
+                &db,
+                "SELECT group_id, site_id FROM site_group_members",
+                &[],
+            )?
+            .all()
+            .await
+            .map_err(|_| ApiError::Internal("failed to read group members"))?
+            .results::<GroupMemberRow>()
+            .map_err(|_| ApiError::Internal("failed to read group members"))?;
+            overrides
+                .into_iter()
+                .filter(|row| match row.scope_type.as_str() {
+                    "site" => allowed.contains(&row.scope_id),
+                    "group" => members
+                        .iter()
+                        .any(|member| member.group_id == row.scope_id && allowed.contains(&member.site_id)),
+                    _ => false,
+                })
+                .collect()
+        }
+    };
+    http::json(&serde_json::json!({ "rules": rules, "overrides": visible }), 200)
 }
 
 /// `PATCH /v1/attendance-rules` — مدير التشغيل بس، وكل تعديل في سجل التدقيق.
@@ -224,6 +253,68 @@ pub async fn effective_rules(req: &Request, env: &Env) -> Result<Response, ApiEr
     let (rules, sources) = resolve_rules(&db, site_id.as_deref()).await?;
     http::json(
         &serde_json::json!({ "site_id": site_id, "rules": rules, "sources": sources }),
+        200,
+    )
+}
+
+#[derive(Deserialize)]
+struct ShiftWindowRow {
+    start_time: String,
+    duration_min: i64,
+    active: i64,
+}
+
+/// `GET /v1/attendance-rules/window?shift_id=&date=&site_id=` — نافذة الوردية بتوقيت القاهرة.
+pub async fn shift_window(req: &Request, env: &Env) -> Result<Response, ApiError> {
+    require(req, env, "attendance.view.all").await?;
+    let db = db(env)?;
+    let shift_id = query_param(req, "shift_id");
+    let date = query_param(req, "date");
+    let site_param = query_param(req, "site_id");
+    if shift_id.is_empty() || date.is_empty() {
+        return Err(ApiError::Validation("لازم shift_id و date"));
+    }
+    let shift = bound(
+        &db,
+        "SELECT start_time, duration_min, active FROM shifts WHERE id = ?1",
+        &[wasm_bindgen::JsValue::from_str(&shift_id)],
+    )?
+    .first::<ShiftWindowRow>(None)
+    .await
+    .map_err(|_| ApiError::Internal("failed to read shift"))?
+    .ok_or(ApiError::NotFound)?;
+
+    let site_id = if site_param.is_empty() { None } else { Some(site_param) };
+    let (rules, sources) = resolve_rules(&db, site_id.as_deref()).await?;
+    let start_local = format!("{date}T{}", shift.start_time);
+    let (start_utc, opens_at, closes_at) = super::rules::shift_window(&start_local, &rules)?;
+    let (day_start, day_end) = super::cairo::day_bounds_utc(&date)
+        .ok_or(ApiError::Validation("التاريخ غلط"))?;
+    let opens_local = super::cairo::parse_local(&opens_at).map(|_| ());
+    let _ = opens_local;
+    let opens_cairo = super::cairo::format_local(
+        super::cairo::utc_to_local(super::rules::parse_utc(&opens_at).ok_or(ApiError::Internal("bad window"))?),
+    );
+    let closes_cairo = super::cairo::format_local(
+        super::cairo::utc_to_local(super::rules::parse_utc(&closes_at).ok_or(ApiError::Internal("bad window"))?),
+    );
+
+    http::json(
+        &serde_json::json!({
+            "shift_id": shift_id,
+            "shift_active": shift.active,
+            "date": date,
+            "shift_start_local": start_local,
+            "shift_start_utc": start_utc,
+            "duration_min": shift.duration_min,
+            "opens_at": opens_at,
+            "closes_at": closes_at,
+            "opens_at_cairo": opens_cairo,
+            "closes_at_cairo": closes_cairo,
+            "day_start_utc": super::cairo::format_utc(day_start),
+            "day_end_utc": super::cairo::format_utc(day_end),
+            "sources": sources,
+        }),
         200,
     )
 }
@@ -597,7 +688,10 @@ pub async fn set_group_sites(mut req: Request, env: &Env, group_id: &str) -> Res
         None,
         Some(serde_json::json!({ "site_ids": body.site_ids }).to_string()),
     ));
-    run_batch_n(&db, statements).await?;
+    // لو القيد الفريد رفض (طلبين متزامنين على نفس الموقع) بنرجّع 409 مش 500.
+    run_batch_n(&db, statements)
+        .await
+        .map_err(|_| ApiError::Conflict("فيه موقع تابع لمجموعة تانية — شيله منها الأول"))?;
 
     http::json(
         &serde_json::json!({ "group_id": group_id, "site_ids": body.site_ids }),

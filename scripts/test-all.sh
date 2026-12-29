@@ -159,6 +159,22 @@ ensure_snippets() {
   fi
 }
 
+say "١ب) حارس الترحيلات: كل ملف في migrations/ مسجّل في src/migrations.rs والعكس"
+files_list=$(ls migrations/*.sql | xargs -n1 basename | sed 's/\.sql$//' | sort)
+code_list=$(grep -oE 'version: "[0-9]{4}_[a-z0-9_]+"' src/migrations.rs | sed 's/version: "//; s/"//' | sort)
+missing_in_code=$(comm -23 <(echo "$files_list") <(echo "$code_list"))
+missing_on_disk=$(comm -13 <(echo "$files_list") <(echo "$code_list"))
+if [ -n "$missing_in_code" ] || [ -n "$missing_on_disk" ]; then
+  note "ملفات مش مسجّلة في src/migrations.rs: ${missing_in_code:-مفيش}"
+  note "مسجّلة ومش موجودة على القرص: ${missing_on_disk:-مفيش}"
+  FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- حارس الترحيلات: فيه ملف مش مسجّل أو مسجّل ومش موجود"
+else
+  PASS=$((PASS+1)); GROUP_ROWS="${GROUP_ROWS}| حارس الترحيلات | 1 | 0 |
+"
+  note "كل ملفات الترحيل ($(echo "$files_list" | wc -l)) مسجّلة، ومفيش سجل بلا ملف"
+fi
+
 say "٢) بناء الإصدار (مع ميزة حقن الأعطال للاختبار)"
 # مسح مخرجات البناء القديمة: بقايا build/ من تشغيل مقطوع بتخلي wrangler يفشل
 # في إيجاد ملفات الـsnippets، فالسيرفر ما بيقومش.
@@ -186,7 +202,7 @@ GROUP_ROWS="${GROUP_ROWS}| وحدة Rust | ${unit_pass:-0} | ${unit_fail:-0} |
 - اختبارات وحدة Rust فشلت"
 
 say "٢ج) الترحيلات على قاعدة فيها بيانات (مش قاعدة فاضية بس)"
-DATA_MIGRATIONS="0041_part2_employees 0042_user_status_op 0048_code_reservations_employee"
+DATA_MIGRATIONS="0041_part2_employees 0042_user_status_op 0048_code_reservations_employee 0049_site_group_one_per_site"
 for mig in $DATA_MIGRATIONS; do
   if ! python3 scripts/migration-on-data-check.py "$mig"; then
     FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES

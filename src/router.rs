@@ -197,7 +197,7 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         "/v1/job-titles" => &["POST"],
         "/v1/sites" | "/v1/shifts" | "/v1/site-groups" => &["GET", "POST"],
         "/v1/attendance-rules" => &["GET", "PATCH"],
-        "/v1/attendance-rules/effective" => &["GET"],
+        "/v1/attendance-rules/effective" | "/v1/attendance-rules/window" => &["GET"],
         _ if override_scope(&path).is_some() => &["PUT", "DELETE"],
         _ if group_sites_id(&path).is_some() => &["PUT"],
         _ if site_action(&path).map(|(action, _)| action) == Some("close") => &["POST"],
@@ -281,6 +281,9 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         },
         "/v1/attendance-rules/effective" => {
             crate::parts::time::rules_routes::effective_rules(&req, env).await
+        }
+        "/v1/attendance-rules/window" => {
+            crate::parts::time::rules_routes::shift_window(&req, env).await
         }
         _ if override_scope(&path).is_some() => {
             let (scope_type, scope_id) = override_scope(&path).unwrap_or_default();

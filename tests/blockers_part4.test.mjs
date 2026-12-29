@@ -273,3 +273,47 @@ test("مانع ٨: اليوم الثابت في الملف يمنع الطلب �
   const blocked = await post("/v1/leaves", { date: today() }, emp);
   assert.equal(blocked.status, 409, `صاحب اليوم الثابت لازم ٤٠٩: ${blocked.status}`);
 });
+
+test("مانع ٣: طلب الراحة اللي عليه موافقة معلّقة مايتعدلش، ومفيش موافقة مكررة", async () => {
+  const supervisorWorker = await makeWorker(`${RUN}81`);
+  const target = await makeWorker(`${RUN}82`, { supervisorId: supervisorWorker.employee.id });
+  const admin = await ops();
+  const userRes = await post("/v1/users", {
+    mobile: `0100008${RUN}81`, role_code: "gs", password: PASSWORD, employee_id: supervisorWorker.employee.id,
+  }, admin);
+  assert.equal(userRes.status, 201, `إنشاء مشرف فشل: ${userRes.status} ${await userRes.clone().text()}`);
+  const firstRes = await post("/v1/auth/login", {
+    mobile: `0100008${RUN}81`, password: PASSWORD, device_fingerprint: `device-gs-blockers-${RUN}81`,
+  });
+  assert.equal(firstRes.status, 200, `دخول المشرف فشل: ${firstRes.status}`);
+  const first = await firstRes.json();
+  await post("/v1/auth/password", { current_password: PASSWORD, new_password: "Gs-Snap-2026!" },
+    { authorization: `Bearer ${first.token}` });
+  const gsLogin = await (await post("/v1/auth/login", {
+    mobile: `0100008${RUN}81`, password: "Gs-Snap-2026!", device_fingerprint: `device-gs-blockers-${RUN}81`,
+  })).json();
+  const gs = { authorization: `Bearer ${gsLogin.token}` };
+
+  const day = today();
+  const leave = await (await post("/v1/leaves", { date: day }, { authorization: `Bearer ${target.token}` })).json();
+  assert.ok(leave.id, `طلب الراحة ما اتعملش: ${JSON.stringify(leave)}`);
+
+  const provisional = await post(`/v1/leaves/${leave.id}/approve`, {}, gs);
+  assert.equal(provisional.status, 202, `اعتماد المشرف لازم ٢٠٢: ${provisional.status} ${await provisional.clone().text()}`);
+  const pendingBody = await provisional.json();
+
+  // ١) مفيش تعديل على تاريخ الطلب بعد ما بقى عليه موافقة معلّقة.
+  const tomorrow = new Date(cairoNow().getTime() + 24 * 3600 * 1000).toISOString().slice(0, 10);
+  const changed = await call("PATCH", `/v1/leaves/${leave.id}`, { date: tomorrow }, gs);
+  assert.equal(changed.status, 409, `تعديل طلب عليه موافقة معلّقة لازم ٤٠٩: ${changed.status}`);
+
+  // ٢) مفيش موافقة تانية معلّقة لنفس الطلب.
+  const duplicate = await post(`/v1/leaves/${leave.id}/approve`, {}, gs);
+  assert.equal(duplicate.status, 409, `موافقة مكررة لازم ٤٠٩: ${duplicate.status} ${await duplicate.clone().text()}`);
+
+  // ٣) اعتماد ops بيقفل الطلب ويعمل يوم الراحة على التاريخ المتفق عليه.
+  const approved = await post(`/v1/approvals/${pendingBody.request_ids[0]}/approve`, {}, await ops());
+  assert.equal(approved.status, 200, `اعتماد ops فشل: ${approved.status} ${await approved.clone().text()}`);
+  const state = await restDayState(target.employee.id, day);
+  assert.equal(state.day?.status, "approved", `يوم الراحة بعد الاعتماد: ${JSON.stringify(state.day)}`);
+});

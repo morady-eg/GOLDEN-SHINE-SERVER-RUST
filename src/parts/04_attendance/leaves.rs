@@ -339,6 +339,25 @@ pub async fn change_leave(mut req: Request, env: &Env, id: &str) -> Result<Respo
     if actor.role_code != "ops" && !gs_owns(&actor, &employee) {
         return Err(ApiError::Forbidden("الموظف ده مش تحت إشرافك"));
     }
+    // الطلب اللي عليه موافقة معلّقة اتقفل: التاريخ اللي المشرف وافق عليه مايتغيّرش.
+    #[derive(Deserialize)]
+    struct PendingRow {
+        c: i64,
+    }
+    let pending = bound(
+        &db,
+        "SELECT count(*) AS c FROM approval_requests
+          WHERE kind = 'weekly_leave' AND entity_id = ?1 AND status = 'pending'",
+        &[wasm_bindgen::JsValue::from_str(id)],
+    )?
+    .first::<PendingRow>(None)
+    .await
+    .map_err(|_| ApiError::Internal("failed to read pending approvals"))?
+    .map(|row| row.c)
+    .unwrap_or(0);
+    if pending > 0 {
+        return Err(ApiError::Conflict("الطلب عليه موافقة معلّقة — مايتعدلش لحد ما تتحسم"));
+    }
     check_window(env, &date).await?;
     check_limits(env, &db, &row.employee_id, &date, Some(id)).await?;
 
@@ -498,7 +517,7 @@ async fn decide_leave(
             "action": if approve { "approve" } else { "reject" },
             "reason": body.reason,
         });
-        let request_id = create_request(env, &actor, "weekly_leave", Some(&row.employee_id), &payload).await?;
+        let request_id = create_request(env, &actor, "weekly_leave", Some(&row.employee_id), Some(&row.id), &payload).await?;
         return http::json(
             &serde_json::json!({
                 "status": "pending_approval",

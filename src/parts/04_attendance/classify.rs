@@ -628,7 +628,7 @@ pub async fn review(mut req: Request, env: &Env, id: &str, action: &str) -> Resu
             "shift_id": body.shift_id,
         });
         let request_id = crate::parts::attendance::approvals::create_request(
-            env, &actor, "attendance_review", Some(&row.employee_id), &payload,
+            env, &actor, "attendance_review", Some(&row.employee_id), Some(&row.id), &payload,
         )
         .await?;
         return http::json(

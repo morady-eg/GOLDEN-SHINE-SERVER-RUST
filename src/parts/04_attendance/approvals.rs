@@ -51,20 +51,45 @@ pub async fn create_request(
     actor: &UserRow,
     kind: &str,
     target_employee_id: Option<&str>,
+    entity_id: Option<&str>,
     payload: &serde_json::Value,
 ) -> Result<String, ApiError> {
     if bypass_key(kind).is_none() {
         return Err(ApiError::Validation("نوع الطلب مش معروف"));
     }
     let db = db(env)?;
+    // طلب معلّق واحد بس لكل كيان: التكرار بيترفض برسالة واضحة (والفهرس الفريد حارس السباق).
+    if let Some(entity) = entity_id {
+        #[derive(Deserialize)]
+        struct PendingRow {
+            c: i64,
+        }
+        let open = bound(
+            &db,
+            "SELECT count(*) AS c FROM approval_requests
+              WHERE kind = ?1 AND entity_id = ?2 AND status = 'pending'",
+            &[
+                wasm_bindgen::JsValue::from_str(kind),
+                wasm_bindgen::JsValue::from_str(entity),
+            ],
+        )?
+        .first::<PendingRow>(None)
+        .await
+        .map_err(|_| ApiError::Internal("failed to read pending approvals"))?
+        .map(|row| row.c)
+        .unwrap_or(0);
+        if open > 0 {
+            return Err(ApiError::Conflict("فيه طلب موافقة معلّق بالفعل على الطلب ده"));
+        }
+    }
     let id = crate::parts::security::session::uuid_like()?;
     run_batch_n(
         &db,
         vec![
             (
                 "INSERT INTO approval_requests (id, kind, requested_by_user_id, requested_by_role,
-                                                target_employee_id, payload_json)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                                                target_employee_id, entity_id, payload_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 vec![
                     wasm_bindgen::JsValue::from_str(&id),
                     wasm_bindgen::JsValue::from_str(kind),
@@ -72,6 +97,10 @@ pub async fn create_request(
                     wasm_bindgen::JsValue::from_str(&actor.role_code),
                     match target_employee_id {
                         Some(employee) => wasm_bindgen::JsValue::from_str(employee),
+                        None => wasm_bindgen::JsValue::NULL,
+                    },
+                    match entity_id {
+                        Some(entity) => wasm_bindgen::JsValue::from_str(entity),
                         None => wasm_bindgen::JsValue::NULL,
                     },
                     wasm_bindgen::JsValue::from_str(&payload.to_string()),
@@ -89,7 +118,8 @@ pub async fn create_request(
             ),
         ],
     )
-    .await?;
+    .await
+    .map_err(|_| ApiError::Conflict("فيه طلب موافقة معلّق بالفعل على الطلب ده"))?;
     Ok(id)
 }
 
@@ -219,31 +249,47 @@ async fn apply_request(
                     ],
                 ));
             } else {
-                let rest_day_id = crate::parts::security::session::uuid_like()?;
-                statements.push((
-                    "INSERT INTO rest_days (id, employee_id, work_date, status, source, rest_day_request_id,
-                                            approved_by_user_id, approved_at)
-                     VALUES (?1, ?2, ?3, 'approved', 'request', ?4, ?5,
-                             strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
-                    vec![
-                        wasm_bindgen::JsValue::from_str(&rest_day_id),
-                        wasm_bindgen::JsValue::from_str(&employee_id),
-                        wasm_bindgen::JsValue::from_str(work_date),
-                        wasm_bindgen::JsValue::from_str(leave_request),
-                        wasm_bindgen::JsValue::from_str(&actor.id),
-                    ],
-                ));
+                // ١) اقفل الطلب الأول، بشرط إنه لسه معلّق وبنفس التاريخ اللي اتعمل عليه الطلب.
                 statements.push((
                     "UPDATE rest_day_requests
                         SET status = 'approved', decided_by_user_id = ?1,
                             decided_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-                      WHERE id = ?2 AND status = 'pending'",
+                      WHERE id = ?2 AND status = 'pending' AND effective_from = ?3",
                     vec![
                         wasm_bindgen::JsValue::from_str(&actor.id),
                         wasm_bindgen::JsValue::from_str(leave_request),
+                        wasm_bindgen::JsValue::from_str(work_date),
+                    ],
+                ));
+                // ٢) يوم الراحة بيتعمل من صف الطلب نفسه — فلو التاريخ اتغيّر مفيش صف.
+                let rest_day_id = crate::parts::security::session::uuid_like()?;
+                statements.push((
+                    "INSERT INTO rest_days (id, employee_id, work_date, status, source, rest_day_request_id,
+                                            approved_by_user_id, approved_at)
+                     SELECT ?1, r.employee_id, r.effective_from, 'approved', 'request', r.id, ?2,
+                            strftime('%Y-%m-%dT%H:%M:%fZ','now')
+                       FROM rest_day_requests r
+                      WHERE r.id = ?3 AND r.status = 'approved' AND r.effective_from = ?4",
+                    vec![
+                        wasm_bindgen::JsValue::from_str(&rest_day_id),
+                        wasm_bindgen::JsValue::from_str(&actor.id),
+                        wasm_bindgen::JsValue::from_str(leave_request),
+                        wasm_bindgen::JsValue::from_str(work_date),
                     ],
                 ));
             }
+            // ٣) حارس: لو الطلب ما اتقفلش بالحالة والتاريخ المتفق عليهم، المعاملة كلها ترجع.
+            statements.push((
+                "INSERT INTO audit_log (actor_user_id)
+                 SELECT NULL WHERE NOT EXISTS (
+                   SELECT 1 FROM rest_day_requests
+                    WHERE id = ?1 AND status = ?2 AND effective_from = ?3)",
+                vec![
+                    wasm_bindgen::JsValue::from_str(leave_request),
+                    wasm_bindgen::JsValue::from_str(if action == "reject" { "rejected" } else { "approved" }),
+                    wasm_bindgen::JsValue::from_str(work_date),
+                ],
+            ));
         }
         "attendance_review" => {
             // نفس مسار المراجعة المباشرة بالحرف: قرار واحد، تنفيذ واحد.

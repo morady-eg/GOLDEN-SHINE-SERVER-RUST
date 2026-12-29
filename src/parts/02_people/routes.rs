@@ -556,7 +556,7 @@ pub async fn patch_employee(mut req: Request, env: &Env, id: &str) -> Result<Res
         let mut request_ids: Vec<String> = Vec::new();
         for (kind, payload) in pending {
             let request_id =
-                crate::parts::attendance::approvals::create_request(env, &actor, kind, Some(id), &payload).await?;
+                crate::parts::attendance::approvals::create_request(env, &actor, kind, Some(id), Some(id), &payload).await?;
             request_ids.push(request_id);
         }
         return http::json(

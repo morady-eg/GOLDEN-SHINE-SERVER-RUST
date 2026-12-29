@@ -58,6 +58,9 @@ async function supervisorToken(suffix) {
 
 const byKey = (settings, key) => settings.find((row) => row.key === key);
 
+/** لاحقة فريدة لكل تشغيل: الاختبارات بتتشغّل على نفس القاعدة أكتر من مرة. */
+const RUN = String(Date.now()).slice(-2);
+
 test("الإعدادات: مدير التشغيل بس، والقيم من القاعدة", async () => {
   const ops = { authorization: `Bearer ${await opsToken()}` };
   const listed = await get("/v1/settings", ops);
@@ -78,7 +81,7 @@ test("الإعدادات: مدير التشغيل بس، والقيم من ال�
   assert.equal(window_rule.value, 180, "٣ ساعات");
 
   // مشرف عام: مايشوفش ومايعدّلش.
-  const gs = { authorization: `Bearer ${await supervisorToken("4401")}` };
+  const gs = { authorization: `Bearer ${await supervisorToken(`${RUN}01`)}` };
   const gsList = await get("/v1/settings", gs);
   assert.equal(gsList.status, 403, `المشرف مايشوفش الإعدادات — لازم ٤٠٣: ${gsList.status}`);
   const gsEdit = await put("/v1/settings/leave.weekly_limit", { value: 3 }, gs);
@@ -125,19 +128,21 @@ test("الإعدادات: سويتش من القاعدة بيغيّر السلو
   }, ops)).json();
   assert.ok(site.id, "الموقع ما اتخلقش");
 
-  // سويتش خصم التأخير: مقفول افتراضيًا، وبيتفتح من الإعدادات.
+  // سويتش خصم التأخير: بنقراه من القاعدة، بنقلبه، ونتأكد إن السلوك اتغير، وبعدين نرجّعه.
+  const before = byKey((await (await get("/v1/settings", ops)).json()).settings, "attendance.late_deduction_enabled");
+  const starting = before.value === true;
   const effectiveBefore = await (await get(`/v1/attendance-rules/effective?site_id=${site.id}`, ops)).json();
-  assert.equal(effectiveBefore.rules.late_deduction_enabled, 0, "السويتش مقفول افتراضيًا");
+  assert.equal(effectiveBefore.rules.late_deduction_enabled === 1, starting, "القيمة السارية زي ما هي في الإعدادات");
 
-  const opened = await put("/v1/settings/attendance.late_deduction_enabled", { value: true }, ops);
-  assert.equal(opened.status, 200, `فتح السويتش فشل: ${opened.status}`);
+  const toggled = await put("/v1/settings/attendance.late_deduction_enabled", { value: !starting }, ops);
+  assert.equal(toggled.status, 200, `قلب السويتش فشل: ${toggled.status}`);
   const effectiveAfter = await (await get(`/v1/attendance-rules/effective?site_id=${site.id}`, ops)).json();
-  assert.equal(effectiveAfter.rules.late_deduction_enabled, 1, "السويتش اتفتح من الإعدادات");
+  assert.equal(effectiveAfter.rules.late_deduction_enabled === 1, !starting, "السويتش اتقلب من الإعدادات");
 
   // نفس القيمة تاني = ٤٢٢ (مفيش تعديل وهمي ولا سطر تدقيق فاضي).
-  const again = await put("/v1/settings/attendance.late_deduction_enabled", { value: true }, ops);
+  const again = await put("/v1/settings/attendance.late_deduction_enabled", { value: !starting }, ops);
   assert.equal(again.status, 422, `نفس القيمة لازم ٤٢٢: ${again.status}`);
 
-  const closed = await put("/v1/settings/attendance.late_deduction_enabled", { value: false }, ops);
-  assert.equal(closed.status, 200, "الرجوع للقفل");
+  const restored = await put("/v1/settings/attendance.late_deduction_enabled", { value: starting }, ops);
+  assert.equal(restored.status, 200, "الرجوع للقيمة الأولى");
 });

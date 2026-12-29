@@ -33,6 +33,9 @@ async function opsToken() {
 }
 const ops = async () => ({ authorization: `Bearer ${await opsToken()}` });
 
+/** لاحقة فريدة لكل تشغيل: نفس القاعدة بتتستخدم أكتر من مرة. */
+const RUN = String(Date.now()).slice(-2);
+
 /** موظف + حساب بدور employee، بيرجّع التوكن ومعرّف الموظف. */
 async function makeEmployee(suffix, extra = {}) {
   const headers = await ops();
@@ -100,7 +103,7 @@ function tomorrow() {
 }
 
 test("بند ٢: طلب الراحة — من الموظف لنفسه، والحدود من الإعدادات", async () => {
-  const worker = await makeEmployee("5101");
+  const worker = await makeEmployee(`${RUN}11`);
   const emp = { authorization: `Bearer ${worker.token}` };
   const date = tomorrow();
 
@@ -114,7 +117,7 @@ test("بند ٢: طلب الراحة — من الموظف لنفسه، والح
   assert.ok([409, 422].includes(second.status), `طلب تاني في نفس الأسبوع لازم يترفض: ${second.status}`);
 
   // موظف ملفه فيه يوم راحة ثابت: مفيش طلب.
-  const fixed = await makeEmployee("5102", { weekly_off_day: 5 });
+  const fixed = await makeEmployee(`${RUN}12`, { weekly_off_day: 5 });
   const fixedEmp = { authorization: `Bearer ${fixed.token}` };
   const fixedTry = await post("/v1/leaves", { date }, fixedEmp);
   assert.equal(fixedTry.status, 409, `يوم ثابت = مفيش طلب — لازم ٤٠٩: ${fixedTry.status}`);
@@ -126,9 +129,9 @@ test("بند ٢: طلب الراحة — من الموظف لنفسه، والح
 });
 
 test("بند ٢: اعتماد المشرف مبدئي، وops نهائي، واليوم يظهر في التقويم", async () => {
-  const worker = await makeEmployee("5201");
+  const worker = await makeEmployee(`${RUN}21`);
   const emp = { authorization: `Bearer ${worker.token}` };
-  const supervisor = await makeSupervisor("5201", worker.employee.id);
+  const supervisor = await makeSupervisor(`${RUN}22`, worker.employee.id);
   const gs = { authorization: `Bearer ${supervisor.token}` };
   const date = tomorrow();
 

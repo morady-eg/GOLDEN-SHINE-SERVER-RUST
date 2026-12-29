@@ -416,8 +416,13 @@ codes=$(npx wrangler d1 execute gs-payroll-local --local --json \
 note "أكواد مكررة بين الموظفين: ${codes:-?} (المطلوب 0)"
 [ "${codes:-1}" = "0" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
 - فيه كود موظف مكرر"; }
-reserved=$(npx wrangler d1 execute gs-payroll-local --local --json \
-  --command "SELECT count(*) AS c FROM employee_code_reservations" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+reserved=""
+for _try in 1 2 3; do
+  reserved=$(npx wrangler d1 execute gs-payroll-local --local --json \
+    --command "SELECT count(*) AS c FROM employee_code_reservations" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+  [ -n "$reserved" ] && break
+  sleep 2
+done
 note "أكواد محجوزة: ${reserved:-?} (المطلوب >= 4)"
 [ "${reserved:-0}" -ge 4 ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
 - الحجز الدائم مش شغال"; }

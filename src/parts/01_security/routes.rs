@@ -64,6 +64,7 @@ pub(crate) fn fault(_req: &Request, _cfg: &Config, _name: &str) -> Result<bool, 
 const FAULT_NAMES: &[&str] = &[
     "attempts",
     "employee_tx",
+    "import_code_conflict",
     "permissions",
     "audit",
     "bootstrap",

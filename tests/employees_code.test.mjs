@@ -72,3 +72,9 @@ test("طلبين متزامنين: كودين مختلفين ومفيش تكرا
   assert.match(codes[1], /^[0-9]{4}$/);
   assert.notEqual(codes[0], codes[1], `نفس الكود اتولّد مرتين: ${codes[0]}`);
 });
+
+test("بند ١٥: تاريخ بمسافة في الإنشاء = 422", async () => {
+  const token = await opsToken();
+  const res = await post("/v1/employees", { ...employee("4020"), hired_at: " 2026-12-01" }, { authorization: `Bearer ${token}` });
+  assert.equal(res.status, 422, `تاريخ بمسافة لازم ٤٢٢: ${res.status}`);
+});

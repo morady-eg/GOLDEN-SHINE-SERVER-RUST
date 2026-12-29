@@ -144,3 +144,10 @@ test("بند ١٤: تاريخ تعيين غلط في PATCH = 422 مش 500", asyn
   const fine = await patch(`/v1/employees/${created.id}`, { hired_at: "2026-12-02T10:00:00Z" }, { authorization: `Bearer ${token}` });
   assert.equal(fine.status, 200, `تاريخ ووقت كامل لازم يعدي: ${fine.status}`);
 });
+
+test("بند ١٥: تاريخ بمسافة في PATCH = 422", async () => {
+  const token = await opsToken();
+  const created = await makeEmployee(token, "4011");
+  const bad = await patch(`/v1/employees/${created.id}`, { hired_at: " 2026-12-01" }, { authorization: `Bearer ${token}` });
+  assert.equal(bad.status, 422, `تاريخ بمسافة لازم ٤٢٢: ${bad.status}`);
+});

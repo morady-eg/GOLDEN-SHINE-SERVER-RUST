@@ -134,3 +134,43 @@ test("بند ١٤: استيراد ٥٠٠ صف — كل الأكواد مختلف
     assert.match(code, /^[0-9]{4}$/, `كود غلط: ${code}`);
   }
 });
+
+test("بند ١٥: كود محجوز ما بيتعادش استخدامه بعد حذف الموظف", async () => {
+  const token = await opsToken();
+  const headers = { authorization: `Bearer ${token}` };
+  const payload = await fixture();
+  const row = { ...payload.rows[0], mobile: "01000006701", national_id: "29001011236701", hired_at: "2026-12-01" };
+
+  const first = await post("/v1/employees/import", { rows: [row] }, headers);
+  assert.equal(first.status, 201, `الاستيراد الأول فشل: ${first.status}`);
+  const created = (await first.json()).employees[0];
+
+  const removed = await fetch(`${BASE}/v1/employees/${created.id}`, { method: "DELETE", headers });
+  assert.equal(removed.status, 200, `حذف الموظف فشل: ${removed.status}`);
+
+  const second = await post("/v1/employees/import", { rows: [row] }, headers);
+  assert.equal(second.status, 201, `إعادة الاستيراد بعد الحذف فشلت: ${second.status}`);
+  const secondCode = (await second.json()).employees[0].code;
+  assert.notEqual(secondCode, created.code, `الكود المحجوز اتعاد استخدامه بعد الحذف: ${secondCode}`);
+});
+
+test("بند ١٥: تصادم كود في الاستيراد — إعادة محاولة بكود تاني", async () => {
+  const token = await opsToken();
+  const headers = { authorization: `Bearer ${token}`, "x-fault": "import_code_conflict" };
+  const payload = await fixture();
+  const row = { ...payload.rows[0], mobile: "01000006702", national_id: "29001011236702", hired_at: "2026-12-01" };
+  const res = await post("/v1/employees/import", { rows: [row] }, headers);
+  const body = await res.json();
+  assert.equal(res.status, 201, `التصدّم المفروض يعيد المحاولة وينجح: ${res.status} ${JSON.stringify(body).slice(0, 200)}`);
+  assert.equal(body.imported, 1, `عدد المستورد ${body.imported}`);
+});
+
+test("بند ١٥: تاريخ بمسافة في الطرفين = 422 في الفحص الجاف", async () => {
+  const token = await opsToken();
+  const payload = await fixture();
+  const row = { ...payload.rows[0], mobile: "01000006703", national_id: "29001011236703", hired_at: " 2026-12-01" };
+  const res = await post("/v1/employees/import", { dry_run: true, rows: [row] }, { authorization: `Bearer ${token}` });
+  assert.equal(res.status, 422, `تاريخ بمسافة لازم ٤٢٢: ${res.status}`);
+  const body = await res.json();
+  assert.ok(body.errors.some((error) => error.field === "hired_at"), JSON.stringify(body.errors));
+});

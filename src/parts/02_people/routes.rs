@@ -1393,7 +1393,7 @@ pub async fn import_employees(mut req: Request, env: &Env, cfg: &Config) -> Resu
                 ],
             ));
             statements.push((
-                "INSERT INTO employee_code_reservations (code) VALUES (?1) ON CONFLICT DO NOTHING",
+                "INSERT INTO employee_code_reservations (code) VALUES (?1)",
                 vec![wasm_bindgen::JsValue::from_str(&code)],
             ));
         }
@@ -1410,6 +1410,22 @@ pub async fn import_employees(mut req: Request, env: &Env, cfg: &Config) -> Resu
                 wasm_bindgen::JsValue::from_str(&format!("imported:{}", prepared.len())),
             ],
         ));
+
+        // عطل محقون للاختبار: بنحجز أول كود من برّه المعاملة، فالحجز جوه المعاملة يفشل
+        // وإعادة المحاولة تختار كود تاني. المحاولة الأولى بس.
+        if attempts == 1 && crate::parts::security::routes::fault(&req, cfg, "import_code_conflict")? {
+            if let Some(code) = codes.first() {
+                bound(
+                    &db,
+                    "INSERT INTO employee_code_reservations (code) VALUES (?1)",
+                    &[wasm_bindgen::JsValue::from_str(code)],
+                )?
+                .run()
+                .await
+                .map_err(|_| ApiError::Internal("failed to reserve conflicting code"))?;
+                taken.insert(code.clone());
+            }
+        }
 
         match run_batch_n(&db, statements).await {
             Ok(_) => done = true,
@@ -1486,10 +1502,11 @@ async fn reservation_taken(db: &worker::D1Database, code: &str) -> Result<bool, 
 /// تحقق من التاريخ بنفس شرط الـtrigger في `0010_hired_at_strict` بالحرف:
 /// `YYYY-MM-DD` حقيقي، أو `YYYY-MM-DDTHH:MM` وأي حاجة بعدها لازم تبدأ بـ`: . Z + -`.
 pub fn valid_date(text: &str) -> bool {
-    let text = text.trim();
-    if !text.is_ascii() {
+    // المسافة في الطرفين مرفوضة: التحقق بيتم على نفس النص اللي بيتخزن، والـtrigger بيرفض المسافات.
+    if text != text.trim() || !text.is_ascii() {
         return false;
     }
+    let text = text;
     let date_ok = |part: &str| -> bool {
         let bytes = part.as_bytes();
         if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {

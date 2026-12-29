@@ -67,6 +67,23 @@ assert_empty_db() { # $1=port (السيرفر لازم يكون شغال) $2=con
   [ "$count" = "0" ]
 }
 
+# تأسيس أول حساب بكلمة سر مؤقتة ثم تغييرها (السيرفر بيرفض أي شغل قبل التغيير).
+bootstrap_and_rotate() { # $1=port
+  curl -s -m 60 -o /dev/null -X POST -H "x-bootstrap-token: $BOOTSTRAP_TOKEN" \
+    -H 'content-type: application/json' \
+    -d '{"mobile":"01000000001","password":"Temp-Pass-2026!"}' \
+    "http://127.0.0.1:$1/v1/bootstrap"
+  local token
+  token=$(curl -s -m 60 -X POST -H 'content-type: application/json' \
+    -d '{"mobile":"01000000001","password":"Temp-Pass-2026!","device_fingerprint":"device-rotate-cli-0001"}' \
+    "http://127.0.0.1:$1/v1/auth/login" | grep -oE '"token": ?"[^"]+"' | cut -d'"' -f4)
+  [ -n "$token" ] || return 0
+  curl -s -m 60 -o /dev/null -X POST -H "authorization: Bearer $token" \
+    -H 'content-type: application/json' \
+    -d '{"current_password":"Temp-Pass-2026!","new_password":"Staging-Pass-1"}' \
+    "http://127.0.0.1:$1/v1/auth/password"
+}
+
 SERVER_PID=""
 start_server() { # $1=config $2=port $3=log
   # مجلد tmp بتاع wrangler بيتلغبط لو فيه بقايا من تشغيل سابق.
@@ -221,6 +238,7 @@ wipe_state || { note "المسح فشل: مجلد الحالة لسه موجود
 start_server wrangler.test.toml "$PORT" /tmp/server-main.log
 wait_health "$PORT" 60 /tmp/server-main.log || { note "السيرفر ما ردّش"; exit 1; }
 assert_empty_db "$PORT" || { note "القاعدة مش فاضية — وقفت بدل ما أشغّل على حالة قديمة"; exit 1; }
+bootstrap_and_rotate "$PORT"
 run_suite "أساسي" tests/foundation.test.mjs tests/security.test.mjs tests/users.test.mjs tests/users_review2.test.mjs tests/users_devices_state.test.mjs || true
 kill_all; wait_gone || true
 
@@ -333,9 +351,7 @@ wait_health "$PORT" 60 /tmp/server-employees.log || { note "السيرفر ما 
 curl -s -m 60 -o /dev/null -X POST -H "x-migrate-token: $MIGRATE_TOKEN" \
   -H 'content-type: application/json' -d '{}' "http://127.0.0.1:$PORT/v1/admin/migrate"
 # أول حساب (مدير تشغيل) قبل اختبارات الموظفين.
-curl -s -m 60 -o /dev/null -X POST -H "x-bootstrap-token: $BOOTSTRAP_TOKEN" \
-  -H 'content-type: application/json' -d '{"mobile":"01000000001","password":"Staging-Pass-1"}' \
-  "http://127.0.0.1:$PORT/v1/bootstrap"
+bootstrap_and_rotate "$PORT"
 npx wrangler d1 execute gs-payroll-local --local --file tests/fixtures/employees-base.sql >/tmp/employees-base.log 2>&1 \
   || { note "تحميل البيانات الأساسية فشل"; FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
 - تحميل بيانات الموظفين الأساسية فشل"; }

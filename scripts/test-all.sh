@@ -265,12 +265,6 @@ note "حدث تغيير بحقل mobile اترفض: ${piievent:-0} (المطلو
 [ "${piievent:-0}" = "1" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
 - سجل تغييرات الملف بيقبل حقول PII"; }
 
-rawattempts=$(npx wrangler d1 execute gs-payroll-local --local --json \
-  --command "SELECT count(*) AS c FROM login_attempts WHERE length(mobile) <> 64 OR mobile GLOB '*[^0-9a-f]*'" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
-note "صفوف عدّاد المحاولات بمفتاح مش بصمة (نص خام): ${rawattempts:-?} (المطلوب 0)"
-[ "${rawattempts:-1}" = "0" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
-- فيه مفتاح خام في login_attempts"; }
-
 dupuser=$(npx wrangler d1 execute gs-payroll-local --local --json \
   --command "SELECT count(*) AS c FROM (SELECT action, entity_id FROM audit_log WHERE action IN ('user.block','user.unblock') GROUP BY action, entity_id HAVING count(*) > 1)" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
 note "أحداث تدقيق مكررة لحظر/فتح المستخدمين: ${dupuser:-?} (المطلوب 0)"
@@ -303,6 +297,24 @@ wait_health "$PORT" 60 /tmp/server-export.log || { note "السيرفر ما ر�
 assert_empty_db "$PORT" || { note "القاعدة مش فاضية — وقفت"; exit 1; }
 run_suite "قبول التصدير" tests/export_acceptance.test.mjs || true
 
+kill_all; wait_gone || true
+
+say "٤د) عدّاد المحاولات: مفيش مفتاح خام حتى مع مدخلات غلط"
+wipe_state || { note "المسح فشل"; exit 1; }
+start_server wrangler.test.toml "$PORT" /tmp/server-attempts.log
+wait_health "$PORT" 60 /tmp/server-attempts.log || { note "السيرفر ما ردّش"; exit 1; }
+curl -s -m 60 -o /dev/null -X POST -H "x-migrate-token: $MIGRATE_TOKEN" \
+  -H 'content-type: application/json' -d '{}' "http://127.0.0.1:$PORT/v1/admin/migrate"
+run_suite "عدّاد المحاولات" tests/attempts_key.test.mjs || true
+rawattempts=$(npx wrangler d1 execute gs-payroll-local --local --json \
+  --command "SELECT count(*) AS c FROM login_attempts WHERE length(replace(replace(mobile,'reset_issue:',''),'reset:','')) <> 64 OR replace(replace(mobile,'reset_issue:',''),'reset:','') GLOB '*[^0-9a-f]*'" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+totalattempts=$(npx wrangler d1 execute gs-payroll-local --local --json \
+  --command "SELECT count(*) AS c FROM login_attempts" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+note "صفوف عدّاد المحاولات: ${totalattempts:-?}، منها بمفتاح مش بصمة: ${rawattempts:-?} (المطلوب 0)"
+[ "${rawattempts:-1}" = "0" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- فيه مفتاح خام في login_attempts"; }
+[ "${totalattempts:-0}" -ge 1 ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- العدّاد ما سجلش أي محاولة"; }
 kill_all; wait_gone || true
 
 say "٥) بناء الإنتاج (بدون ميزة حقن الأعطال) وإثبات إن الهيدر مش موجود في الملف"

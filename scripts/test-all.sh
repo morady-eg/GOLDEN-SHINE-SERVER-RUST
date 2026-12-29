@@ -203,6 +203,14 @@ note "إشعارات دخول جهاز جديد لمدير التشغيل: ${not
 [ "${notif:-0}" -ge 1 ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
 - مفيش إشعار لمدير التشغيل عند دخول جهاز جديد"; }
 
+say "٤ب) قبول ملف التصدير على قاعدة فاضية"
+wipe_state || { note "المسح فشل: مجلد الحالة لسه موجود بعد ٢٠ محاولة"; exit 1; }
+start_server wrangler.test.toml "$PORT" /tmp/server-export.log
+wait_health "$PORT" 60 /tmp/server-export.log || { note "السيرفر ما ردّش"; exit 1; }
+assert_empty_db "$PORT" || { note "القاعدة مش فاضية — وقفت"; exit 1; }
+run_suite "قبول التصدير" tests/export_acceptance.test.mjs || true
+kill_all; wait_gone || true
+
 say "٥) بناء الإنتاج (بدون ميزة حقن الأعطال) وإثبات إن الهيدر مش موجود في الملف"
 worker-build --release >/tmp/build-prod.log 2>&1 || { tail -20 /tmp/build-prod.log; exit 1; }
 COUNT=$(strings build/index_bg.wasm | grep -c 'x-fault')

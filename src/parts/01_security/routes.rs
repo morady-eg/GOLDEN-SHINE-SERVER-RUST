@@ -540,7 +540,9 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
                             'device_approval:' || ?2
                        FROM users u JOIN roles r ON r.id = u.role_id
                       WHERE r.code = 'ops'
-                        AND NOT EXISTS (SELECT 1 FROM notifications WHERE dedupe_key = 'device_approval:' || ?2)",
+                        AND NOT EXISTS (SELECT 1 FROM notifications WHERE dedupe_key = 'device_approval:' || ?2)
+                      ORDER BY u.created_at ASC, u.id ASC
+                      LIMIT 1",
                     vec![
                         wasm_bindgen::JsValue::from_str(&user.id),
                         wasm_bindgen::JsValue::from_str(&device_id),
@@ -675,7 +677,9 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
                FROM users u JOIN roles r ON r.id = u.role_id
               WHERE r.code = 'ops'
                 AND EXISTS (SELECT 1 FROM devices WHERE id = ?2 AND approved = 1 AND blocked = 0)
-                AND NOT EXISTS (SELECT 1 FROM notifications WHERE dedupe_key = 'device_new:' || ?2)",
+                AND NOT EXISTS (SELECT 1 FROM notifications WHERE dedupe_key = 'device_new:' || ?2)
+              ORDER BY u.created_at ASC, u.id ASC
+              LIMIT 1",
             vec![
                 wasm_bindgen::JsValue::from_str(&user.id),
                 wasm_bindgen::JsValue::from_str(&device_id),

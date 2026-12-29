@@ -61,4 +61,5 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: "0053_settings_and_rest_days", sql: include_str!("../migrations/0053_settings_and_rest_days.sql") },
     Migration { version: "0054_settings_ranges_and_site_switch", sql: include_str!("../migrations/0054_settings_ranges_and_site_switch.sql") },
     Migration { version: "0055_leave_requests", sql: include_str!("../migrations/0055_leave_requests.sql") },
+    Migration { version: "0056_employee_shift_optional", sql: include_str!("../migrations/0056_employee_shift_optional.sql") },
 ];

@@ -23,6 +23,11 @@ EXPECTED = {
         "tables": [],
         "columns": [("users", "status_op_id")],
     },
+    # 0056 إعادة بناء جدول: مفيش جدول/عمود جديد، والفحص إن الصفوف والقيود لسه زي ما هي.
+    "0056_employee_shift_optional": {
+        "tables": [],
+        "columns": [],
+    },
     "0055_leave_requests": {
         "tables": [],
         "columns": [("rest_day_requests", "changed_by_user_id")],

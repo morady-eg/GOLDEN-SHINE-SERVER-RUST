@@ -499,6 +499,19 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
 
     // جهاز واحد وجلسة واحدة: تسجيل الجهاز وإلغاء الجلسات القديمة
     let device_id = session::uuid_like()?;
+    // هل الجهاز موجود قبل الإدخال؟ (بيحدد إذا كان «جهاز جديد» للإشعار)
+    let device_existed = bound(
+        &db,
+        "SELECT id FROM devices WHERE user_id = ?1 AND fingerprint = ?2",
+        &[
+            wasm_bindgen::JsValue::from_str(&user.id),
+            wasm_bindgen::JsValue::from_str(&body.device_fingerprint),
+        ],
+    )?
+    .first::<IdRow>(None)
+    .await
+    .map_err(|_| ApiError::Internal("failed to read device"))?
+    .is_some();
     // الجهاز: لو موجود بنفس البصمة بنرجّع الـid الموجود، مش id جديد
     let device_row = bound(
         &db,
@@ -549,8 +562,8 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
     .await
     .map_err(|_| ApiError::Internal("failed to read device state"))?
     .ok_or(ApiError::Internal("device row missing"))?;
-    // جهاز جديد = الصف اتعمل دلوقتي (created_at = last_seen_at).
-    let is_new_device = device_state.status.as_deref() == Some("pending");
+    // جهاز جديد = مفيش صف قديم بنفس البصمة.
+    let is_new_device = !device_existed;
     if device_state.blocked.unwrap_or(0) == 1 {
         return Err(ApiError::Forbidden("الجهاز محظور"));
     }

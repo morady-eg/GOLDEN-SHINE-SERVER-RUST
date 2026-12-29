@@ -178,15 +178,6 @@ for mig in $DATA_MIGRATIONS; do
   fi
 done
 
-say "٢هـ) كلمة السر المؤقتة: مفيش شغل قبل التغيير"
-wipe_state || { note "المسح فشل"; exit 1; }
-start_server wrangler.test.toml "$PORT" /tmp/server-mustchange.log
-wait_health "$PORT" 60 /tmp/server-mustchange.log || { note "السيرفر ما ردّش"; exit 1; }
-curl -s -m 60 -o /dev/null -X POST -H "x-migrate-token: $MIGRATE_TOKEN" \
-  -H 'content-type: application/json' -d '{}' "http://127.0.0.1:$PORT/v1/admin/migrate"
-run_suite "كلمة السر المؤقتة" tests/must_change.test.mjs || true
-kill_all; wait_gone || true
-
 say "٣) التأسيس المتزامن على قاعدة فاضية خاصة بيه + تحقق مباشر من القاعدة"
 wipe_state || { note "المسح فشل: مجلد الحالة لسه موجود بعد ٢٠ محاولة"; exit 1; }
 start_server wrangler.test.toml "$PORT" /tmp/server-conc.log

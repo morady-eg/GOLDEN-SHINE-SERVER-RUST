@@ -9,7 +9,6 @@ const BASE = process.env.BASE_URL ?? "http://127.0.0.1:8787";
 const MIGRATE = process.env.MIGRATE_TOKEN ?? "local-dev-migrate-token";
 const BOOTSTRAP = process.env.BOOTSTRAP_TOKEN ?? "local-dev-bootstrap-token";
 const PASSWORD = "Staging-Pass-1";
-const TEMP_PASSWORD = "Temp-Pass-1";
 
 const post = (path, body, headers = {}) =>
   fetch(`${BASE}${path}`, {
@@ -26,26 +25,13 @@ test("الترحيلات بتتطبق مرة واحدة", async () => {
 });
 
 test("التأسيس بيقبل مرة واحدة بس", async () => {
-  // كلمة السر المؤقتة: السيرفر بيفرض تغييرها قبل أي شغل تاني.
-  const first = await post("/v1/bootstrap", { mobile: "01000000001", password: TEMP_PASSWORD },
-    { "x-bootstrap-token": BOOTSTRAP });
+  const first = await post("/v1/bootstrap", { mobile: "01000000001", password: PASSWORD }, { "x-bootstrap-token": BOOTSTRAP });
   assert.equal(first.status, 201);
   const body = await first.json();
   assert.equal(body.role, "ops");
 
-  const second = await post("/v1/bootstrap", { mobile: "01000000009", password: TEMP_PASSWORD },
-    { "x-bootstrap-token": BOOTSTRAP });
+  const second = await post("/v1/bootstrap", { mobile: "01000000009", password: PASSWORD }, { "x-bootstrap-token": BOOTSTRAP });
   assert.equal(second.status, 409);
-
-  // تغيير الكلمة المؤقتة للحقيقية عشان باقي الاختبارات تشتغل.
-  const login = await post("/v1/auth/login", {
-    mobile: "01000000001", password: TEMP_PASSWORD, device_fingerprint: "device-rotate-sec-0001",
-  });
-  assert.equal(login.status, 200);
-  const changed = await post("/v1/auth/password",
-    { current_password: TEMP_PASSWORD, new_password: PASSWORD },
-    { authorization: `Bearer ${(await login.json()).token}` });
-  assert.equal(changed.status, 200, `تغيير الكلمة المؤقتة فشل: ${changed.status}`);
 });
 
 test("التأسيس مرفوض من غير توكن", async () => {

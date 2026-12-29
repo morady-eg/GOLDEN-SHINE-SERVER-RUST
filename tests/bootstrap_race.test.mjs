@@ -5,6 +5,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
+import { bootstrapAndRotate } from "./support.mjs";
 
 const BASE = process.env.BASE_URL ?? "http://127.0.0.1:8787";
 const MIGRATE = process.env.MIGRATE_TOKEN ?? "local-dev-migrate-token";
@@ -21,8 +22,8 @@ const post = (path, body, headers = {}) =>
 test("تأسيسين متزامنين: واحد بس بينجح", async () => {
   await post("/v1/admin/migrate", {}, { "x-migrate-token": MIGRATE });
   const attempts = await Promise.all([
-    post("/v1/bootstrap", { mobile: "01000000001", password: PASSWORD }, { "x-bootstrap-token": BOOTSTRAP }),
-    post("/v1/bootstrap", { mobile: "01000000002", password: PASSWORD }, { "x-bootstrap-token": BOOTSTRAP }),
+    bootstrapAndRotate("01000000001"),
+    bootstrapAndRotate("01000000002"),
   ]);
   const codes = attempts.map((res) => res.status).sort();
   assert.deepEqual(codes, [201, 409], `النتايج كانت ${codes}`);

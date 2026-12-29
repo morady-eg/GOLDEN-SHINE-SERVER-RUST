@@ -407,9 +407,9 @@ emp_after2=$(npx wrangler d1 execute gs-payroll-local --local --json \
 imported2=$(grep -oE '"imported": ?[0-9]+' /tmp/import-multi.json 2>/dev/null | grep -oE '[0-9]+' | head -1)
 no_link=$(npx wrangler d1 execute gs-payroll-local --local --json \
   --command "SELECT count(*) AS c FROM employees e WHERE NOT EXISTS (SELECT 1 FROM employee_code_reservations r WHERE r.employee_id = e.id)" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
-note "تصادم محقون بـ٣ صفوف رجّع ${multi_code:-?} والمستورد ${imported2:-?}، الموظفين ${emp_before2:-?}→${emp_after2:-?} (المطلوب 500 و3 و+3)"
+note "تصادم محقون بـ٣ صفوف رجّع ${multi_code:-?} والمستورد ${imported2:-?}، الموظفين ${emp_before2:-?}→${emp_after2:-?} (المطلوب 201 و3 و+3)"
 note "موظفين من غير ربط حجز (employee_id): ${no_link:-?} (المطلوب 0)"
-[ "${multi_code:-0}" = "500" ] && [ "${imported2:-0}" = "3" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+[ "${multi_code:-0}" = "201" ] && [ "${imported2:-0}" = "3" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
 - تصادم الكود المحقون ما نجحش بعد إعادة المحاولة"; }
 [ "$(( ${emp_after2:-0} - ${emp_before2:-0} ))" = "3" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
 - عدد الموظفين بعد التصادم المحقون مش +3"; }

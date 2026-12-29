@@ -27,6 +27,11 @@ EXPECTED = {
         "tables": ["employee_photos", "employee_profile_events"],
         "columns": [("employees", "mobile_enc"), ("employees", "mobile_hash")],
     },
+    # 0048 بيانات بس: بتربط الحجز بالموظف، مفيش جداول أو أعمدة جديدة.
+    "0048_code_reservations_employee": {
+        "tables": [],
+        "columns": [],
+    },
 }
 
 
@@ -40,18 +45,39 @@ def sample_data(conn):
     conn.execute(
         "INSERT INTO shifts (id, name_ar, start_time, duration_min) VALUES ('33333333-3333-4333-8333-333333333333', 'صباحي', '08:00', 480)"
     )
-    conn.execute(
-        """INSERT INTO employees (id, code, name_ar, national_id, mobile, job_id, department,
-                                 site_id, shift_id, status, hired_at)
-           VALUES ('44444444-4444-4444-8444-444444444444', '1234', 'موظف تجريبي', '29001011234567', '01000000123',
-                   '11111111-1111-4111-8111-111111111111', 'الأمن', '22222222-2222-4222-8222-222222222222', '33333333-3333-4333-8333-333333333333', 'active', '2026-01-01T00:00:00.000Z')"""
-    )
-    conn.execute(
-        """INSERT INTO users (id, mobile, role_id, password_hash, password_salt, password_algo,
-                              password_iterations, must_change, status)
-           VALUES ('55555555-5555-4555-8555-555555555555', '01000000001', 'role-ops', ?, ?, 'pbkdf2-sha256', 100000, 0, 'active')""",
-        ("a" * 64, "b" * 32),
-    )
+    # من `0043` الأعمدة النصية (national_id/mobile) اتشالت وبقى فيه أعمدة مشفّرة وبصمات.
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(employees)")}
+    if "national_id" in columns:
+        conn.execute(
+            """INSERT INTO employees (id, code, name_ar, national_id, mobile, job_id, department,
+                                     site_id, shift_id, status, hired_at)
+               VALUES ('44444444-4444-4444-8444-444444444444', '1234', 'موظف تجريبي', '29001011234567', '01000000123',
+                       '11111111-1111-4111-8111-111111111111', 'الأمن', '22222222-2222-4222-8222-222222222222', '33333333-3333-4333-8333-333333333333', 'active', '2026-01-01T00:00:00.000Z')"""
+        )
+    else:
+        conn.execute(
+            """INSERT INTO employees (id, code, name_ar, national_id_enc, national_id_hash, mobile_enc, mobile_hash,
+                                     job_id, department, site_id, shift_id, status, hired_at)
+               VALUES ('44444444-4444-4444-8444-444444444444', '1234', 'موظف تجريبي', 'enc-national', 'hash-national',
+                       'enc-mobile', 'hash-mobile',
+                       '11111111-1111-4111-8111-111111111111', 'الأمن', '22222222-2222-4222-8222-222222222222',
+                       '33333333-3333-4333-8333-333333333333', 'active', '2026-01-01T00:00:00.000Z')"""
+        )
+    user_columns = {row[1] for row in conn.execute("PRAGMA table_info(users)")}
+    if "mobile" in user_columns:
+        conn.execute(
+            """INSERT INTO users (id, mobile, role_id, password_hash, password_salt, password_algo,
+                                  password_iterations, must_change, status)
+               VALUES ('55555555-5555-4555-8555-555555555555', '01000000001', 'role-ops', ?, ?, 'pbkdf2-sha256', 100000, 0, 'active')""",
+            ("a" * 64, "b" * 32),
+        )
+    else:
+        conn.execute(
+            """INSERT INTO users (id, mobile_enc, mobile_hash, role_id, password_hash, password_salt, password_algo,
+                                  password_iterations, must_change, status)
+               VALUES ('55555555-5555-4555-8555-555555555555', 'enc-mobile', 'hash-mobile', 'role-ops', ?, ?, 'pbkdf2-sha256', 100000, 0, 'active')""",
+            ("a" * 64, "b" * 32),
+        )
     conn.commit()
 
 

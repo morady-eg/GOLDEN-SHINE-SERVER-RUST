@@ -177,8 +177,8 @@ pub async fn create_employee(mut req: Request, env: &Env, cfg: &Config) -> Resul
                 vec![
                     wasm_bindgen::JsValue::from_str(&code),
                     wasm_bindgen::JsValue::from_str(&employee_id),
-                    opt(&body.site_id),
                     wasm_bindgen::JsValue::from_str(&body.shift_id),
+                    opt(&body.site_id),
                 ],
             ),
             (

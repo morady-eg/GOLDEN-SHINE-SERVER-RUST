@@ -99,7 +99,8 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         | "/v1/auth/reset"
         | "/v1/auth/reset/confirm"
         | "/v1/auth/devices"
-        | "/v1/users" => &["POST"],
+        | "/v1/users"
+        | "/v1/employees" => &["POST"],
         "/v1/me/permissions" | "/v1/me/notifications" => &["GET"],
         _ if is_user_action(&path, "block") || is_user_action(&path, "unblock") => &["POST"],
         _ if is_user_action(&path, "permissions") => &["PUT"],
@@ -139,6 +140,7 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         "/v1/auth/reset/confirm" => crate::parts::security::routes::reset_password_confirm(req, env, cfg).await,
         "/v1/auth/devices" => crate::parts::security::routes::register_device(req, env, cfg).await,
         "/v1/users" => crate::parts::security::routes::create_user(req, env, cfg).await,
+        "/v1/employees" => crate::parts::people::routes::create_employee(req, env, cfg).await,
         _ => match user_action(&path) {
             Some(("block", id)) => crate::parts::security::routes::block_user(req, env, cfg, &id).await,
             Some(("unblock", id)) => crate::parts::security::routes::unblock_user(req, env, cfg, &id).await,

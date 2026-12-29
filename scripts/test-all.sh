@@ -317,6 +317,28 @@ note "صفوف عدّاد المحاولات: ${totalattempts:-?}، منها ب�
 - العدّاد ما سجلش أي محاولة"; }
 kill_all; wait_gone || true
 
+say "٤هـ) كود الموظف: توليد على السيرفر وحجز دائم"
+wipe_state || { note "المسح فشل"; exit 1; }
+start_server wrangler.test.toml "$PORT" /tmp/server-employees.log
+wait_health "$PORT" 60 /tmp/server-employees.log || { note "السيرفر ما ردّش"; exit 1; }
+curl -s -m 60 -o /dev/null -X POST -H "x-migrate-token: $MIGRATE_TOKEN" \
+  -H 'content-type: application/json' -d '{}' "http://127.0.0.1:$PORT/v1/admin/migrate"
+npx wrangler d1 execute gs-payroll-local --local --file tests/fixtures/employees-base.sql >/tmp/employees-base.log 2>&1 \
+  || { note "تحميل البيانات الأساسية فشل"; FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- تحميل بيانات الموظفين الأساسية فشل"; }
+run_suite "كود الموظف" tests/employees_code.test.mjs || true
+codes=$(npx wrangler d1 execute gs-payroll-local --local --json \
+  --command "SELECT count(*) AS c FROM (SELECT code FROM employees GROUP BY code HAVING count(*) > 1)" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+note "أكواد مكررة بين الموظفين: ${codes:-?} (المطلوب 0)"
+[ "${codes:-1}" = "0" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- فيه كود موظف مكرر"; }
+reserved=$(npx wrangler d1 execute gs-payroll-local --local --json \
+  --command "SELECT count(*) AS c FROM employee_code_reservations" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+note "أكواد محجوزة: ${reserved:-?} (المطلوب >= 5)"
+[ "${reserved:-0}" -ge 5 ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- الحجز الدائم مش شغال"; }
+kill_all; wait_gone || true
+
 say "٥) بناء الإنتاج (بدون ميزة حقن الأعطال) وإثبات إن الهيدر مش موجود في الملف"
 worker-build --release >/tmp/build-prod.log 2>&1 || { tail -20 /tmp/build-prod.log; exit 1; }
 ensure_snippets

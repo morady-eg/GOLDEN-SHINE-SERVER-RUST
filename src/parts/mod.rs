@@ -5,3 +5,6 @@ pub mod foundation;
 
 #[path = "01_security/mod.rs"]
 pub mod security;
+
+#[path = "02_people/mod.rs"]
+pub mod people;

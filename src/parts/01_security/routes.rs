@@ -15,30 +15,13 @@ use crate::parts::security::mobile;
 use crate::parts::security::session;
 
 /// بيبني statement مربوطة، ويرجّع خطأ داخلي لو الربط فشل.
-fn bound(db: &worker::D1Database, sql: &str, values: &[wasm_bindgen::JsValue]) -> Result<worker::D1PreparedStatement, ApiError> {
+pub(crate) fn bound(db: &worker::D1Database, sql: &str, values: &[wasm_bindgen::JsValue]) -> Result<worker::D1PreparedStatement, ApiError> {
     db.prepare(sql)
         .bind(values)
         .map_err(|_| ApiError::Internal("failed to bind statement"))
 }
 
-/// بينفّذ statement-ين في batch واحد (ذري). بيرجّع خطأ لو أي واحد فشل.
-async fn run_batch(
-    db: &worker::D1Database,
-    first: (&str, Vec<wasm_bindgen::JsValue>),
-    second: (&str, Vec<wasm_bindgen::JsValue>),
-) -> Result<(), ApiError> {
-    let statements = vec![
-        bound(db, first.0, &first.1)?,
-        bound(db, second.0, &second.1)?,
-    ];
-    db.batch(statements)
-        .await
-        .map_err(|error| {
-            worker::console_error!("batch failed: {error}");
-            ApiError::Internal("transaction failed")
-        })?;
-    Ok(())
-}
+
 
 /// حقن أعطال للاختبار.
 ///
@@ -143,7 +126,7 @@ async fn reserve_attempt(
         .map_err(|_| ApiError::Internal("failed to read reserved attempt"))?;
     Ok(rows.into_iter().next().map(|row| row.id))
 }/// بينفّذ مجموعة statements في batch واحد (ذري).
-async fn run_batch_n(
+pub(crate) async fn run_batch_n(
     db: &worker::D1Database,
     statements: Vec<(&str, Vec<wasm_bindgen::JsValue>)>,
 ) -> Result<Vec<u32>, ApiError> {
@@ -223,16 +206,13 @@ struct ChangePasswordBody {
     new_password: String,
 }
 
-#[derive(Deserialize)]
-struct PermissionsRow {
-    role_code: String,
-}
+
 
 #[derive(Deserialize)]
-struct UserRow {
-    id: String,
+pub(crate) struct UserRow {
+    pub(crate) id: String,
     mobile_enc: String,
-    role_code: String,
+    pub(crate) role_code: String,
     employee_id: Option<String>,
     password_hash: String,
     password_salt: String,
@@ -823,35 +803,7 @@ fn attempt_key(env: &Env, input: &str) -> Result<String, ApiError> {
 }
 
 /// عدد المحاولات الفاشلة. بيرجّع -1 لو القراءة فشلت (fail-closed: أي شك = مقفول).
-async fn count_failures(db: &worker::D1Database, column: &str, value: &str) -> i64 {
-    let query = format!(
-        "SELECT count(*) AS c FROM login_attempts
-         WHERE {column} = ?1 AND success = 0 AND at >= ?2"
-    );
-    // القفل مؤقت: ١٥ دقيقة، ومابيغيّرش حالة الحساب (قرار ٢٨ ديسمبر).
-    let since = session::iso_after_minutes(-15);
-    match bound(
-        &db,
-        &query,
-        &[
-            wasm_bindgen::JsValue::from_str(value),
-            wasm_bindgen::JsValue::from_str(&since),
-        ],
-    ) {
-        Ok(statement) => match statement.first::<CountRow>(None).await {
-            Ok(Some(row)) => row.c,
-            Ok(None) => 0,
-            Err(error) => {
-                worker::console_error!("login attempt counter failed: {error}");
-                -1
-            }
-        },
-        Err(error) => {
-            worker::console_error!("login attempt counter bind failed");
-            -1
-        }
-    }
-}#[derive(Deserialize)]
+#[derive(Deserialize)]
 struct CountRow {
     c: i64,
 }
@@ -1059,7 +1011,7 @@ struct PermissionBody {
 }
 
 /// بيتأكد إن المستخدم الحالي معاه صلاحية، ويرجّع المستخدم.
-async fn require(req: &Request, env: &Env, permission: &str) -> Result<UserRow, ApiError> {
+pub(crate) async fn require(req: &Request, env: &Env, permission: &str) -> Result<UserRow, ApiError> {
     let token = bearer(req).ok_or(ApiError::Unauthorized)?;
     let user = current_user(env, &token).await?.ok_or(ApiError::Unauthorized)?;
     let permissions = permissions_for(env, &user.id).await?;
@@ -1472,10 +1424,7 @@ struct AttemptRow {
     id: i64,
 }
 
-#[derive(Deserialize)]
-struct RoleRankRow {
-    rank: i64,
-}// ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
 // إعادة تعيين كلمة المرور والأجهزة
 // ---------------------------------------------------------------------------
 

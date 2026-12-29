@@ -846,15 +846,18 @@ pub async fn logout(req: &Request, env: &Env, cfg: &Config) -> Result<Response, 
     }
     let token_hash = session::sha256_hex(&token);
     let now = session::now_iso();
+    // علامة فريدة لكل طلب: التدقيق بيتكتب مرة واحدة بس حتى لو طلبين في نفس المللي.
+    let marker = format!("logout:{}", session::uuid_like()?);
     let changes = run_batch_n(
         &db,
         vec![
             (
-                "UPDATE sessions SET revoked_at = ?1, revoked_reason = 'logout'
+                "UPDATE sessions SET revoked_at = ?1, revoked_reason = ?3
                  WHERE token_hash = ?2 AND revoked_at IS NULL",
                 vec![
                     wasm_bindgen::JsValue::from_str(&now),
                     wasm_bindgen::JsValue::from_str(&token_hash),
+                    wasm_bindgen::JsValue::from_str(&marker),
                 ],
             ),
             (
@@ -864,8 +867,7 @@ pub async fn logout(req: &Request, env: &Env, cfg: &Config) -> Result<Response, 
                 "INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id)
                  SELECT ?1, 'auth.logout', 'session', ?2
                  WHERE EXISTS (SELECT 1 FROM sessions
-                                WHERE token_hash = ?2 AND revoked_at = ?3
-                                  AND revoked_reason = 'logout')",
+                                WHERE token_hash = ?2 AND revoked_reason = ?3)",
                 vec![
                     wasm_bindgen::JsValue::from_str(&actor.id),
                     wasm_bindgen::JsValue::from_str(&token_hash),

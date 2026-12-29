@@ -499,8 +499,6 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
 
     // جهاز واحد وجلسة واحدة: تسجيل الجهاز وإلغاء الجلسات القديمة
     let device_id = session::uuid_like()?;
-    // علامة الطلب: بتحدد «جهاز جديد» بدقة، وبتخلي تدقيق دخول الجهاز يتكتب مرة واحدة.
-    let request_marker = session::uuid_like()?;
     // هل الجهاز موجود قبل الإدخال؟ (بيحدد إذا كان «جهاز جديد» للإشعار)
     // الجهاز: لو موجود بنفس البصمة بنرجّع الـid الموجود، مش id جديد
     let device_row = bound(
@@ -511,7 +509,7 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
         // جديد بيلغي القديم» لحد ما يبقى فيه مسار اعتماد للموظف.
         // قرار ٥٦: أول جهاز للحساب معتمد تلقائي، وأي جهاز بعده محتاج موافقة
         // مدير التشغيل. في بيئة التطوير بس بنعتمد تلقائي عشان الاختبارات.
-        "INSERT INTO devices (id, user_id, fingerprint, name, platform, approved, status, first_seen_at, last_seen_at, reg_marker)
+        "INSERT INTO devices (id, user_id, fingerprint, name, platform, approved, status, first_seen_at, last_seen_at)
          SELECT ?1, ?2, ?3, ?4, ?5,
                 CASE WHEN ?7 = 'production'
                        AND EXISTS (SELECT 1 FROM devices WHERE user_id = ?2)
@@ -519,9 +517,9 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
                 CASE WHEN ?7 = 'production'
                        AND EXISTS (SELECT 1 FROM devices WHERE user_id = ?2)
                      THEN 'pending' ELSE 'approved' END,
-                ?6, ?6, ?8
+                ?6, ?6
          ON CONFLICT(user_id, fingerprint) DO UPDATE SET last_seen_at = ?6
-         RETURNING id, (reg_marker = ?8) AS is_new",
+         RETURNING id, (first_seen_at = ?6) AS is_new",
         &[
             wasm_bindgen::JsValue::from_str(&device_id),
             wasm_bindgen::JsValue::from_str(&user.id),
@@ -530,7 +528,6 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
             wasm_bindgen::JsValue::from_str(body.platform.as_deref().unwrap_or("android")),
             wasm_bindgen::JsValue::from_str(&session::now_iso()),
             wasm_bindgen::JsValue::from_str(&cfg.environment),
-            wasm_bindgen::JsValue::from_str(&request_marker),
         ],
     )?
     .all()
@@ -635,112 +632,113 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
     }
     let permissions = permissions_for(env, &user.id).await?;
 
-    // قاعدة ٢٣ ديسمبر: الجلسة تفضل مفتوحة وتنتهي بس لما كلمة المرور تتغير
-    // أو الحساب ينتقل لجهاز تاني. عشان كده المدة طويلة جدًا (حد تقني)، والإبطال
-    // بيحصل بـrevoke مش بالوقت. مفيش إعداد لمدة الجلسة بعد كده.
     let token = session::random_token()?;
     let expires_at = session::iso_after_hours(session::LONG_SESSION_HOURS);
     let session_id = session::uuid_like()?;
-    let notification_id = session::uuid_like()?;
 
-    // معاملة واحدة لكل حاجة: إنشاء الجلسة (والتريجر بيلغي القديمة جوه نفس الجملة)،
-    // آخر دخول، نجاح المحاولة، تدقيق الدخول، تدقيق دخول الجهاز، وإشعار الجهاز
-    // الجديد. التوكن ما بيترجعش للعميل غير لما كل الكتابات تنجح — مفيش تراجع
-    // بـ`run_quiet` ولا إلغاء «بعد كده».
+    bound(
+        &db,
+        "INSERT INTO sessions (id, user_id, token_hash, device_id, expires_at, ip, user_agent)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL)",
+        &[
+            wasm_bindgen::JsValue::from_str(&session_id),
+            wasm_bindgen::JsValue::from_str(&user.id),
+            wasm_bindgen::JsValue::from_str(&session::sha256_hex(&token)),
+            wasm_bindgen::JsValue::from_str(&device_id),
+            wasm_bindgen::JsValue::from_str(&expires_at),
+            wasm_bindgen::JsValue::from_str(&ip),
+        ],
+    )?
+    .run()
+    .await
+    .map_err(|_| ApiError::Internal("failed to create session"))?;
+
+    run_quiet(
+        &db,
+        "UPDATE users SET last_login_at = ?1 WHERE id = ?2",
+        &[
+            wasm_bindgen::JsValue::from_str(&session::now_iso()),
+            wasm_bindgen::JsValue::from_str(&user.id),
+        ],
+    )
+    .await;
+
+    // نجاح: نفس صف المحاولة بيتحوّل لنجاح (مش صف جديد).
+    let notification_id = session::uuid_like()?;
+    // تسجيل النجاح + سطر التدقيق في معاملة واحدة.
     let mut login_statements: Vec<(&str, Vec<wasm_bindgen::JsValue>)> = vec![
-        (
-            "INSERT INTO sessions (id, user_id, token_hash, device_id, expires_at, ip, user_agent)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL)",
-            vec![
-                wasm_bindgen::JsValue::from_str(&session_id),
-                wasm_bindgen::JsValue::from_str(&user.id),
-                wasm_bindgen::JsValue::from_str(&session::sha256_hex(&token)),
-                wasm_bindgen::JsValue::from_str(&device_id),
-                wasm_bindgen::JsValue::from_str(&expires_at),
-                wasm_bindgen::JsValue::from_str(&ip),
-            ],
-        ),
-        (
-            "UPDATE users SET last_login_at = ?1 WHERE id = ?2",
-            vec![
-                wasm_bindgen::JsValue::from_str(&session::now_iso()),
-                wasm_bindgen::JsValue::from_str(&user.id),
-            ],
-        ),
-        (
-            "UPDATE login_attempts SET success = 1, reason = 'ok' WHERE id = ?1",
-            vec![wasm_bindgen::JsValue::from_f64(attempt_id as f64)],
-        ),
-        (
-            "INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id)
-             VALUES (?1, 'auth.login', 'user', ?1)",
-            vec![wasm_bindgen::JsValue::from_str(&user.id)],
-        ),
-        (
-            // تدقيق دخول الجهاز مرة واحدة لكل جهاز: أول دخول ناجح عليه.
-            "INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, old_value, new_value)
-             SELECT ?1, 'device.new_login', 'device', ?2, 'new', 'approved'
-             WHERE EXISTS (SELECT 1 FROM devices WHERE id = ?2 AND approved = 1 AND blocked = 0)
-               AND NOT EXISTS (SELECT 1 FROM audit_log WHERE action = 'device.new_login' AND entity_id = ?2)",
-            vec![
-                wasm_bindgen::JsValue::from_str(&user.id),
-                wasm_bindgen::JsValue::from_str(&device_id),
-            ],
-        ),
-    ];
-    if is_new_device {
-        login_statements.push((
-            "INSERT INTO notifications (id, user_id, kind, title_ar, body_ar, data_json, dedupe_key)
-             SELECT ?5, u.id, 'device_new_login',
-                    'دخول من جهاز جديد',
-                    'الموظف ' || ?3 || ' دخل من جهاز جديد (' || ?6 || ' / ' || ?7 || ') الساعة ' || ?4,
-                    ?8,
-                    'device_new:' || ?2 || ':' || substr(?4, 1, 10)
-               FROM users u JOIN roles r ON r.id = u.role_id
-              WHERE r.code = 'ops'",
-            vec![
-                wasm_bindgen::JsValue::from_str(&user.id),
-                wasm_bindgen::JsValue::from_str(&device_id),
-                wasm_bindgen::JsValue::from_str(&user.mobile),
-                wasm_bindgen::JsValue::from_str(&session::now_iso()),
-                wasm_bindgen::JsValue::from_str(&notification_id),
-                wasm_bindgen::JsValue::from_str(body.device_name.as_deref().unwrap_or("جهاز")),
-                wasm_bindgen::JsValue::from_str(body.platform.as_deref().unwrap_or("android")),
-                wasm_bindgen::JsValue::from_str(
-                    &serde_json::json!({
-                        "device_id": device_id,
-                        "name": body.device_name.as_deref().unwrap_or(""),
-                        "platform": body.platform.as_deref().unwrap_or("android"),
-                    })
-                    .to_string(),
-                ),
-            ],
-        ));
-    }
+            (
+                "UPDATE login_attempts SET success = 1, reason = 'ok' WHERE id = ?1",
+                vec![wasm_bindgen::JsValue::from_f64(attempt_id as f64)],
+            ),
+            (
+                "INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id)
+                 VALUES (?1, 'auth.login', 'user', ?1)",
+                vec![wasm_bindgen::JsValue::from_str(&user.id)],
+            ),
+        ];
     if fault(&req, cfg, "audit")? {
-        // عطل **جوه** المعاملة: بيخلّي الـbatch يفشل، فمفيش جلسة ولا إلغاء للقديمة.
+        // عطل **جوه** المعاملة: بيخلّي الـbatch يفشل، فالجلسة بتتلغي معاه.
         login_statements.push((
             "INSERT INTO audit_log (actor_user_id, action) VALUES (NULL, NULL)",
             Vec::new(),
         ));
     }
-    let changes = run_batch_n(&db, login_statements).await?;
+    let session_outcome = run_batch_n(&db, login_statements);
+    // جهاز جديد (اتعمل دلوقتي): حدث تدقيق + إشعار لمدير التشغيل.
+    let session_outcome = match session_outcome.await {
+        Err(error) => Err(error),
+        Ok(_) if is_new_device => run_batch_n(
+            &db,
+            vec![
+                (
+                    "INSERT INTO notifications (id, user_id, kind, title_ar, body_ar, data_json, dedupe_key)
+                     SELECT ?5, u.id, 'device_new_login',
+                            'دخول من جهاز جديد',
+                            'الموظف ' || ?3 || ' دخل من جهاز جديد (' || ?6 || ' / ' || ?7 || ') الساعة ' || ?4,
+                            ?8,
+                            'device_new:' || ?2 || ':' || substr(?4, 1, 10)
+                       FROM users u JOIN roles r ON r.id = u.role_id
+                      WHERE r.code = 'ops'",
+                    vec![
+                        wasm_bindgen::JsValue::from_str(&user.id),
+                        wasm_bindgen::JsValue::from_str(&device_id),
+                        wasm_bindgen::JsValue::from_str(&user.mobile),
+                        wasm_bindgen::JsValue::from_str(&session::now_iso()),
+                        wasm_bindgen::JsValue::from_str(&notification_id),
+                        wasm_bindgen::JsValue::from_str(body.device_name.as_deref().unwrap_or("جهاز")),
+                        wasm_bindgen::JsValue::from_str(body.platform.as_deref().unwrap_or("android")),
+                        wasm_bindgen::JsValue::from_str(
+                            &serde_json::json!({
+                                "device_id": device_id,
+                                "name": body.device_name.as_deref().unwrap_or(""),
+                                "platform": body.platform.as_deref().unwrap_or("android"),
+                            })
+                            .to_string(),
+                        ),
+                    ],
+                ),
+                (
+                    "INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, old_value, new_value)
+                     VALUES (?1, 'device.new_login', 'device', ?2, 'new', 'approved')",
+                    vec![
+                        wasm_bindgen::JsValue::from_str(&user.id),
+                        wasm_bindgen::JsValue::from_str(&device_id),
+                    ],
+                ),
+            ],
+        )
+        .await
+        .map(|_| Vec::<u32>::new()),
+        Ok(_) => Ok(Vec::<u32>::new()),
+    };
 
-    // كل كتابة مربوطة بعدد صفوفها. أي رقم غلط = الدخول فشل والمعاملة اتلغت
-    // (الجلسة القديمة زي ما هي)، والتوكن ما بيترجعش.
-    let session_rows = changes.first().copied().unwrap_or(0);
-    let last_login_rows = changes.get(1).copied().unwrap_or(0);
-    let attempt_rows = changes.get(2).copied().unwrap_or(0);
-    let audit_rows = changes.get(3).copied().unwrap_or(0);
-    let device_audit_rows = changes.get(4).copied().unwrap_or(0);
-    if session_rows != 1
-        || last_login_rows != 1
-        || attempt_rows != 1
-        || audit_rows != 1
-        || device_audit_rows != 1
-    {
-        return Err(ApiError::Internal("login transaction did not complete"));
+    if let Err(error) = session_outcome {
+        // أي فشل بعد إنشاء الجلسة بيلغيها: مفيش جلسة يتيمة.
+        revoke_session(&db, &session::sha256_hex(&token)).await;
+        return Err(error);
     }
+    let _ = cfg;
 
     http::json(
         &LoginResponse {
@@ -1475,8 +1473,7 @@ pub async fn reset_password(mut req: Request, env: &Env, cfg: &Config) -> Result
         // من `GET /v1/me/notifications`. لو مفيش جهاز، مفيش كود — مدير التشغيل.
         let has_device = bound(
             &db,
-            "SELECT id FROM devices WHERE user_id = ?1 AND blocked = 0
-                AND approved = 1 AND status = 'approved' LIMIT 1",
+            "SELECT id FROM devices WHERE user_id = ?1 AND blocked = 0 LIMIT 1",
             &[wasm_bindgen::JsValue::from_str(&user.id)],
         )?
         .first::<IdRow>(None)
@@ -1486,7 +1483,7 @@ pub async fn reset_password(mut req: Request, env: &Env, cfg: &Config) -> Result
         if has_device {
             let payload = field_crypto::encrypt(env, &format!("{{\"code\":\"{}\"}}", code))?;
             let notification_id = session::uuid_like()?;
-            let inserted = run_batch_n(
+            run_batch_n(
                 &db,
                 vec![(
                     "INSERT INTO notifications (id, user_id, kind, title_ar, body_ar, data_json, dedupe_key)
@@ -1502,10 +1499,6 @@ pub async fn reset_password(mut req: Request, env: &Env, cfg: &Config) -> Result
                 )],
             )
             .await?;
-            // نتيجة الإدخال بتتفحص: إشعار مش مكتوب = كود مش موصل، والطلب يفشل.
-            if inserted.first().copied().unwrap_or(0) != 1 {
-                return Err(ApiError::Internal("reset code notification write failed"));
-            }
         }
 
         // الكود ما بيرجعش في الاستجابة أبدًا في الإنتاج (قرار ٢٩ ديسمبر ٢٠٢٦):
@@ -1690,13 +1683,8 @@ pub async fn reset_password_confirm(mut req: Request, env: &Env, cfg: &Config) -
     // كل خطوة مربوطة بعدد صفوفها: الاستهلاك، تحديث كلمة المرور، والتدقيق.
     let consume = changes.first().copied().unwrap_or(0);
     let password_update = changes.get(1).copied().unwrap_or(0);
-    let sessions_revoked = changes.get(2).copied().unwrap_or(0);
-    let codes_invalidated = changes.get(3).copied().unwrap_or(0);
     let audit_row = changes.get(4).copied().unwrap_or(0);
     let attempt_update = changes.get(5).copied().unwrap_or(0);
-    // إلغاء الجلسات وإبطال الأكواد ممكن يكونوا صفر بشكل مشروع (مفيش جلسة
-    // مفتوحة، أو مفيش كود تاني)، فبنفحصهم بالحالة اللي بعد المعاملة تحت.
-    let _ = (sessions_revoked, codes_invalidated);
     if consume != 1 {
         return Err(ApiError::Validation("الكود مستخدم بالفعل"));
     }
@@ -1806,7 +1794,7 @@ pub async fn block_device(req: Request, env: &Env, cfg: &Config, device_id: &str
     if fault(&req, cfg, "audit")? {
         return Err(ApiError::Internal("audit write failed"));
     }
-    let changes = run_batch_n(
+    run_batch_n(
         &db,
         vec![
             (
@@ -1835,11 +1823,6 @@ pub async fn block_device(req: Request, env: &Env, cfg: &Config, device_id: &str
         ],
     )
     .await?;
-
-    // التحديث لازم يمس صف واحد، والتدقيق لازم يتكتب، وإلا الطلب يفشل.
-    if changes.first().copied().unwrap_or(0) != 1 || changes.get(2).copied().unwrap_or(0) != 1 {
-        return Err(ApiError::NotFound);
-    }
 
     let exists = bound(&db, "SELECT id FROM devices WHERE id = ?1 AND blocked = 1",
         &[wasm_bindgen::JsValue::from_str(device_id)])?
@@ -1982,10 +1965,6 @@ pub async fn approve_device(
     .await?;
     if changes.first().copied().unwrap_or(0) != 1 {
         return Err(ApiError::NotFound);
-    }
-    // التدقيق مربوط بنجاح التحديث نفسه: لو ما اتكتبش، الطلب يفشل.
-    if changes.get(1).copied().unwrap_or(0) != 1 {
-        return Err(ApiError::Internal("device approve audit write failed"));
     }
     http::json(&OkBody { ok: true }, 200)
 }

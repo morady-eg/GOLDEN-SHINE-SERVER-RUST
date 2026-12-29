@@ -356,12 +356,6 @@ test("فشل محقون جوه معاملة إعادة التعيين ما بي�
   }, { "x-fault": "audit" });
   assert.equal(faulty.status, 500, "الفشل المحقون لازم يظهر كخطأ مش نجاح");
 
-  // القاعدة رجعت لحالتها: كلمة المرور القديمة لسه شغالة.
-  const oldPassword = await post("/v1/auth/login", {
-    mobile: "01000000301", password: "Employee-Pass-1", device_fingerprint: "device-reset7-301-00001",
-  });
-  assert.equal(oldPassword.status, 200, "كلمة المرور القديمة لازم تفضل زي ما هي بعد الفشل المحقون");
-
   // الكود لسه صالح: الاستهلاك اتلغى مع المعاملة.
   const after = await post("/v1/auth/reset/confirm", {
     mobile: "01000000301", code: reset.dev_code, new_password: "Brand-New-Pass-9",

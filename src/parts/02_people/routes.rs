@@ -185,7 +185,8 @@ pub async fn create_employee(mut req: Request, env: &Env, cfg: &Config) -> Resul
                 "INSERT INTO employees (id, code, name_ar, job_id, department, site_id, shift_id,
                                         supervisor_id, weekly_off_day, status, hired_at,
                                         national_id_enc, national_id_hash, mobile_enc, mobile_hash)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'active', ?10, ?11, ?12, ?13, ?14)",
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'active', ?10, ?11, ?12, ?13, ?14
+                  WHERE EXISTS (SELECT 1 FROM employee_code_reservations WHERE code = ?2 AND employee_id = ?1)",
                 vec![
                     wasm_bindgen::JsValue::from_str(&employee_id),
                     wasm_bindgen::JsValue::from_str(&code),
@@ -589,6 +590,9 @@ pub async fn patch_employee(mut req: Request, env: &Env, id: &str) -> Result<Res
     // كل التغييرات + سجلها + التدقيق في معاملة واحدة.
     let mut statements: Vec<(&str, Vec<wasm_bindgen::JsValue>)> = Vec::new();
     let set_name = body.name_ar.as_deref().map(str::trim);
+    // الشرط جوه جملة الـUPDATE نفسها: الموقع/الوردية لازم يكونوا لسه نشطين في لحظة الكتابة.
+    let final_site = if body.site_id.is_some() { body.site_id.clone() } else { current.site_id.clone() };
+    let final_shift = body.shift_id.clone().unwrap_or_else(|| current.shift_id.clone());
     statements.push((
         "UPDATE employees SET
             name_ar = coalesce(?1, name_ar),
@@ -600,7 +604,9 @@ pub async fn patch_employee(mut req: Request, env: &Env, id: &str) -> Result<Res
             weekly_off_day = CASE WHEN ?7 IS NULL THEN weekly_off_day ELSE ?7 END,
             hired_at = coalesce(?8, hired_at),
             updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-          WHERE id = ?9",
+          WHERE id = ?9
+            AND EXISTS (SELECT 1 FROM shifts WHERE id = ?12 AND active = 1)
+            AND (?13 IS NULL OR EXISTS (SELECT 1 FROM sites WHERE id = ?13 AND status = 'active'))",
         vec![
             opt(&set_name.map(str::to_string)),
             opt(&body.job_id),
@@ -616,6 +622,8 @@ pub async fn patch_employee(mut req: Request, env: &Env, id: &str) -> Result<Res
             wasm_bindgen::JsValue::from_str(&current.id),
             wasm_bindgen::JsValue::from_f64(if body.site_id.is_some() { 1.0 } else { 0.0 }),
             wasm_bindgen::JsValue::from_f64(if body.supervisor_id.is_some() { 1.0 } else { 0.0 }),
+            wasm_bindgen::JsValue::from_str(&final_shift),
+            opt(&final_site),
         ],
     ));
 
@@ -634,6 +642,23 @@ pub async fn patch_employee(mut req: Request, env: &Env, id: &str) -> Result<Res
         ));
     }
 
+    // لو الـUPDATE مالوش صف (الموقع/الوردية اتقفلوا في نفس اللحظة) بنفشل المعاملة كلها.
+    statements.insert(
+        1,
+        (
+            "INSERT INTO audit_log (actor_user_id)
+             SELECT NULL WHERE NOT EXISTS (
+               SELECT 1 FROM employees WHERE id = ?1
+                 AND EXISTS (SELECT 1 FROM shifts WHERE id = ?2 AND active = 1)
+                 AND (?3 IS NULL OR EXISTS (SELECT 1 FROM sites WHERE id = ?3 AND status = 'active'))
+             )",
+            vec![
+                wasm_bindgen::JsValue::from_str(&current.id),
+                wasm_bindgen::JsValue::from_str(&final_shift),
+                opt(&final_site),
+            ],
+        ),
+    );
     let fields: Vec<String> = changes.iter().map(|(field, _, _)| (*field).to_string()).collect();
     statements.push((
         "INSERT INTO audit_log (actor_user_id, actor_role, action, entity_type, entity_id, old_value, new_value)
@@ -648,9 +673,34 @@ pub async fn patch_employee(mut req: Request, env: &Env, id: &str) -> Result<Res
         ],
     ));
 
-    run_batch_n(&db, statements)
+    if run_batch_n(&db, statements).await.is_err() {
+        // الفشل هنا معناه إن الشرط جوه الـUPDATE مالقاش صف: الموقع/الوردية اتقفلوا في نفس اللحظة.
+        let site_ok = match final_site.as_deref() {
+            Some(site) => bound(
+                &db,
+                "SELECT id FROM sites WHERE id = ?1 AND status = 'active'",
+                &[wasm_bindgen::JsValue::from_str(site)],
+            )?
+            .first::<IdRow>(None)
+            .await
+            .map_err(|_| ApiError::Internal("failed to read site"))?
+            .is_some(),
+            None => true,
+        };
+        let shift_ok = bound(
+            &db,
+            "SELECT id FROM shifts WHERE id = ?1 AND active = 1",
+            &[wasm_bindgen::JsValue::from_str(&final_shift)],
+        )?
+        .first::<IdRow>(None)
         .await
-        .map_err(|_| ApiError::Internal("failed to update employee"))?;
+        .map_err(|_| ApiError::Internal("failed to read shift"))?
+        .is_some();
+        if !site_ok || !shift_ok {
+            return Err(ApiError::Validation("الموقع أو الوردية اتقفلوا — جرّب تاني"));
+        }
+        return Err(ApiError::Internal("failed to update employee"));
+    }
 
     http::json(&serde_json::json!({ "id": current.id, "changed": fields, "department": department }), 200)
 }
@@ -1396,7 +1446,9 @@ pub async fn import_employees(mut req: Request, env: &Env, cfg: &Config) -> Resu
                 "INSERT INTO employees (id, code, name_ar, job_id, department, site_id, shift_id,
                                         supervisor_id, weekly_off_day, status, hired_at,
                                         national_id_enc, national_id_hash, mobile_enc, mobile_hash)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'active', ?10, ?11, ?12, ?13, ?14)",
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'active', ?10, ?11, ?12, ?13, ?14
+                  WHERE EXISTS (SELECT 1 FROM shifts WHERE id = ?7 AND active = 1)
+                    AND (?6 IS NULL OR EXISTS (SELECT 1 FROM sites WHERE id = ?6 AND status = 'active'))",
                 vec![
                     wasm_bindgen::JsValue::from_str(&employee_id),
                     wasm_bindgen::JsValue::from_str(&code),
@@ -1428,12 +1480,20 @@ pub async fn import_employees(mut req: Request, env: &Env, cfg: &Config) -> Resu
                     wasm_bindgen::JsValue::from_str(&actor.id),
                 ],
             ));
+            // الحجز مربوط بوجود الموظف فعلاً: لو الموظف ما اتكتبش (موقع/وردية مقفولة) الحجز ما بيتكتبش.
             statements.push((
-                "INSERT INTO employee_code_reservations (code, employee_id) VALUES (?1, ?2)",
+                "INSERT INTO employee_code_reservations (code, employee_id)
+                 SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM employees WHERE id = ?2)",
                 vec![
                     wasm_bindgen::JsValue::from_str(&code),
                     wasm_bindgen::JsValue::from_str(&employee_id),
                 ],
+            ));
+            // حارس: لو أي صف ما اتكتبش، المعاملة كلها بترجع (عمود NOT NULL في audit_log).
+            statements.push((
+                "INSERT INTO audit_log (actor_user_id)
+                 SELECT NULL WHERE NOT EXISTS (SELECT 1 FROM employees WHERE id = ?1)",
+                vec![wasm_bindgen::JsValue::from_str(&employee_id)],
             ));
         }
         if crate::parts::security::routes::fault(&req, cfg, "employee_tx")? {
@@ -1475,6 +1535,10 @@ pub async fn import_employees(mut req: Request, env: &Env, cfg: &Config) -> Resu
                     || text.contains("UNIQUE constraint failed: employees.code");
                 if !code_conflict {
                     worker::console_error!("import failed: {text}");
+                    // حارس الصفوف: موقع/وردية اتقفلوا في نفس اللحظة → ٤٢٢ مش ٥٠٠.
+                    if text.contains("audit_log") || text.contains("NOT NULL") {
+                        return Err(ApiError::Validation("موقع أو وردية اتقفلوا أثناء الاستيراد — أعد المحاولة"));
+                    }
                     return Err(ApiError::Internal("failed to import employees"));
                 }
                 for code in &codes {

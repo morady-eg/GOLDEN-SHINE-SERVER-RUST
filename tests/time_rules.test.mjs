@@ -326,3 +326,70 @@ test("بند ١٩: إنشاء موظف وقفل الموقع في نفس الل�
     assert.equal(employee.site_id, null, `الموظف اتعلق بموقع مقفول: ${employee.site_id}`);
   }
 });
+
+test("بند ٢٠: ٤٢٢ في الإنشاء والاستيراد مابيسيبش أي كتابة", async () => {
+  const headers = { authorization: `Bearer ${await opsToken()}` };
+  const closedSite = await (await post("/v1/sites", site("موقع رفض ٣٠٢٤"), headers)).json();
+  await post(`/v1/sites/${closedSite.id}/close`, { reason: "قفل قبل الاختبار" }, headers);
+
+  const created = await post("/v1/employees", {
+    name_ar: "موظف مرفوض", mobile: "01000033024", national_id: "29001011233024",
+    job_id: JOB, shift_id: SHIFT, hired_at: "2026-12-01", site_id: closedSite.id,
+  }, headers);
+  assert.equal(created.status, 422, `الإنشاء على موقع مقفول لازم ٤٢٢: ${created.status}`);
+
+  const imported = await post("/v1/employees/import", {
+    rows: [
+      { name_ar: "استيراد مرفوض أ", mobile: "01000033025", national_id: "29001011233025", job: JOB, shift: SHIFT, hired_at: "2026-12-01", site: closedSite.id },
+      { name_ar: "استيراد مرفوض ب", mobile: "01000033026", national_id: "29001011233026", job: JOB, shift: SHIFT, hired_at: "2026-12-01", site: closedSite.id },
+    ],
+  }, headers);
+  assert.equal(imported.status, 422, `الاستيراد على موقع مقفول لازم ٤٢٢: ${imported.status}`);
+
+  const detail = await (await get(`/v1/sites/${closedSite.id}`, headers)).json();
+  assert.equal(detail.employees.length, 0, `مفيش موظف اتكتب على الموقع المقفول: ${detail.employees.length}`);
+});
+
+test("بند ٢٠: تعديل الموظف وقفل موقعه في نفس اللحظة — مفيش كتابة على موقع مقفول", async () => {
+  const headers = { authorization: `Bearer ${await opsToken()}` };
+  const target = await (await post("/v1/sites", site("موقع سباق تعديل ٣٠٢٧"), headers)).json();
+  const employee = await (await post("/v1/employees", {
+    name_ar: "موظف سباق تعديل", mobile: "01000033027", national_id: "29001011233027",
+    job_id: JOB, shift_id: SHIFT, hired_at: "2026-12-01",
+  }, headers)).json();
+
+  const [patched, closed] = await Promise.all([
+    patch(`/v1/employees/${employee.id}`, { site_id: target.id }, headers),
+    post(`/v1/sites/${target.id}/close`, { reason: "قفل متزامن" }, headers),
+  ]);
+  assert.ok([200, 422].includes(patched.status), `التعديل: ${patched.status}`);
+  assert.ok([200, 409].includes(closed.status), `القفل: ${closed.status}`);
+
+  const after = await (await get(`/v1/employees/${employee.id}`, headers)).json();
+  if (after.site_id !== null) {
+    const siteNow = await (await get(`/v1/sites/${after.site_id}`, headers)).json();
+    assert.notEqual(siteNow.status, "closed", "الموظف اتعلق بموقع مقفول");
+  }
+});
+
+test("بند ٢٠: قفل وردية وإنشاء موظف عليها في نفس اللحظة", async () => {
+  const headers = { authorization: `Bearer ${await opsToken()}` };
+  const shift = await (await post("/v1/shifts", { name_ar: "وردية سباق ٣٠٢٨", start_time: "14:00", duration_min: 480 }, headers)).json();
+
+  const [created, locked] = await Promise.all([
+    post("/v1/employees", {
+      name_ar: "موظف سباق وردية", mobile: "01000033028", national_id: "29001011233028",
+      job_id: JOB, shift_id: shift.id, hired_at: "2026-12-01",
+    }, headers),
+    patch(`/v1/shifts/${shift.id}`, { active: false }, headers),
+  ]);
+  assert.ok([201, 422].includes(created.status), `الإنشاء: ${created.status}`);
+  assert.ok([200, 409].includes(locked.status), `القفل: ${locked.status}`);
+
+  if (created.status === 201 && locked.status === 200) {
+    // لو الوردية اتقفلت بعد الإنشاء، يبقى الإنشاء كان الأول — مقبول.
+    const shiftNow = await (await get("/v1/shifts", headers)).json();
+    const row = shiftNow.shifts.find((item) => item.id === shift.id);
+    assert.equal(row.active, 0, "الوردية لازم تكون مقفولة");
+  }
+});

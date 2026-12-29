@@ -609,18 +609,11 @@ pub async fn close_site(mut req: Request, env: &Env, id: &str) -> Result<Respons
         "employees_without_site": moved,
     })
     .to_string();
-    let changes = run_batch_n(
+    let result = run_batch_n(
         &db,
         vec![
-            (
-                "DELETE FROM site_supervisors WHERE site_id = ?1",
-                vec![wasm_bindgen::JsValue::from_str(id)],
-            ),
-            (
-                "UPDATE employees SET site_id = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-                  WHERE site_id = ?1",
-                vec![wasm_bindgen::JsValue::from_str(id)],
-            ),
+            // القفل الأول وبشرط الحالة، وبعده حارس بيفشل المعاملة لو القفل ما حصلش —
+            // فمفيش حذف مشرفين ولا تصفير مواقع قبل التأكد.
             (
                 "UPDATE sites SET status = 'closed', closed_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
                         closed_reason = ?1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
@@ -629,6 +622,20 @@ pub async fn close_site(mut req: Request, env: &Env, id: &str) -> Result<Respons
                     wasm_bindgen::JsValue::from_str(&reason),
                     wasm_bindgen::JsValue::from_str(id),
                 ],
+            ),
+            (
+                "INSERT INTO audit_log (actor_user_id)
+                 SELECT NULL WHERE NOT EXISTS (SELECT 1 FROM sites WHERE id = ?1 AND status = 'closed')",
+                vec![wasm_bindgen::JsValue::from_str(id)],
+            ),
+            (
+                "DELETE FROM site_supervisors WHERE site_id = ?1",
+                vec![wasm_bindgen::JsValue::from_str(id)],
+            ),
+            (
+                "UPDATE employees SET site_id = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+                  WHERE site_id = ?1",
+                vec![wasm_bindgen::JsValue::from_str(id)],
             ),
             audit(
                 &actor,
@@ -640,11 +647,11 @@ pub async fn close_site(mut req: Request, env: &Env, id: &str) -> Result<Respons
             ),
         ],
     )
-    .await?;
-    // الفحص والكتابة في جملة واحدة: لو حد قفل الموقع في نفس اللحظة، الصف مش هيتحدث.
-    if changes.get(2).copied().unwrap_or(0) == 0 {
+    .await;
+    if result.is_err() {
         return Err(ApiError::Conflict("الموقع مقفول بالفعل"));
     }
+
 
     http::json(
         &serde_json::json!({
@@ -1020,25 +1027,8 @@ pub async fn update_shift(mut req: Request, env: &Env, id: &str) -> Result<Respo
         }
         None => current.active,
     };
-    // قفل الوردية وفيه موظفين نشطين عليها = 409 بعددهم (مش رفض صامت).
-    if current.active == 1 && active == 0 {
-        let busy = bound(
-            &db,
-            "SELECT count(*) AS c FROM employees WHERE shift_id = ?1 AND status = 'active'",
-            &[wasm_bindgen::JsValue::from_str(id)],
-        )?
-        .first::<CountRow>(None)
-        .await
-        .map_err(|_| ApiError::Internal("failed to count employees on shift"))?
-        .map(|row| row.c)
-        .unwrap_or(0);
-        if busy > 0 {
-            worker::console_log!("shift {id} still has {busy} active employees");
-            return Err(ApiError::Conflict(
-                "فيه موظفين نشطين على الوردية دي — انقلهم قبل ما تقفلها",
-            ));
-        }
-    }
+    // قفل الوردية: الشرط جوه جملة الـUPDATE نفسها (ذرّي)، ومش بنقفلها وفيه موظفين نشطين عليها.
+    let locking = current.active == 1 && active == 0;
 
     let clash = bound(
         &db,
@@ -1069,13 +1059,15 @@ pub async fn update_shift(mut req: Request, env: &Env, id: &str) -> Result<Respo
         "active": active,
     })
     .to_string();
-    run_batch_n(
+    let result = run_batch_n(
         &db,
         vec![
             (
                 "UPDATE shifts SET name_ar = ?1, start_time = ?2, duration_min = ?3, active = ?4,
                         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-                  WHERE id = ?5",
+                  WHERE id = ?5
+                    AND (?4 = 1 OR NOT EXISTS (
+                          SELECT 1 FROM employees WHERE shift_id = ?5 AND status = 'active'))",
                 vec![
                     wasm_bindgen::JsValue::from_str(&name),
                     wasm_bindgen::JsValue::from_str(&start_time),
@@ -1084,10 +1076,39 @@ pub async fn update_shift(mut req: Request, env: &Env, id: &str) -> Result<Respo
                     wasm_bindgen::JsValue::from_str(id),
                 ],
             ),
+            // حارس: طلبنا القفل (active = 0) وفيه موظفين نشطين → المعاملة كلها ترجع.
+            (
+                "INSERT INTO audit_log (actor_user_id)
+                 SELECT NULL WHERE ?1 = 0
+                   AND EXISTS (SELECT 1 FROM employees WHERE shift_id = ?2 AND status = 'active')",
+                vec![
+                    wasm_bindgen::JsValue::from_f64(active as f64),
+                    wasm_bindgen::JsValue::from_str(id),
+                ],
+            ),
             audit(&actor, "shift.updated", "shifts", id, Some(old), Some(new)),
         ],
     )
-    .await?;
+    .await;
+    if result.is_err() {
+        if locking {
+            let busy = bound(
+                &db,
+                "SELECT count(*) AS c FROM employees WHERE shift_id = ?1 AND status = 'active'",
+                &[wasm_bindgen::JsValue::from_str(id)],
+            )?
+            .first::<CountRow>(None)
+            .await
+            .map_err(|_| ApiError::Internal("failed to count employees on shift"))?
+            .map(|row| row.c)
+            .unwrap_or(0);
+            worker::console_log!("shift {id} still has {busy} active employees");
+            return Err(ApiError::Conflict(
+                "فيه موظفين نشطين على الوردية دي — انقلهم قبل ما تقفلها",
+            ));
+        }
+        return Err(ApiError::Internal("failed to update shift"));
+    }
 
     http::json(
         &serde_json::json!({

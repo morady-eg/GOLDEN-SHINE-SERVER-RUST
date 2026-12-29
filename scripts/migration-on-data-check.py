@@ -101,6 +101,13 @@ def pre_target(conn, target):
         conn.execute(
             "INSERT INTO site_group_members (group_id, site_id) VALUES ('88888888-8888-4888-8888-888888888888', '22222222-2222-4222-8222-222222222222')"
         )
+        # المجموعة (ب) استثناءاتها أحدث، فهي اللي بتحكم القواعد فعليًا — لازم هي اللي تفضل.
+        conn.execute(
+            "INSERT INTO rule_overrides (scope_type, scope_id, field, value_int, updated_at) VALUES ('group', '77777777-7777-4777-8777-777777777777', 'grace_minutes', 9, '2026-12-01T00:00:00.000Z')"
+        )
+        conn.execute(
+            "INSERT INTO rule_overrides (scope_type, scope_id, field, value_int, updated_at) VALUES ('group', '88888888-8888-4888-8888-888888888888', 'grace_minutes', 4, '2026-12-02T00:00:00.000Z')"
+        )
         conn.commit()
 
 
@@ -164,6 +171,16 @@ def main():
             problems.append(f"لسه فيه موقع في أكتر من مجموعة بعد الترحيل: {duplicates}")
         if members != 1:
             problems.append(f"عدد العضويات بعد التنظيف {members} (المطلوب 1)")
+        kept = conn.execute("SELECT group_id FROM site_group_members").fetchone()
+        if not kept or kept[0] != "88888888-8888-4888-8888-888888888888":
+            problems.append(f"التنظيف احتفظ بمجموعة مش اللي بتغلب: {kept}")
+        effective = conn.execute(
+            """SELECT o.value_int FROM rule_overrides o
+                WHERE o.scope_type = 'group' AND o.scope_id = '88888888-8888-4888-8888-888888888888'
+                  AND o.field = 'grace_minutes'"""
+        ).fetchone()
+        if not effective or effective[0] != 4:
+            problems.append(f"قيمة القواعد الفعلية اتغيرت: {effective}")
 
     if problems:
         for problem in problems:

@@ -54,6 +54,18 @@ async fn hash_selftest(req: &Request, env: &Env, cfg: &Config) -> Result<Respons
     crate::http::json(&report, 200)
 }
 
+/// `/v1/employees/<id>/<action>` — (المعرّف، الفعل) لو المسار بالشكل ده.
+fn employee_action(path: &str) -> Option<(&'static str, String)> {
+    let rest = path.strip_prefix("/v1/employees/")?;
+    let (id, action) = rest.split_once('/')?;
+    let action = match action {
+        "status" => "status",
+        "salary" => "salary",
+        _ => return None,
+    };
+    Some((action, id.to_string()))
+}
+
 /// `/v1/employees/<id>` — معرّف الموظف لو المسار بالشكل ده بالظبط.
 fn employee_id(path: &str) -> Option<String> {
     let rest = path.strip_prefix("/v1/employees/")?;
@@ -111,7 +123,8 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         | "/v1/users"
         | "/v1/employees" => &["POST"],
         "/v1/me/permissions" | "/v1/me/notifications" => &["GET"],
-        _ if employee_id(&path).is_some() => &["GET"],
+        _ if employee_id(&path).is_some() => &["GET", "PATCH"],
+        _ if employee_action(&path).is_some() => &["POST"],
         _ if is_user_action(&path, "block") || is_user_action(&path, "unblock") => &["POST"],
         _ if is_user_action(&path, "permissions") => &["PUT"],
         _ if is_user_action(&path, "reset-password") => &["POST"],
@@ -155,7 +168,16 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
             let id = employee_id(&path).unwrap_or_default();
             match method_name(&req.method()) {
                 "GET" => crate::parts::people::routes::get_employee(&req, env, &id).await,
-                _ => Err(ApiError::MethodNotAllowed(&["GET"])),
+                "PATCH" => crate::parts::people::routes::patch_employee(req, env, &id).await,
+                _ => Err(ApiError::MethodNotAllowed(&["GET", "PATCH"])),
+            }
+        }
+        _ if employee_action(&path).is_some() => {
+            let (action, id) = employee_action(&path).unwrap_or_default();
+            match action {
+                "status" => crate::parts::people::routes::set_employee_status(req, env, &id).await,
+                "salary" => crate::parts::people::routes::set_salary(req, env, &id).await,
+                _ => Err(ApiError::NotFound),
             }
         }
         _ => match user_action(&path) {

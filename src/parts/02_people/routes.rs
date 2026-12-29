@@ -378,3 +378,423 @@ async fn count(db: &worker::D1Database, sql: &str, id: &str) -> Result<i64, ApiE
         .map_err(|_| ApiError::Internal("failed to count rows"))?;
     Ok(row.map(|value| value.c).unwrap_or(0))
 }
+
+// ---------------------------------------------------------------------------
+// بند ٦: تعديل الملف (PATCH) + سجل التغييرات + التدقيق
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct PatchBody {
+    name_ar: Option<String>,
+    job_id: Option<String>,
+    site_id: Option<String>,
+    shift_id: Option<String>,
+    supervisor_id: Option<String>,
+    weekly_off_day: Option<i64>,
+    hired_at: Option<String>,
+    /// ممنوع: الكود ما بيتغيرش.
+    code: Option<String>,
+    /// ممنوع: القسم بيتنسخ من الوظيفة.
+    department: Option<String>,
+    /// ممنوع هنا: الموبايل والرقم القومي ليهم مساراتهم المشفّرة.
+    mobile: Option<String>,
+    national_id: Option<String>,
+}
+
+/// `PATCH /v1/employees/:id`
+pub async fn patch_employee(mut req: Request, env: &Env, id: &str) -> Result<Response, ApiError> {
+    let actor = require(&req, env, "employees.edit").await?;
+    let body: PatchBody = req
+        .json()
+        .await
+        .map_err(|_| ApiError::Validation("بيانات التعديل غير صحيحة"))?;
+
+    if body.code.is_some() {
+        return Err(ApiError::Validation("كود الموظف ما بيتغيرش"));
+    }
+    if body.department.is_some() {
+        return Err(ApiError::Validation("القسم بيتنسخ من الوظيفة ومينفعش يتبعت"));
+    }
+    if body.mobile.is_some() || body.national_id.is_some() {
+        return Err(ApiError::Validation("الموبايل والرقم القومي ليهم مساراتهم المشفّرة"));
+    }
+    if let Some(day) = body.weekly_off_day {
+        if !(0..=6).contains(&day) {
+            return Err(ApiError::Validation("يوم الراحة لازم يكون من ٠ لـ٦"));
+        }
+    }
+
+    let db = env
+        .d1("DB")
+        .map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
+    let current = bound(
+        &db,
+        "SELECT id, name_ar, job_id, department, site_id, shift_id, supervisor_id,
+                weekly_off_day, hired_at FROM employees WHERE id = ?1",
+        &[wasm_bindgen::JsValue::from_str(id)],
+    )?
+    .first::<CurrentRow>(None)
+    .await
+    .map_err(|_| ApiError::Internal("failed to read employee"))?
+    .ok_or(ApiError::NotFound)?;
+
+    // التغييرات المسموحة بس، وكل واحد بيتحسب لوحده عشان السجل.
+    let mut changes: Vec<(&str, Option<String>, Option<String>)> = Vec::new();
+    if let Some(name) = body.name_ar.as_deref() {
+        let name = name.trim();
+        if name.chars().count() < 3 || name.chars().count() > 80 {
+            return Err(ApiError::Validation("اسم الموظف لازم يكون بين ٣ و٨٠ حرف"));
+        }
+        if name != current.name_ar {
+            changes.push(("name_ar", Some(current.name_ar.clone()), Some(name.to_string())));
+        }
+    }
+
+    let mut department = current.department.clone();
+    if let Some(job_id) = body.job_id.as_deref() {
+        let job = bound(
+            &db,
+            "SELECT department FROM job_titles WHERE id = ?1",
+            &[wasm_bindgen::JsValue::from_str(job_id)],
+        )?
+        .first::<DepartmentRow>(None)
+        .await
+        .map_err(|_| ApiError::Internal("failed to read job title"))?
+        .ok_or(ApiError::Validation("الوظيفة مش موجودة"))?;
+        if job_id != current.job_id {
+            changes.push(("job_id", Some(current.job_id.clone()), Some(job_id.to_string())));
+        }
+        department = job.department;
+    }
+
+    if let Some(site_id) = body.site_id.as_deref() {
+        if !site_id.is_empty() {
+            ensure_exists(&db, "SELECT id FROM sites WHERE id = ?1", site_id, "الموقع مش موجود").await?;
+        }
+        if Some(site_id) != current.site_id.as_deref() {
+            changes.push(("site_id", current.site_id.clone(), Some(site_id.to_string())));
+        }
+    }
+    if let Some(shift_id) = body.shift_id.as_deref() {
+        ensure_exists(&db, "SELECT id FROM shifts WHERE id = ?1", shift_id, "الوردية مش موجودة").await?;
+        if shift_id != current.shift_id {
+            changes.push(("shift_id", Some(current.shift_id.clone()), Some(shift_id.to_string())));
+        }
+    }
+    if let Some(supervisor_id) = body.supervisor_id.as_deref() {
+        if !supervisor_id.is_empty() {
+            ensure_exists(
+                &db,
+                "SELECT id FROM employees WHERE id = ?1",
+                supervisor_id,
+                "المشرف مش موجود",
+            )
+            .await?;
+        }
+        if Some(supervisor_id) != current.supervisor_id.as_deref() {
+            changes.push(("supervisor_id", current.supervisor_id.clone(), Some(supervisor_id.to_string())));
+        }
+    }
+    if let Some(day) = body.weekly_off_day {
+        if Some(day) != current.weekly_off_day {
+            changes.push((
+                "weekly_off_day",
+                current.weekly_off_day.map(|value| value.to_string()),
+                Some(day.to_string()),
+            ));
+        }
+    }
+    if let Some(hired_at) = body.hired_at.as_deref() {
+        if hired_at != current.hired_at {
+            changes.push(("hired_at", Some(current.hired_at.clone()), Some(hired_at.to_string())));
+        }
+    }
+
+    if changes.is_empty() {
+        return http::json(&serde_json::json!({ "id": current.id, "changed": Vec::<String>::new() }), 200);
+    }
+
+    // كل التغييرات + سجلها + التدقيق في معاملة واحدة.
+    let mut statements: Vec<(&str, Vec<wasm_bindgen::JsValue>)> = Vec::new();
+    let set_name = body.name_ar.as_deref().map(str::trim);
+    statements.push((
+        "UPDATE employees SET
+            name_ar = coalesce(?1, name_ar),
+            job_id = coalesce(?2, job_id),
+            department = coalesce(?3, department),
+            site_id = CASE WHEN ?4 IS NULL THEN site_id ELSE ?4 END,
+            shift_id = coalesce(?5, shift_id),
+            supervisor_id = CASE WHEN ?6 IS NULL THEN supervisor_id ELSE ?6 END,
+            weekly_off_day = CASE WHEN ?7 IS NULL THEN weekly_off_day ELSE ?7 END,
+            hired_at = coalesce(?8, hired_at),
+            updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+          WHERE id = ?9",
+        vec![
+            opt(&set_name.map(str::to_string)),
+            opt(&body.job_id),
+            wasm_bindgen::JsValue::from_str(&department),
+            opt(&body.site_id),
+            opt(&body.shift_id),
+            opt(&body.supervisor_id),
+            match body.weekly_off_day {
+                Some(day) => wasm_bindgen::JsValue::from_f64(day as f64),
+                None => wasm_bindgen::JsValue::NULL,
+            },
+            opt(&body.hired_at),
+            wasm_bindgen::JsValue::from_str(&current.id),
+        ],
+    ));
+
+    for (field, old, new) in &changes {
+        statements.push((
+            "INSERT INTO employee_profile_events (id, employee_id, field, old_value, new_value, actor_user_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            vec![
+                wasm_bindgen::JsValue::from_str(&crate::parts::security::session::uuid_like()?),
+                wasm_bindgen::JsValue::from_str(&current.id),
+                wasm_bindgen::JsValue::from_str(field),
+                opt(old),
+                opt(new),
+                wasm_bindgen::JsValue::from_str(&actor.id),
+            ],
+        ));
+    }
+
+    let fields: Vec<String> = changes.iter().map(|(field, _, _)| (*field).to_string()).collect();
+    statements.push((
+        "INSERT INTO audit_log (actor_user_id, actor_role, action, entity_type, entity_id, old_value, new_value)
+         SELECT ?1, ?2, 'employee.update', 'employee', ?3, ?4, ?5
+         WHERE EXISTS (SELECT 1 FROM employees WHERE id = ?3)",
+        vec![
+            wasm_bindgen::JsValue::from_str(&actor.id),
+            wasm_bindgen::JsValue::from_str(&actor.role_code),
+            wasm_bindgen::JsValue::from_str(&current.id),
+            wasm_bindgen::JsValue::from_str(&fields.join(",")),
+            wasm_bindgen::JsValue::from_str(&fields.join(",")),
+        ],
+    ));
+
+    run_batch_n(&db, statements)
+        .await
+        .map_err(|_| ApiError::Internal("failed to update employee"))?;
+
+    http::json(&serde_json::json!({ "id": current.id, "changed": fields, "department": department }), 200)
+}
+
+#[derive(Deserialize)]
+struct CurrentRow {
+    id: String,
+    name_ar: String,
+    job_id: String,
+    department: String,
+    site_id: Option<String>,
+    shift_id: String,
+    supervisor_id: Option<String>,
+    weekly_off_day: Option<i64>,
+    hired_at: String,
+}
+
+// ---------------------------------------------------------------------------
+// بند ٧: حالة الموظف (active / suspended / left) بانتقالات مسموحة وعلامة فريدة
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct StatusBody {
+    status: String,
+    reason: Option<String>,
+    /// علامة الطلب: نفس العلامة مرتين = نفس الانتقال، مش انتقال جديد.
+    op_id: String,
+}
+
+#[derive(Deserialize)]
+struct StatusRow {
+    status: String,
+}
+
+/// `POST /v1/employees/:id/status`
+pub async fn set_employee_status(mut req: Request, env: &Env, id: &str) -> Result<Response, ApiError> {
+    let actor = require(&req, env, "employees.edit").await?;
+    let body: StatusBody = req
+        .json()
+        .await
+        .map_err(|_| ApiError::Validation("بيانات الحالة غير صحيحة"))?;
+
+    let target = body.status.as_str();
+    if !matches!(target, "active" | "suspended" | "left") {
+        return Err(ApiError::Validation("حالة غير معروفة"));
+    }
+    let op_id = body.op_id.trim();
+    if op_id.len() < 8 {
+        return Err(ApiError::Validation("علامة الطلب ناقصة"));
+    }
+
+    let db = env
+        .d1("DB")
+        .map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
+    let current = bound(
+        &db,
+        "SELECT status FROM employees WHERE id = ?1",
+        &[wasm_bindgen::JsValue::from_str(id)],
+    )?
+    .first::<StatusRow>(None)
+    .await
+    .map_err(|_| ApiError::Internal("failed to read employee"))?
+    .ok_or(ApiError::NotFound)?;
+
+    // الانتقالات المسموحة بس. `left` نهائية.
+    let allowed = match current.status.as_str() {
+        "active" => matches!(target, "suspended" | "left"),
+        "suspended" => matches!(target, "active" | "left"),
+        _ => false,
+    };
+    if !allowed {
+        return Err(ApiError::Conflict("الانتقال ده مش مسموح"));
+    }
+
+    let effective_at = crate::parts::security::session::now_iso();
+    let result = run_batch_n(
+        &db,
+        vec![
+            (
+                "INSERT INTO employee_status_history (id, employee_id, status, effective_at, reason, changed_by_user_id, op_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                vec![
+                    wasm_bindgen::JsValue::from_str(&crate::parts::security::session::uuid_like()?),
+                    wasm_bindgen::JsValue::from_str(id),
+                    wasm_bindgen::JsValue::from_str(target),
+                    wasm_bindgen::JsValue::from_str(&effective_at),
+                    opt(&body.reason),
+                    wasm_bindgen::JsValue::from_str(&actor.id),
+                    wasm_bindgen::JsValue::from_str(op_id),
+                ],
+            ),
+            (
+                "UPDATE employees SET status = ?1, left_at = CASE WHEN ?1 = 'left' THEN ?2 ELSE left_at END,
+                        updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+                 WHERE id = ?3 AND status = ?4",
+                vec![
+                    wasm_bindgen::JsValue::from_str(target),
+                    wasm_bindgen::JsValue::from_str(&effective_at),
+                    wasm_bindgen::JsValue::from_str(id),
+                    wasm_bindgen::JsValue::from_str(&current.status),
+                ],
+            ),
+            (
+                "INSERT INTO audit_log (actor_user_id, actor_role, action, entity_type, entity_id, old_value, new_value)
+                 SELECT ?1, ?2, 'employee.status', 'employee', ?3, ?4, ?5
+                 WHERE EXISTS (SELECT 1 FROM employees WHERE id = ?3 AND status = ?5)",
+                vec![
+                    wasm_bindgen::JsValue::from_str(&actor.id),
+                    wasm_bindgen::JsValue::from_str(&actor.role_code),
+                    wasm_bindgen::JsValue::from_str(id),
+                    wasm_bindgen::JsValue::from_str(&current.status),
+                    wasm_bindgen::JsValue::from_str(target),
+                ],
+            ),
+        ],
+    )
+    .await;
+    if result.is_err() {
+        return Err(ApiError::Conflict("الانتقال ده اتسجل قبل كده"));
+    }
+
+    http::json(&serde_json::json!({ "id": id, "status": target }), 200)
+}
+
+// ---------------------------------------------------------------------------
+// بند ٨: المرتب بتاريخ سريان — من أول الشهر اللي بعد التعديل
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct SalaryBody {
+    basic_piasters: i64,
+    extra_shift_price_piasters: Option<i64>,
+}
+
+/// `POST /v1/employees/:id/salary`
+pub async fn set_salary(mut req: Request, env: &Env, id: &str) -> Result<Response, ApiError> {
+    let actor = require(&req, env, "employees.salary.edit").await?;
+
+    // الموظف نفسه ممنوع يعدّل مرتبه (حتى لو عنده الصلاحية بالغلط).
+    if actor.employee_id.as_deref() == Some(id) {
+        return Err(ApiError::Forbidden("ممنوع تعدّل مرتبك بنفسك"));
+    }
+
+    let body: SalaryBody = req
+        .json()
+        .await
+        .map_err(|_| ApiError::Validation("بيانات المرتب غير صحيحة"))?;
+    if body.basic_piasters < 0 || body.extra_shift_price_piasters.unwrap_or(0) < 0 {
+        return Err(ApiError::Validation("قيم المرتب لازم تكون موجبة"));
+    }
+
+    let db = env
+        .d1("DB")
+        .map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
+    let exists = bound(
+        &db,
+        "SELECT id FROM employees WHERE id = ?1",
+        &[wasm_bindgen::JsValue::from_str(id)],
+    )?
+    .first::<IdRow>(None)
+    .await
+    .map_err(|_| ApiError::Internal("failed to read employee"))?;
+    if exists.is_none() {
+        return Err(ApiError::NotFound);
+    }
+
+    // السريان من أول الشهر اللي بعد التعديل (الشهر الجاري بيتحسب بلقطته).
+    let effective_from = next_month_first_day();
+    let result = run_batch_n(
+        &db,
+        vec![
+            (
+                "INSERT INTO employee_salaries (id, employee_id, basic_piasters, extra_shift_price_piasters,
+                                                effective_from, created_by_user_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                vec![
+                    wasm_bindgen::JsValue::from_str(&crate::parts::security::session::uuid_like()?),
+                    wasm_bindgen::JsValue::from_str(id),
+                    wasm_bindgen::JsValue::from_f64(body.basic_piasters as f64),
+                    wasm_bindgen::JsValue::from_f64(body.extra_shift_price_piasters.unwrap_or(0) as f64),
+                    wasm_bindgen::JsValue::from_str(&effective_from),
+                    wasm_bindgen::JsValue::from_str(&actor.id),
+                ],
+            ),
+            (
+                "INSERT INTO audit_log (actor_user_id, actor_role, action, entity_type, entity_id, old_value, new_value)
+                 SELECT ?1, ?2, 'employee.salary', 'employee', ?3, 'none', ?4
+                 WHERE EXISTS (SELECT 1 FROM employee_salaries WHERE employee_id = ?3 AND effective_from = ?4)",
+                vec![
+                    wasm_bindgen::JsValue::from_str(&actor.id),
+                    wasm_bindgen::JsValue::from_str(&actor.role_code),
+                    wasm_bindgen::JsValue::from_str(id),
+                    wasm_bindgen::JsValue::from_str(&effective_from),
+                ],
+            ),
+        ],
+    )
+    .await;
+    if result.is_err() {
+        return Err(ApiError::Conflict("فيه مرتب مسجّل بنفس تاريخ السريان"));
+    }
+
+    http::json(
+        &serde_json::json!({
+            "employee_id": id,
+            "effective_from": effective_from,
+            "basic_piasters": body.basic_piasters,
+            "extra_shift_price_piasters": body.extra_shift_price_piasters.unwrap_or(0),
+        }),
+        201,
+    )
+}
+
+/// أول يوم في الشهر اللي بعد الشهر الحالي (UTC) — بصيغة YYYY-MM-DD.
+fn next_month_first_day() -> String {
+    let now = crate::parts::security::session::now_iso();
+    let year: i32 = now.get(0..4).and_then(|part| part.parse().ok()).unwrap_or(2026);
+    let month: i32 = now.get(5..7).and_then(|part| part.parse().ok()).unwrap_or(1);
+    let (year, month) = if month == 12 { (year + 1, 1) } else { (year, month + 1) };
+    format!("{year:04}-{month:02}-01")
+}

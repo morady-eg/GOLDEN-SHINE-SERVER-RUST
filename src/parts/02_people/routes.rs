@@ -798,3 +798,402 @@ fn next_month_first_day() -> String {
     let (year, month) = if month == 12 { (year + 1, 1) } else { (year, month + 1) };
     format!("{year:04}-{month:02}-01")
 }
+
+// ---------------------------------------------------------------------------
+// بند ٩ + ١٠: صورة الموظف وبطاقة الرقم القومي
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct ImageBody {
+    mime_type: String,
+    /// الصورة بترميز base64 (حد أقصى ٢٥٦ كيلو بعد الفك).
+    data: String,
+}
+
+/// `PUT /v1/employees/:id/photo` — صورة واحدة، والقديمة بتتشال.
+pub async fn put_photo(mut req: Request, env: &Env, id: &str) -> Result<Response, ApiError> {
+    let actor = authenticate(&req, env).await?;
+    let is_self = actor.employee_id.as_deref() == Some(id);
+    let permissions = permissions_of(env, &actor.id).await?;
+    let can_edit = permissions.iter().any(|key| key == "employees.edit");
+    if !(is_self || can_edit || matches!(actor.role_code.as_str(), "ops" | "deputy")) {
+        return Err(ApiError::Forbidden("مش مسموح ترفع صورة للموظف ده"));
+    }
+
+    let body: ImageBody = req
+        .json()
+        .await
+        .map_err(|_| ApiError::Validation("بيانات الصورة غير صحيحة"))?;
+    let image = super::media::decode(&body.mime_type, &body.data)?;
+
+    let db = env
+        .d1("DB")
+        .map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
+    let exists = bound(&db, "SELECT id FROM employees WHERE id = ?1", &[wasm_bindgen::JsValue::from_str(id)])?
+        .first::<IdRow>(None)
+        .await
+        .map_err(|_| ApiError::Internal("failed to read employee"))?;
+    if exists.is_none() {
+        return Err(ApiError::NotFound);
+    }
+
+    // بصمة الصورة القديمة بتتسجل في التدقيق قبل الاستبدال.
+    let previous = bound(
+        &db,
+        "SELECT sha256 FROM employee_photos WHERE employee_id = ?1",
+        &[wasm_bindgen::JsValue::from_str(id)],
+    )?
+    .first::<ShaRow>(None)
+    .await
+    .map_err(|_| ApiError::Internal("failed to read photo"))?
+    .map(|row| row.sha256)
+    .unwrap_or_else(|| "none".to_string());
+
+    run_batch_n(
+        &db,
+        vec![
+            (
+                "INSERT INTO employee_photos (employee_id, mime_type, byte_size, sha256, image, uploaded_by_user_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(employee_id) DO UPDATE SET
+                   mime_type = excluded.mime_type, byte_size = excluded.byte_size,
+                   sha256 = excluded.sha256, image = excluded.image,
+                   uploaded_by_user_id = excluded.uploaded_by_user_id,
+                   uploaded_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')",
+                vec![
+                    wasm_bindgen::JsValue::from_str(id),
+                    wasm_bindgen::JsValue::from_str(&body.mime_type),
+                    wasm_bindgen::JsValue::from_f64(image.bytes.len() as f64),
+                    wasm_bindgen::JsValue::from_str(&image.sha256),
+                    js_sys::Uint8Array::from(image.bytes.as_slice()).into(),
+                    wasm_bindgen::JsValue::from_str(&actor.id),
+                ],
+            ),
+            (
+                "INSERT INTO audit_log (actor_user_id, actor_role, action, entity_type, entity_id, old_value, new_value)
+                 SELECT ?1, ?2, 'employee.photo', 'employee', ?3, ?4, ?5
+                 WHERE EXISTS (SELECT 1 FROM employee_photos WHERE employee_id = ?3 AND sha256 = ?5)",
+                vec![
+                    wasm_bindgen::JsValue::from_str(&actor.id),
+                    wasm_bindgen::JsValue::from_str(&actor.role_code),
+                    wasm_bindgen::JsValue::from_str(id),
+                    wasm_bindgen::JsValue::from_str(&previous),
+                    wasm_bindgen::JsValue::from_str(&image.sha256),
+                ],
+            ),
+        ],
+    )
+    .await
+    .map_err(|_| ApiError::Internal("failed to store photo"))?;
+
+    http::json(&serde_json::json!({ "employee_id": id, "sha256": image.sha256 }), 200)
+}
+
+#[derive(Deserialize)]
+struct ShaRow {
+    sha256: String,
+}
+
+/// `PUT /v1/employees/:id/id-cards/:side` — وجه وضهر، اختيارية.
+/// المشرف العام ممنوع منها حتى لموظفيه.
+pub async fn put_id_card(mut req: Request, env: &Env, id: &str, side: &str) -> Result<Response, ApiError> {
+    let actor = require(&req, env, "employees.edit").await?;
+    if actor.role_code == "gs" {
+        return Err(ApiError::Forbidden("بطاقة الرقم القومي ممنوعة على المشرف العام"));
+    }
+    if !matches!(side, "front" | "back") {
+        return Err(ApiError::Validation("الوجه لازم يكون front أو back"));
+    }
+    let body: ImageBody = req
+        .json()
+        .await
+        .map_err(|_| ApiError::Validation("بيانات الصورة غير صحيحة"))?;
+    let image = super::media::decode(&body.mime_type, &body.data)?;
+
+    let db = env
+        .d1("DB")
+        .map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
+    let exists = bound(&db, "SELECT id FROM employees WHERE id = ?1", &[wasm_bindgen::JsValue::from_str(id)])?
+        .first::<IdRow>(None)
+        .await
+        .map_err(|_| ApiError::Internal("failed to read employee"))?;
+    if exists.is_none() {
+        return Err(ApiError::NotFound);
+    }
+
+    run_batch_n(
+        &db,
+        vec![
+            (
+                "INSERT INTO employee_id_cards (employee_id, side, mime_type, byte_size, sha256, image, uploaded_by_user_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(employee_id, side) DO UPDATE SET
+                   mime_type = excluded.mime_type, byte_size = excluded.byte_size,
+                   sha256 = excluded.sha256, image = excluded.image,
+                   uploaded_by_user_id = excluded.uploaded_by_user_id,
+                   uploaded_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')",
+                vec![
+                    wasm_bindgen::JsValue::from_str(id),
+                    wasm_bindgen::JsValue::from_str(side),
+                    wasm_bindgen::JsValue::from_str(&body.mime_type),
+                    wasm_bindgen::JsValue::from_f64(image.bytes.len() as f64),
+                    wasm_bindgen::JsValue::from_str(&image.sha256),
+                    js_sys::Uint8Array::from(image.bytes.as_slice()).into(),
+                    wasm_bindgen::JsValue::from_str(&actor.id),
+                ],
+            ),
+            (
+                "INSERT INTO audit_log (actor_user_id, actor_role, action, entity_type, entity_id, old_value, new_value)
+                 SELECT ?1, ?2, 'employee.id_card', 'employee', ?3, ?4, ?5
+                 WHERE EXISTS (SELECT 1 FROM employee_id_cards WHERE employee_id = ?3 AND side = ?4)",
+                vec![
+                    wasm_bindgen::JsValue::from_str(&actor.id),
+                    wasm_bindgen::JsValue::from_str(&actor.role_code),
+                    wasm_bindgen::JsValue::from_str(id),
+                    wasm_bindgen::JsValue::from_str(side),
+                    wasm_bindgen::JsValue::from_str(&image.sha256),
+                ],
+            ),
+        ],
+    )
+    .await
+    .map_err(|_| ApiError::Internal("failed to store id card"))?;
+
+    http::json(&serde_json::json!({ "employee_id": id, "side": side, "sha256": image.sha256 }), 200)
+}
+
+// ---------------------------------------------------------------------------
+// بند ١١: المسميات والمواقع والورديات، وإغلاق الموقع (بدون حذف)
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct JobTitleBody {
+    name_ar: String,
+    department: String,
+}
+
+/// `POST /v1/job-titles`
+pub async fn create_job_title(mut req: Request, env: &Env) -> Result<Response, ApiError> {
+    require(&req, env, "employees.edit").await?;
+    let body: JobTitleBody = req
+        .json()
+        .await
+        .map_err(|_| ApiError::Validation("بيانات الوظيفة غير صحيحة"))?;
+    let name = body.name_ar.trim();
+    let department = body.department.trim();
+    if !(2..=60).contains(&name.chars().count()) || !(2..=60).contains(&department.chars().count()) {
+        return Err(ApiError::Validation("اسم الوظيفة والقسم لازم يكونوا بين ٢ و٦٠ حرف"));
+    }
+    let db = env.d1("DB").map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
+    let id = crate::parts::security::session::uuid_like()?;
+    let result = run_batch_n(
+        &db,
+        vec![(
+            "INSERT INTO job_titles (id, name_ar, department) VALUES (?1, ?2, ?3)",
+            vec![
+                wasm_bindgen::JsValue::from_str(&id),
+                wasm_bindgen::JsValue::from_str(name),
+                wasm_bindgen::JsValue::from_str(department),
+            ],
+        )],
+    )
+    .await;
+    if result.is_err() {
+        return Err(ApiError::Conflict("فيه وظيفة بنفس الاسم"));
+    }
+    http::json(&serde_json::json!({ "id": id, "name_ar": name, "department": department }), 201)
+}
+
+#[derive(Deserialize)]
+struct SiteBody {
+    name_ar: String,
+    lat: f64,
+    lng: f64,
+    radius_m: Option<i64>,
+}
+
+/// `POST /v1/sites`
+pub async fn create_site(mut req: Request, env: &Env) -> Result<Response, ApiError> {
+    require(&req, env, "employees.edit").await?;
+    let body: SiteBody = req
+        .json()
+        .await
+        .map_err(|_| ApiError::Validation("بيانات الموقع غير صحيحة"))?;
+    let name = body.name_ar.trim();
+    if !(2..=80).contains(&name.chars().count()) {
+        return Err(ApiError::Validation("اسم الموقع لازم يكون بين ٢ و٨٠ حرف"));
+    }
+    let radius = body.radius_m.unwrap_or(150);
+    if !(50..=1000).contains(&radius) {
+        return Err(ApiError::Validation("نطاق الموقع لازم يكون بين ٥٠ و١٠٠٠ متر"));
+    }
+    let db = env.d1("DB").map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
+    let id = crate::parts::security::session::uuid_like()?;
+    let result = run_batch_n(
+        &db,
+        vec![(
+            "INSERT INTO sites (id, name_ar, lat, lng, radius_m) VALUES (?1, ?2, ?3, ?4, ?5)",
+            vec![
+                wasm_bindgen::JsValue::from_str(&id),
+                wasm_bindgen::JsValue::from_str(name),
+                wasm_bindgen::JsValue::from_f64(body.lat),
+                wasm_bindgen::JsValue::from_f64(body.lng),
+                wasm_bindgen::JsValue::from_f64(radius as f64),
+            ],
+        )],
+    )
+    .await;
+    if result.is_err() {
+        return Err(ApiError::Conflict("فيه موقع بنفس الاسم"));
+    }
+    http::json(&serde_json::json!({ "id": id, "name_ar": name, "radius_m": radius }), 201)
+}
+
+#[derive(Deserialize)]
+struct ShiftBody {
+    name_ar: String,
+    start_time: String,
+    duration_min: i64,
+}
+
+/// `POST /v1/shifts`
+pub async fn create_shift(mut req: Request, env: &Env) -> Result<Response, ApiError> {
+    require(&req, env, "employees.edit").await?;
+    let body: ShiftBody = req
+        .json()
+        .await
+        .map_err(|_| ApiError::Validation("بيانات الوردية غير صحيحة"))?;
+    let name = body.name_ar.trim();
+    if !(2..=60).contains(&name.chars().count()) {
+        return Err(ApiError::Validation("اسم الوردية لازم يكون بين ٢ و٦٠ حرف"));
+    }
+    if !(60..=1440).contains(&body.duration_min) {
+        return Err(ApiError::Validation("مدة الوردية لازم تكون بين ٦٠ و١٤٤٠ دقيقة"));
+    }
+    let db = env.d1("DB").map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
+    let id = crate::parts::security::session::uuid_like()?;
+    let result = run_batch_n(
+        &db,
+        vec![(
+            "INSERT INTO shifts (id, name_ar, start_time, duration_min) VALUES (?1, ?2, ?3, ?4)",
+            vec![
+                wasm_bindgen::JsValue::from_str(&id),
+                wasm_bindgen::JsValue::from_str(name),
+                wasm_bindgen::JsValue::from_str(&body.start_time),
+                wasm_bindgen::JsValue::from_f64(body.duration_min as f64),
+            ],
+        )],
+    )
+    .await;
+    if result.is_err() {
+        return Err(ApiError::Conflict("الوردية غير صحيحة أو موجودة بالفعل"));
+    }
+    http::json(&serde_json::json!({ "id": id, "name_ar": name }), 201)
+}
+
+#[derive(Deserialize)]
+struct CloseSiteBody {
+    reason: Option<String>,
+}
+
+/// `POST /v1/sites/:id/close` — إغلاق مش حذف، والموظفين بيبقوا «بدون موقع».
+pub async fn close_site(mut req: Request, env: &Env, id: &str) -> Result<Response, ApiError> {
+    let actor = require(&req, env, "employees.edit").await?;
+    let body: CloseSiteBody = req.json().await.unwrap_or(CloseSiteBody { reason: None });
+    let db = env.d1("DB").map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
+    let exists = bound(&db, "SELECT id FROM sites WHERE id = ?1", &[wasm_bindgen::JsValue::from_str(id)])?
+        .first::<IdRow>(None)
+        .await
+        .map_err(|_| ApiError::Internal("failed to read site"))?;
+    if exists.is_none() {
+        return Err(ApiError::NotFound);
+    }
+    let now = crate::parts::security::session::now_iso();
+    let result = run_batch_n(
+        &db,
+        vec![
+            (
+                "UPDATE sites SET status = 'closed', closed_at = ?1, closed_reason = ?2,
+                        updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+                 WHERE id = ?3 AND status = 'active'",
+                vec![
+                    wasm_bindgen::JsValue::from_str(&now),
+                    opt(&body.reason),
+                    wasm_bindgen::JsValue::from_str(id),
+                ],
+            ),
+            (
+                "UPDATE employees SET site_id = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+                 WHERE site_id = ?1",
+                vec![wasm_bindgen::JsValue::from_str(id)],
+            ),
+            (
+                "INSERT INTO audit_log (actor_user_id, actor_role, action, entity_type, entity_id, old_value, new_value)
+                 SELECT ?1, ?2, 'site.close', 'site', ?3, 'active', 'closed'
+                 WHERE EXISTS (SELECT 1 FROM sites WHERE id = ?3 AND status = 'closed')",
+                vec![
+                    wasm_bindgen::JsValue::from_str(&actor.id),
+                    wasm_bindgen::JsValue::from_str(&actor.role_code),
+                    wasm_bindgen::JsValue::from_str(id),
+                ],
+            ),
+        ],
+    )
+    .await;
+    if result.is_err() {
+        return Err(ApiError::Conflict("الموقع مقفول بالفعل"));
+    }
+    http::json(&serde_json::json!({ "id": id, "status": "closed" }), 200)
+}
+
+// ---------------------------------------------------------------------------
+// بند ١٢: حذف الموظف نهائيًا — كل حاجة في معاملة واحدة، والكود يفضل محجوز
+// ---------------------------------------------------------------------------
+
+/// `DELETE /v1/employees/:id`
+pub async fn delete_employee(req: &Request, env: &Env, id: &str) -> Result<Response, ApiError> {
+    let actor = require(&req, env, "employees.delete").await?;
+    let db = env.d1("DB").map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
+    let exists = bound(&db, "SELECT id FROM employees WHERE id = ?1", &[wasm_bindgen::JsValue::from_str(id)])?
+        .first::<IdRow>(None)
+        .await
+        .map_err(|_| ApiError::Internal("failed to read employee"))?;
+    if exists.is_none() {
+        return Err(ApiError::NotFound);
+    }
+
+    // الترتيب: الأبناء الأول، وبعدين الموظف، وحساب الدخول بيتقفل ويتفضّى (مش بيتحذف
+    // عشان سجل التدقيق يفضل مفهوم). الحجز في `employee_code_reservations` ما بيتلمسش.
+    run_batch_n(
+        &db,
+        vec![
+            ("DELETE FROM employee_salaries WHERE employee_id = ?1", vec![wasm_bindgen::JsValue::from_str(id)]),
+            ("DELETE FROM employee_status_history WHERE employee_id = ?1", vec![wasm_bindgen::JsValue::from_str(id)]),
+            ("DELETE FROM employee_id_cards WHERE employee_id = ?1", vec![wasm_bindgen::JsValue::from_str(id)]),
+            ("DELETE FROM employee_photos WHERE employee_id = ?1", vec![wasm_bindgen::JsValue::from_str(id)]),
+            ("DELETE FROM employee_profile_events WHERE employee_id = ?1", vec![wasm_bindgen::JsValue::from_str(id)]),
+            ("UPDATE site_supervisors SET employee_id = NULL WHERE employee_id = ?1", vec![wasm_bindgen::JsValue::from_str(id)]),
+            (
+                "UPDATE users SET status = 'disabled', mobile_enc = NULL, mobile_hash = NULL,
+                        updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+                 WHERE employee_id = ?1",
+                vec![wasm_bindgen::JsValue::from_str(id)],
+            ),
+            (
+                "INSERT INTO audit_log (actor_user_id, actor_role, action, entity_type, entity_id, old_value, new_value)
+                 SELECT ?1, ?2, 'employee.delete', 'employee', ?3, 'deleted', 'code_reserved'
+                 WHERE EXISTS (SELECT 1 FROM employees WHERE id = ?3)",
+                vec![
+                    wasm_bindgen::JsValue::from_str(&actor.id),
+                    wasm_bindgen::JsValue::from_str(&actor.role_code),
+                    wasm_bindgen::JsValue::from_str(id),
+                ],
+            ),
+            ("DELETE FROM employees WHERE id = ?1", vec![wasm_bindgen::JsValue::from_str(id)]),
+        ],
+    )
+    .await
+    .map_err(|_| ApiError::Internal("failed to delete employee"))?;
+
+    http::json(&serde_json::json!({ "id": id, "deleted": true, "code_reserved": true }), 200)
+}

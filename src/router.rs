@@ -54,6 +54,27 @@ async fn hash_selftest(req: &Request, env: &Env, cfg: &Config) -> Result<Respons
     crate::http::json(&report, 200)
 }
 
+/// `/v1/employees/<id>/id-cards/<side>` — (المعرّف، الوجه).
+fn id_card_path(path: &str) -> Option<(String, &'static str)> {
+    let rest = path.strip_prefix("/v1/employees/")?;
+    let (id, tail) = rest.split_once("/id-cards/")?;
+    match tail {
+        "front" => Some((id.to_string(), "front")),
+        "back" => Some((id.to_string(), "back")),
+        _ => None,
+    }
+}
+
+/// `/v1/sites/<id>/close`.
+fn site_close_id(path: &str) -> Option<String> {
+    let rest = path.strip_prefix("/v1/sites/")?;
+    let id = rest.strip_suffix("/close")?;
+    if id.is_empty() || id.contains('/') {
+        return None;
+    }
+    Some(id.to_string())
+}
+
 /// `/v1/employees/<id>/<action>` — (المعرّف، الفعل) لو المسار بالشكل ده.
 fn employee_action(path: &str) -> Option<(&'static str, String)> {
     let rest = path.strip_prefix("/v1/employees/")?;
@@ -61,6 +82,7 @@ fn employee_action(path: &str) -> Option<(&'static str, String)> {
     let action = match action {
         "status" => "status",
         "salary" => "salary",
+        "photo" => "photo",
         _ => return None,
     };
     Some((action, id.to_string()))
@@ -123,8 +145,11 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         | "/v1/users"
         | "/v1/employees" => &["POST"],
         "/v1/me/permissions" | "/v1/me/notifications" => &["GET"],
-        _ if employee_id(&path).is_some() => &["GET", "PATCH"],
+        _ if employee_id(&path).is_some() => &["GET", "PATCH", "DELETE"],
         _ if employee_action(&path).is_some() => &["POST"],
+        _ if id_card_path(&path).is_some() => &["PUT"],
+        _ if path == "/v1/job-titles" || path == "/v1/sites" || path == "/v1/shifts" => &["POST"],
+        _ if site_close_id(&path).is_some() => &["POST"],
         _ if is_user_action(&path, "block") || is_user_action(&path, "unblock") => &["POST"],
         _ if is_user_action(&path, "permissions") => &["PUT"],
         _ if is_user_action(&path, "reset-password") => &["POST"],
@@ -169,7 +194,8 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
             match method_name(&req.method()) {
                 "GET" => crate::parts::people::routes::get_employee(&req, env, &id).await,
                 "PATCH" => crate::parts::people::routes::patch_employee(req, env, &id).await,
-                _ => Err(ApiError::MethodNotAllowed(&["GET", "PATCH"])),
+                "DELETE" => crate::parts::people::routes::delete_employee(&req, env, &id).await,
+                _ => Err(ApiError::MethodNotAllowed(&["GET", "PATCH", "DELETE"])),
             }
         }
         _ if employee_action(&path).is_some() => {
@@ -177,8 +203,20 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
             match action {
                 "status" => crate::parts::people::routes::set_employee_status(req, env, &id).await,
                 "salary" => crate::parts::people::routes::set_salary(req, env, &id).await,
+                "photo" => crate::parts::people::routes::put_photo(req, env, &id).await,
                 _ => Err(ApiError::NotFound),
             }
+        }
+        _ if id_card_path(&path).is_some() => {
+            let (id, side) = id_card_path(&path).unwrap_or_default();
+            crate::parts::people::routes::put_id_card(req, env, &id, side).await
+        }
+        "/v1/job-titles" => crate::parts::people::routes::create_job_title(req, env).await,
+        "/v1/sites" => crate::parts::people::routes::create_site(req, env).await,
+        "/v1/shifts" => crate::parts::people::routes::create_shift(req, env).await,
+        _ if site_close_id(&path).is_some() => {
+            let id = site_close_id(&path).unwrap_or_default();
+            crate::parts::people::routes::close_site(req, env, &id).await
         }
         _ => match user_action(&path) {
             Some(("block", id)) => crate::parts::security::routes::block_user(req, env, cfg, &id).await,

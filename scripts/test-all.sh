@@ -333,6 +333,7 @@ npx wrangler d1 execute gs-payroll-local --local --file tests/fixtures/employees
 run_suite "كود الموظف" tests/employees_code.test.mjs || true
 run_suite "ملف الموظف" tests/employees_profile.test.mjs || true
 run_suite "تعديل الموظف" tests/employees_edit.test.mjs || true
+run_suite "وسائط وحذف الموظف" tests/employees_media_delete.test.mjs || true
 codes=$(npx wrangler d1 execute gs-payroll-local --local --json \
   --command "SELECT count(*) AS c FROM (SELECT code FROM employees GROUP BY code HAVING count(*) > 1)" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
 note "أكواد مكررة بين الموظفين: ${codes:-?} (المطلوب 0)"

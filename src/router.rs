@@ -91,7 +91,7 @@ fn employee_action(path: &str) -> Option<(&'static str, String)> {
 /// `/v1/employees/<id>` — معرّف الموظف لو المسار بالشكل ده بالظبط.
 fn employee_id(path: &str) -> Option<String> {
     let rest = path.strip_prefix("/v1/employees/")?;
-    if rest.is_empty() || rest.contains('/') {
+    if rest.is_empty() || rest.contains('/') || rest == "import" {
         return None;
     }
     Some(rest.to_string())
@@ -145,6 +145,7 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         | "/v1/users"
         | "/v1/employees" => &["POST"],
         "/v1/me/permissions" | "/v1/me/notifications" => &["GET"],
+        "/v1/employees/import" => &["POST"],
         _ if employee_id(&path).is_some() => &["GET", "PATCH", "DELETE"],
         _ if employee_action(&path).map(|(action, _)| action) == Some("photo") => &["PUT"],
         _ if employee_action(&path).is_some() => &["POST"],
@@ -190,6 +191,7 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         "/v1/auth/devices" => crate::parts::security::routes::register_device(req, env, cfg).await,
         "/v1/users" => crate::parts::security::routes::create_user(req, env, cfg).await,
         "/v1/employees" => crate::parts::people::routes::create_employee(req, env, cfg).await,
+        "/v1/employees/import" => crate::parts::people::routes::import_employees(req, env).await,
         _ if employee_id(&path).is_some() => {
             let id = employee_id(&path).unwrap_or_default();
             match method_name(&req.method()) {

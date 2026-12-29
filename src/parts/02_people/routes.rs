@@ -1204,3 +1204,294 @@ pub async fn delete_employee(req: &Request, env: &Env, id: &str) -> Result<Respo
 
     http::json(&serde_json::json!({ "id": id, "deleted": true, "code_reserved": true }), 200)
 }
+
+// ---------------------------------------------------------------------------
+// بند ١٣: استيراد الموظفين — كل الصفوف أو مفيش، وتقرير أخطاء قبل أي كتابة
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct ImportBody {
+    /// صفوف الاستيراد: كل صف فيه name_ar, mobile, national_id, job, shift, hired_at,
+    /// واختياري site, supervisor_code, weekly_off_day. `job`/`shift`/`site` ممكن
+    /// يكونوا معرّف أو اسم.
+    rows: Vec<ImportRow>,
+    /// فحص بس من غير أي كتابة.
+    #[serde(default)]
+    dry_run: bool,
+}
+
+#[derive(Deserialize, Clone)]
+struct ImportRow {
+    name_ar: String,
+    mobile: String,
+    national_id: String,
+    job: String,
+    shift: String,
+    hired_at: String,
+    site: Option<String>,
+    supervisor_code: Option<String>,
+    weekly_off_day: Option<i64>,
+}
+
+#[derive(Serialize)]
+struct ImportError {
+    row: usize,
+    field: String,
+    reason: String,
+}
+
+#[derive(Deserialize)]
+struct NameRow {
+    id: String,
+}
+
+/// `POST /v1/employees/import`
+pub async fn import_employees(mut req: Request, env: &Env) -> Result<Response, ApiError> {
+    let actor = require(&req, env, "employees.create").await?;
+    let body: ImportBody = req
+        .json()
+        .await
+        .map_err(|_| ApiError::Validation("ملف الاستيراد غير صحيح"))?;
+    if body.rows.is_empty() {
+        return Err(ApiError::Validation("الملف فاضي"));
+    }
+    if body.rows.len() > 500 {
+        return Err(ApiError::Validation("حد الاستيراد ٥٠٠ صف في المرة"));
+    }
+
+    let db = env.d1("DB").map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
+    let mut errors: Vec<ImportError> = Vec::new();
+    let mut seen_mobiles: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut seen_nationals: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut prepared: Vec<Prepared> = Vec::new();
+
+    for (index, row) in body.rows.iter().enumerate() {
+        let row_number = index + 1;
+        let mut ok = true;
+
+        let name = row.name_ar.trim().to_string();
+        if !(3..=80).contains(&name.chars().count()) {
+            errors.push(ImportError { row: row_number, field: "name_ar".into(), reason: "الاسم لازم بين ٣ و٨٠ حرف".into() });
+            ok = false;
+        }
+
+        let mobile = match mobile::normalize(&row.mobile) {
+            Ok(value) => Some(value),
+            Err(_) => {
+                errors.push(ImportError { row: row_number, field: "mobile".into(), reason: "رقم موبايل غير صحيح".into() });
+                ok = false;
+                None
+            }
+        };
+        let national = field_crypto::normalize(&row.national_id);
+        if national.chars().count() != 14 {
+            errors.push(ImportError { row: row_number, field: "national_id".into(), reason: "الرقم القومي لازم ١٤ رقم".into() });
+            ok = false;
+        }
+
+        let mut mobile_index = None;
+        let mut national_index = None;
+        if let Some(mobile) = mobile.as_deref() {
+            mobile_index = Some(mobile::blind_index(env, mobile)?);
+            if !seen_mobiles.insert(mobile_index.clone().unwrap_or_default()) {
+                errors.push(ImportError { row: row_number, field: "mobile".into(), reason: "مكرر جوه الملف".into() });
+                ok = false;
+            }
+        }
+        if national.chars().count() == 14 {
+            national_index = Some(field_crypto::blind_index(env, &national)?);
+            if !seen_nationals.insert(national_index.clone().unwrap_or_default()) {
+                errors.push(ImportError { row: row_number, field: "national_id".into(), reason: "مكرر جوه الملف".into() });
+                ok = false;
+            }
+        }
+
+        let job = resolve(&db, "job_titles", &row.job).await?;
+        let job = match job {
+            Some((id, department)) => Some((id, department)),
+            None => {
+                errors.push(ImportError { row: row_number, field: "job".into(), reason: "الوظيفة مش موجودة".into() });
+                ok = false;
+                None
+            }
+        };
+        let shift = resolve(&db, "shifts", &row.shift).await?.map(|(id, _)| id);
+        if shift.is_none() {
+            errors.push(ImportError { row: row_number, field: "shift".into(), reason: "الوردية مش موجودة".into() });
+            ok = false;
+        }
+        let mut site_id = None;
+        if let Some(site) = row.site.as_deref().filter(|value| !value.trim().is_empty()) {
+            site_id = resolve(&db, "sites", site).await?.map(|(id, _)| id);
+            if site_id.is_none() {
+                errors.push(ImportError { row: row_number, field: "site".into(), reason: "الموقع مش موجود".into() });
+                ok = false;
+            }
+        }
+        let mut supervisor_id = None;
+        if let Some(code) = row.supervisor_code.as_deref().filter(|value| !value.trim().is_empty()) {
+            let found = bound(
+                &db,
+                "SELECT id FROM employees WHERE code = ?1",
+                &[wasm_bindgen::JsValue::from_str(code.trim())],
+            )?
+            .first::<IdRow>(None)
+            .await
+            .map_err(|_| ApiError::Internal("failed to read supervisor"))?;
+            supervisor_id = found.map(|value| value.id);
+            if supervisor_id.is_none() {
+                errors.push(ImportError { row: row_number, field: "supervisor_code".into(), reason: "كود المشرف مش موجود".into() });
+                ok = false;
+            }
+        }
+        if let Some(day) = row.weekly_off_day {
+            if !(0..=6).contains(&day) {
+                errors.push(ImportError { row: row_number, field: "weekly_off_day".into(), reason: "يوم الراحة لازم من ٠ لـ٦".into() });
+                ok = false;
+            }
+        }
+
+        // التكرار مع الموجود في القاعدة (على البصمة).
+        if let (Some(mobile_index), Some(national_index)) = (mobile_index.as_deref(), national_index.as_deref()) {
+            let duplicate = bound(
+                &db,
+                "SELECT count(*) AS c FROM employees WHERE mobile_hash = ?1 OR national_id_hash = ?2",
+                &[
+                    wasm_bindgen::JsValue::from_str(mobile_index),
+                    wasm_bindgen::JsValue::from_str(national_index),
+                ],
+            )?
+            .first::<CountRow>(None)
+            .await
+            .map_err(|_| ApiError::Internal("failed to check duplicates"))?
+            .map(|value| value.c)
+            .unwrap_or(0);
+            if duplicate > 0 {
+                errors.push(ImportError { row: row_number, field: "mobile".into(), reason: "الموبايل أو الرقم القومي موجود بالفعل".into() });
+                ok = false;
+            }
+        }
+
+        if ok {
+            if let (Some(mobile), Some(mobile_index), Some(national_index), Some((job_id, department)), Some(shift_id)) =
+                (mobile.as_deref(), mobile_index, national_index, job, shift)
+            {
+                prepared.push(Prepared {
+                    name_ar: name,
+                    mobile: mobile.to_string(),
+                    mobile_index,
+                    national_index,
+                    national_id: national.clone(),
+                    job_id,
+                    department,
+                    shift_id,
+                    site_id,
+                    supervisor_id,
+                    weekly_off_day: row.weekly_off_day,
+                    hired_at: row.hired_at.clone(),
+                });
+            }
+        }
+    }
+
+    // كل الصفوف أو مفيش: أي خطأ = مفيش أي كتابة.
+    if !errors.is_empty() {
+        return http::json(
+            &serde_json::json!({ "ok": false, "total": body.rows.len(), "valid": prepared.len(), "errors": errors }),
+            422,
+        );
+    }
+    if body.dry_run {
+        return http::json(
+            &serde_json::json!({ "ok": true, "dry_run": true, "total": body.rows.len(), "valid": prepared.len(), "errors": Vec::<ImportError>::new() }),
+            200,
+        );
+    }
+
+    // الحجز الأول (كل كود محجوز للأبد)، وبعدين الكتابة في معاملة واحدة.
+    let mut statements: Vec<(&str, Vec<wasm_bindgen::JsValue>)> = Vec::new();
+    let mut created: Vec<serde_json::Value> = Vec::new();
+    let mut codes: Vec<String> = Vec::new();
+    for row in &prepared {
+        let code = super::code::reserve(&db).await?;
+        let employee_id = crate::parts::security::session::uuid_like()?;
+        let mobile_encrypted = field_crypto::encrypt(env, &row.mobile)?;
+        let national_encrypted = field_crypto::encrypt(env, &row.national_id)?;
+        codes.push(code.clone());
+        created.push(serde_json::json!({ "id": employee_id, "code": code, "name_ar": row.name_ar }));
+        statements.push((
+            "INSERT INTO employees (id, code, name_ar, job_id, department, site_id, shift_id,
+                                    supervisor_id, weekly_off_day, status, hired_at,
+                                    national_id_enc, national_id_hash, mobile_enc, mobile_hash)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'active', ?10, ?11, ?12, ?13, ?14)",
+            vec![
+                wasm_bindgen::JsValue::from_str(&employee_id),
+                wasm_bindgen::JsValue::from_str(&code),
+                wasm_bindgen::JsValue::from_str(&row.name_ar),
+                wasm_bindgen::JsValue::from_str(&row.job_id),
+                wasm_bindgen::JsValue::from_str(&row.department),
+                opt(&row.site_id),
+                wasm_bindgen::JsValue::from_str(&row.shift_id),
+                opt(&row.supervisor_id),
+                match row.weekly_off_day {
+                    Some(day) => wasm_bindgen::JsValue::from_f64(day as f64),
+                    None => wasm_bindgen::JsValue::NULL,
+                },
+                wasm_bindgen::JsValue::from_str(&row.hired_at),
+                wasm_bindgen::JsValue::from_str(&national_encrypted),
+                wasm_bindgen::JsValue::from_str(&row.national_index),
+                wasm_bindgen::JsValue::from_str(&mobile_encrypted),
+                wasm_bindgen::JsValue::from_str(&row.mobile_index),
+            ],
+        ));
+    }
+    statements.push((
+        "INSERT INTO audit_log (actor_user_id, actor_role, action, entity_type, entity_id, old_value, new_value)
+         VALUES (?1, ?2, 'employee.import', 'employee', NULL, 'none', ?3)",
+        vec![
+            wasm_bindgen::JsValue::from_str(&actor.id),
+            wasm_bindgen::JsValue::from_str(&actor.role_code),
+            wasm_bindgen::JsValue::from_str(&format!("imported:{}", prepared.len())),
+        ],
+    ));
+    run_batch_n(&db, statements)
+        .await
+        .map_err(|_| ApiError::Internal("failed to import employees"))?;
+
+    http::json(&serde_json::json!({ "ok": true, "imported": created.len(), "employees": created }), 201)
+}
+
+struct Prepared {
+    name_ar: String,
+    mobile: String,
+    mobile_index: String,
+    national_index: String,
+    national_id: String,
+    job_id: String,
+    department: String,
+    shift_id: String,
+    site_id: Option<String>,
+    supervisor_id: Option<String>,
+    weekly_off_day: Option<i64>,
+    hired_at: String,
+}
+
+/// بيدوّر على الوظيفة/الوردية/الموقع بالمعرّف أو بالاسم، ويرجّع (المعرّف، القسم).
+async fn resolve(db: &worker::D1Database, table: &str, value: &str) -> Result<Option<(String, String)>, ApiError> {
+    let value = value.trim();
+    let column = if table == "job_titles" { "department" } else { "name_ar" };
+    let sql = format!(
+        "SELECT id, {column} AS department FROM {table} WHERE id = ?1 OR name_ar = ?1 LIMIT 1"
+    );
+    let found = bound(db, &sql, &[wasm_bindgen::JsValue::from_str(value)])?
+        .first::<ResolvedRow>(None)
+        .await
+        .map_err(|_| ApiError::Internal("failed to resolve reference"))?;
+    Ok(found.map(|row| (row.id, row.department)))
+}
+
+#[derive(Deserialize)]
+struct ResolvedRow {
+    id: String,
+    department: String,
+}

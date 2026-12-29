@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 use worker::*;
 
+use crate::config::Config;
 use crate::error::ApiError;
 use crate::http;
 use crate::parts::security::routes::{bound, require, run_batch_n, UserRow};
@@ -567,7 +568,7 @@ struct CloseSiteBody {
 }
 
 /// `POST /v1/sites/:id/close` — قفل مش حذف: الموظفين بيبقوا بدون موقع والمشرف بيتشال.
-pub async fn close_site(mut req: Request, env: &Env, id: &str) -> Result<Response, ApiError> {
+pub async fn close_site(mut req: Request, env: &Env, cfg: &Config, id: &str) -> Result<Response, ApiError> {
     let actor = require(&req, env, "sites.close").await?;
     let db = db(env)?;
     let current = bound(
@@ -609,49 +610,82 @@ pub async fn close_site(mut req: Request, env: &Env, id: &str) -> Result<Respons
         "employees_without_site": moved,
     })
     .to_string();
-    // ١) القفل نفسه في جملة واحدة مشروطة: الانتقال active → closed بيحصل مرة واحدة بس.
-    //    عدد الصفوف المتأثرة هو الدليل إن الانتقال حصل في الطلب ده (مش في طلب متزامن).
-    let transition = run_batch_n(
-        &db,
-        vec![(
-            "UPDATE sites SET status = 'closed', closed_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
-                    closed_reason = ?1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-              WHERE id = ?2 AND status = 'active'",
-            vec![
-                wasm_bindgen::JsValue::from_str(&reason),
-                wasm_bindgen::JsValue::from_str(id),
-            ],
-        )],
-    )
-    .await?;
-    if transition.first().copied().unwrap_or(0) == 0 {
-        return Err(ApiError::Conflict("الموقع مقفول بالفعل"));
-    }
-
-    // ٢) بعد ما ملكنا الانتقال: المشرف بيتشال، وموظفين الموقع بيبقوا بدون موقع، والتدقيق — في معاملة واحدة.
-    run_batch_n(
+    // انتقال واحد ذرّي: جملة القفل بشرط الحالة + علامة عملية فريدة، وكل جملة تانية
+    // (حذف المشرف، تصفير مواقع الموظفين، التدقيق) مشروطة بنفس العلامة.
+    // الطلب اللي ما ملكش الانتقال: الحارس بيفشل المعاملة كلها → ٤٠٩ ومفيش أي أثر.
+    let op_id = crate::parts::security::session::uuid_like()?;
+    let result = run_batch_n(
         &db,
         vec![
             (
-                "DELETE FROM site_supervisors WHERE site_id = ?1",
-                vec![wasm_bindgen::JsValue::from_str(id)],
+                "UPDATE sites SET status = 'closed', closed_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+                        closed_reason = ?1, close_op_id = ?3, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+                  WHERE id = ?2 AND status = 'active'",
+                vec![
+                    wasm_bindgen::JsValue::from_str(&reason),
+                    wasm_bindgen::JsValue::from_str(id),
+                    wasm_bindgen::JsValue::from_str(&op_id),
+                ],
+            ),
+            // حارس: الانتقال ما حصلش في الطلب ده → المعاملة كلها ترجع.
+            (
+                "INSERT INTO audit_log (actor_user_id)
+                 SELECT NULL WHERE NOT EXISTS (SELECT 1 FROM sites WHERE id = ?1 AND close_op_id = ?2)",
+                vec![
+                    wasm_bindgen::JsValue::from_str(id),
+                    wasm_bindgen::JsValue::from_str(&op_id),
+                ],
+            ),
+            (
+                "DELETE FROM site_supervisors WHERE site_id = ?1 AND ?2 = ?2",
+                vec![
+                    wasm_bindgen::JsValue::from_str(id),
+                    wasm_bindgen::JsValue::from_str(&op_id),
+                ],
             ),
             (
                 "UPDATE employees SET site_id = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-                  WHERE site_id = ?1",
-                vec![wasm_bindgen::JsValue::from_str(id)],
+                  WHERE site_id = ?1 AND ?2 = ?2",
+                vec![
+                    wasm_bindgen::JsValue::from_str(id),
+                    wasm_bindgen::JsValue::from_str(&op_id),
+                ],
             ),
-            audit(
-                &actor,
-                "site.closed",
-                "sites",
-                id,
-                Some(serde_json::json!({ "status": current.status }).to_string()),
-                Some(audit_new),
-            ),
+            if crate::parts::security::routes::fault(&req, cfg, "site_close_tx")? {
+                // عطل محقون: الجملة دي بتفشل، فالقفل نفسه بيرجع — مفيش موقع مقفول نصّ قفل.
+                ("INSERT INTO audit_log (actor_user_id) VALUES (NULL)", Vec::new())
+            } else {
+                audit(
+                    &actor,
+                    "site.closed",
+                    "sites",
+                    id,
+                    Some(serde_json::json!({ "status": current.status }).to_string()),
+                    Some(audit_new),
+                )
+            },
         ],
     )
-    .await?;
+    .await;
+    if result.is_err() {
+        // لو السبب إن حد تاني ملك الانتقال → ٤٠٩. أي فشل تاني → ٥٠٠ (والموقع زي ما هو).
+        let mine = bound(
+            &db,
+            "SELECT id FROM sites WHERE id = ?1 AND close_op_id = ?2",
+            &[
+                wasm_bindgen::JsValue::from_str(id),
+                wasm_bindgen::JsValue::from_str(&op_id),
+            ],
+        )?
+        .first::<IdRow>(None)
+        .await
+        .map_err(|_| ApiError::Internal("failed to read site"))?
+        .is_some();
+        if !mine {
+            return Err(ApiError::Conflict("الموقع مقفول بالفعل"));
+        }
+        return Err(ApiError::Internal("failed to close site"));
+    }
 
     http::json(
         &serde_json::json!({

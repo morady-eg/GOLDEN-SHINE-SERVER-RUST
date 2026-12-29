@@ -306,7 +306,7 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         }
         _ if site_action(&path).map(|(action, _)| action) == Some("close") => {
             let (_, id) = site_action(&path).unwrap_or_default();
-            crate::parts::time::routes::close_site(req, env, &id).await
+            crate::parts::time::routes::close_site(req, env, cfg, &id).await
         }
         _ if site_action(&path).map(|(action, _)| action) == Some("shifts") => {
             let (_, id) = site_action(&path).unwrap_or_default();

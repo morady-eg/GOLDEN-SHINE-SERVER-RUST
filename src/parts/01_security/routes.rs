@@ -65,6 +65,7 @@ const FAULT_NAMES: &[&str] = &[
     "attempts",
     "employee_tx",
     "import_code_conflict",
+    "site_close_tx",
     "permissions",
     "audit",
     "bootstrap",

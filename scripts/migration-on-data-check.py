@@ -32,6 +32,10 @@ EXPECTED = {
         "tables": [],
         "columns": [],
     },
+    "0050_site_close_op": {
+        "tables": [],
+        "columns": [("sites", "close_op_id")],
+    },
     # 0049 فهرس فريد على `site_id`: الموقع في مجموعة واحدة.
     "0049_site_group_one_per_site": {
         "tables": [],
@@ -122,6 +126,9 @@ def pre_target(conn, target):
             ("77777777-7777-4777-8777-777777777777", "window_open_minutes", 25, "2026-12-03T00:00:00.000Z"),
             ("88888888-8888-4888-8888-888888888888", "grace_minutes", 4, "2026-12-02T00:00:00.000Z"),
             ("88888888-8888-4888-8888-888888888888", "window_open_minutes", 30, "2026-12-01T00:00:00.000Z"),
+            # تعادل بالظبط على نفس الحقل ونفس التوقيت: الحسم بـrowid (اللي إدخاله أحدث = ب).
+            ("77777777-7777-4777-8777-777777777777", "window_close_minutes", 200, "2026-12-04T00:00:00.000Z"),
+            ("88888888-8888-4888-8888-888888888888", "window_close_minutes", 220, "2026-12-04T00:00:00.000Z"),
         ]
         for group, field, value, updated in overrides:
             conn.execute(
@@ -193,13 +200,15 @@ def main():
         if members != 1:
             problems.append(f"عدد العضويات بعد التنظيف {members} (المطلوب 1)")
         kept = conn.execute("SELECT group_id FROM site_group_members").fetchone()
-        if not kept or kept[0] != "77777777-7777-4777-8777-777777777777":
-            problems.append(f"التنظيف احتفظ بمجموعة غلط (المطلوب اللي استثناءاتها الأحدث): {kept}")
+        if not kept or kept[0] != "88888888-8888-4888-8888-888888888888":
+            problems.append(f"التنظيف احتفظ بمجموعة غلط (المطلوب اللي استثناءاتها الأحدث، والتعادل بالـrowid): {kept}")
         rules_after = effective_group_rules(conn, "22222222-2222-4222-8222-222222222222")
         if rules_before != rules_after:
             problems.append(f"القيم السارية اتغيرت بعد الترحيل: {rules_before} → {rules_after}")
         if rules_before.get("grace_minutes") != 4 or rules_before.get("window_open_minutes") != 25:
             problems.append(f"بيانات الاختبار مش زي المتوقع: {rules_before}")
+        if rules_before.get("window_close_minutes") != 220:
+            problems.append(f"التعادل مش محسوم بالـrowid: {rules_before}")
 
     if problems:
         for problem in problems:

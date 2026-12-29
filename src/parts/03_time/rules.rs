@@ -104,12 +104,23 @@ pub async fn load_global_rules(db: &worker::D1Database) -> Result<Rules, ApiErro
     Ok(row.unwrap_or_default())
 }
 
-#[derive(Deserialize)]
-struct OverrideRow {
-    scope_id: String,
-    field: String,
-    value_int: i64,
-    updated_at: String,
+#[derive(Deserialize, Debug)]
+pub struct OverrideRow {
+    pub scope_id: String,
+    pub field: String,
+    pub value_int: i64,
+    pub updated_at: String,
+    pub rowid: i64,
+}
+
+/// ترتيب الاستثناءات: الأقدم الأول، فالأحدث يغلب. والتعادل بيتحسم بـ`rowid` (الأحدث إدخالًا)
+/// — **نفس** القاعدة اللي ترحيل `0049` بيستخدمها، عشان الترحيل ما يغيّرش القاعدة السارية.
+pub fn order_overrides(rows: &mut [OverrideRow]) {
+    rows.sort_by(|left, right| {
+        left.updated_at
+            .cmp(&right.updated_at)
+            .then(left.rowid.cmp(&right.rowid))
+    });
 }
 
 #[derive(Deserialize)]
@@ -148,7 +159,7 @@ pub async fn resolve_rules(
     for group in &groups {
         let rows = bound(
             db,
-            "SELECT scope_id, field, value_int, updated_at FROM rule_overrides
+            "SELECT scope_id, field, value_int, updated_at, rowid FROM rule_overrides
               WHERE scope_type = 'group' AND scope_id = ?1",
             &[wasm_bindgen::JsValue::from_str(&group.group_id)],
         )?
@@ -159,7 +170,7 @@ pub async fn resolve_rules(
         .map_err(|_| ApiError::Internal("failed to read group overrides"))?;
         group_overrides.extend(rows);
     }
-    group_overrides.sort_by(|left, right| left.updated_at.cmp(&right.updated_at));
+    order_overrides(&mut group_overrides);
     for row in group_overrides {
         if limits(&row.field).is_some() {
             rules.set(&row.field, row.value_int);
@@ -169,7 +180,7 @@ pub async fn resolve_rules(
 
     let site_rows = bound(
         db,
-        "SELECT scope_id, field, value_int, updated_at FROM rule_overrides
+        "SELECT scope_id, field, value_int, updated_at, rowid FROM rule_overrides
           WHERE scope_type = 'site' AND scope_id = ?1",
         &[wasm_bindgen::JsValue::from_str(site_id)],
     )?
@@ -310,6 +321,18 @@ mod tests {
         let bad = serde_json::json!([{ "up_to_minutes": 30, "amount_piasters": 500 }, { "up_to_minutes": 10, "amount_piasters": 1500 }]);
         assert!(normalize_tiers(&bad).is_err());
         assert!(normalize_tiers(&serde_json::Value::Null).unwrap().is_none());
+    }
+
+    #[test]
+    fn التعادل_بيتحسم_بالـrowid_زي_الترحيل() {
+        let mut rows = vec![
+            OverrideRow { scope_id: "a".into(), field: "grace_minutes".into(), value_int: 9, updated_at: "2026-12-01T00:00:00.000Z".into(), rowid: 5 },
+            OverrideRow { scope_id: "b".into(), field: "grace_minutes".into(), value_int: 4, updated_at: "2026-12-01T00:00:00.000Z".into(), rowid: 9 },
+        ];
+        order_overrides(&mut rows);
+        // نفس التوقيت: اللي rowid بتاعه أكبر هو اللي يغلب (آخر واحد في الترتيب).
+        assert_eq!(rows.last().unwrap().scope_id, "b");
+        assert_eq!(rows.last().unwrap().value_int, 4);
     }
 
     #[test]

@@ -1537,18 +1537,16 @@ pub async fn import_employees(mut req: Request, env: &Env, cfg: &Config) -> Resu
                     worker::console_error!("import failed: {text}");
                     // حارس الصفوف: موقع/وردية اتقفلوا (قبل الطلب أو في نفس اللحظة) → ٤٢٢ مش ٥٠٠.
                     // بنفحص **كل** الصفوف، مش أول كام صف.
-                    let mut site_ids: Vec<String> = Vec::new();
-                    let mut shift_ids: Vec<String> = Vec::new();
+                    let mut site_set: HashSet<String> = HashSet::new();
+                    let mut shift_set: HashSet<String> = HashSet::new();
                     for row in prepared.iter() {
                         if let Some(site) = row.site_id.clone() {
-                            if !site_ids.contains(&site) {
-                                site_ids.push(site);
-                            }
+                            site_set.insert(site);
                         }
-                        if !shift_ids.contains(&row.shift_id) {
-                            shift_ids.push(row.shift_id.clone());
-                        }
+                        shift_set.insert(row.shift_id.clone());
                     }
+                    let site_ids: Vec<String> = site_set.into_iter().collect();
+                    let shift_ids: Vec<String> = shift_set.into_iter().collect();
                     let active_sites = count_active_sites(&db, &site_ids).await?;
                     let active_shifts = count_active_shifts(&db, &shift_ids).await?;
                     if active_sites < site_ids.len() as i64 || active_shifts < shift_ids.len() as i64 {

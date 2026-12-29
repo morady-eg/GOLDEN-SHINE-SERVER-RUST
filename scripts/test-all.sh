@@ -213,7 +213,7 @@ GROUP_ROWS="${GROUP_ROWS}| وحدة Rust | ${unit_pass:-0} | ${unit_fail:-0} |
 - اختبارات وحدة Rust فشلت"
 
 say "٢ج) الترحيلات على قاعدة فيها بيانات (مش قاعدة فاضية بس)"
-DATA_MIGRATIONS="0041_part2_employees 0042_user_status_op 0048_code_reservations_employee 0049_site_group_one_per_site"
+DATA_MIGRATIONS="0041_part2_employees 0042_user_status_op 0048_code_reservations_employee 0049_site_group_one_per_site 0050_site_close_op"
 for mig in $DATA_MIGRATIONS; do
   if ! python3 scripts/migration-on-data-check.py "$mig"; then
     FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
@@ -442,6 +442,13 @@ note "موظفين من غير ربط حجز (employee_id): ${no_link:-?} (ال�
 - عدد الموظفين بعد التصادم المحقون مش +3"; }
 [ "${no_link:-1}" = "0" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
 - فيه موظف من غير ربط حجز بالـemployee_id"; }
+
+# سطر قفل واحد بالظبط لكل موقع (مفيش site.closed مكرر).
+dup_close=$(npx wrangler d1 execute gs-payroll-local --local --json \
+  --command "SELECT count(*) AS c FROM (SELECT entity_id FROM audit_log WHERE action = 'site.closed' GROUP BY entity_id HAVING count(*) > 1)" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+note "مواقع ليها أكتر من سطر site.closed: ${dup_close:-?} (المطلوب 0)"
+[ "${dup_close:-1}" = "0" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- فيه موقع ليه أكتر من سطر تدقيق site.closed"; }
 
 # كل موظف له صف حالة `active` واحد بالظبط، ومفيش موظف من غير سجل.
 no_history=$(npx wrangler d1 execute gs-payroll-local --local --json \

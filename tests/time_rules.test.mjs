@@ -419,10 +419,47 @@ test("بند ٢١: استيراد وقفل الموقع في نفس اللحظة
     post("/v1/employees/import", { rows }, headers),
     post(`/v1/sites/${target.id}/close`, { reason: "قفل متزامن" }, headers),
   ]);
-  assert.ok([200, 409].includes(closed.status), `القفل: ${closed.status}`);
+  assert.equal(closed.status, 200, `القفل لازم ينجح (مفيش قفل تاني): ${closed.status}`);
   assert.ok([201, 422].includes(imported.status), `الاستيراد: ${imported.status}`);
 
   const detail = await (await get(`/v1/sites/${target.id}`, headers)).json();
   assert.equal(detail.status, "closed");
   assert.equal(detail.employees.length, 0, `فيه ${detail.employees.length} موظف متعلق بموقع مقفول`);
+});
+
+test("بند ٢٢: مجموعة بلا استثناءات وحقل بلا استثناء بيرجعوا للعام", async () => {
+  const headers = { authorization: `Bearer ${await opsToken()}` };
+  const target = await (await post("/v1/sites", site("موقع مجموعة فاضية ٣٠٣٤"), headers)).json();
+  const group = await (await post("/v1/site-groups", { name_ar: "مجموعة فاضية ٣٠٣٤" }, headers)).json();
+  await put(`/v1/site-groups/${group.id}/sites`, { site_ids: [target.id] }, headers);
+  await put(`/v1/attendance-rules/overrides/group/${group.id}`, { field: "grace_minutes", value: 11 }, headers);
+
+  const effective = await (await get(`/v1/attendance-rules/effective?site_id=${target.id}`, headers)).json();
+  assert.equal(effective.rules.grace_minutes, 11, "الحقل اللي عليه استثناء ياخد استثناء المجموعة");
+  assert.equal(effective.sources.grace_minutes, `group:${group.id}`);
+  // حقل بلا استثناء في أي مجموعة = العام.
+  assert.equal(effective.sources.window_open_minutes, "global", `مصدر النافذة: ${effective.sources.window_open_minutes}`);
+  assert.equal(effective.rules.window_open_minutes, 15);
+});
+
+test("بند ٢٢: فشل في آخر خطوة القفل مابيسيبش أثر (الموقع لسه مفتوح والموظفين زي ما هم)", async () => {
+  const headers = { authorization: `Bearer ${await opsToken()}` };
+  const target = await (await post("/v1/sites", site("موقع فشل قفل ٣٠٣٥"), headers)).json();
+  const employee = await (await post("/v1/employees", {
+    name_ar: "موظف فشل قفل", mobile: "01000033035", national_id: "29001011233035",
+    job_id: JOB, shift_id: SHIFT, hired_at: "2026-12-01", site_id: target.id,
+  }, headers)).json();
+
+  const failed = await post(`/v1/sites/${target.id}/close`, { reason: "قفل هيفشل" },
+    { ...headers, "x-fault": "site_close_tx" });
+  assert.equal(failed.status, 500, `القفل المفروض يفشل: ${failed.status}`);
+
+  const detail = await (await get(`/v1/sites/${target.id}`, headers)).json();
+  assert.equal(detail.status, "active", `الموقع لازم يفضل مفتوح: ${detail.status}`);
+  assert.equal(detail.employees.length, 1, `الموظف لازم يفضل على الموقع: ${detail.employees.length}`);
+
+  const retry = await post(`/v1/sites/${target.id}/close`, { reason: "قفل بعد الفشل" }, headers);
+  assert.equal(retry.status, 200, `إعادة المحاولة لازم تنجح: ${retry.status}`);
+  const after = await (await get(`/v1/employees/${employee.id}`, headers)).json();
+  assert.equal(after.site_id, null, "بعد القفل الناجح الموظف بيبقى بدون موقع");
 });

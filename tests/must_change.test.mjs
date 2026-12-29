@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 
 const BASE = process.env.BASE_URL ?? "http://127.0.0.1:8787";
 const BOOTSTRAP = process.env.BOOTSTRAP_TOKEN ?? "local-dev-bootstrap-token";
-const TEMP = "Temp-Pass-2026!";
+const TEMP = "Temp-Pass-1";
 const FINAL = "Staging-Pass-1";
 
 const post = (path, body, headers = {}) =>

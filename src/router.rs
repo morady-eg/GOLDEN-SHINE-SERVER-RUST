@@ -100,6 +100,16 @@ fn override_scope(path: &str) -> Option<(String, String)> {
     Some((scope_type.to_string(), scope_id.to_string()))
 }
 
+/// `/v1/roles/<code>/permissions`.
+fn role_permissions_code(path: &str) -> Option<String> {
+    let rest = path.strip_prefix("/v1/roles/")?;
+    let code = rest.strip_suffix("/permissions")?;
+    if code.is_empty() || code.contains('/') {
+        return None;
+    }
+    Some(code.to_string())
+}
+
 /// `/v1/site-groups/<id>/sites`.
 fn group_sites_id(path: &str) -> Option<String> {
     let rest = path.strip_prefix("/v1/site-groups/")?;
@@ -198,6 +208,8 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         "/v1/sites" | "/v1/shifts" | "/v1/site-groups" => &["GET", "POST"],
         "/v1/attendance-rules" => &["GET", "PATCH"],
         "/v1/attendance-rules/effective" | "/v1/attendance-rules/window" => &["GET"],
+        "/v1/permissions" | "/v1/roles" => &["GET"],
+        _ if role_permissions_code(&path).is_some() => &["PUT"],
         _ if override_scope(&path).is_some() => &["PUT", "DELETE"],
         _ if group_sites_id(&path).is_some() => &["PUT"],
         _ if site_action(&path).map(|(action, _)| action) == Some("close") => &["POST"],
@@ -284,6 +296,12 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         }
         "/v1/attendance-rules/window" => {
             crate::parts::time::rules_routes::shift_window(&req, env).await
+        }
+        "/v1/permissions" => crate::parts::attendance::permissions::list_permissions(&req, env).await,
+        "/v1/roles" => crate::parts::attendance::permissions::list_roles(&req, env).await,
+        _ if role_permissions_code(&path).is_some() => {
+            let code = role_permissions_code(&path).unwrap_or_default();
+            crate::parts::attendance::permissions::set_role_permissions(req, env, &code).await
         }
         _ if override_scope(&path).is_some() => {
             let (scope_type, scope_id) = override_scope(&path).unwrap_or_default();

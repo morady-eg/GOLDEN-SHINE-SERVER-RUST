@@ -390,6 +390,7 @@ run_suite "وسائط وحذف الموظف" tests/employees_media_delete.test.m
 run_suite "استيراد الموظفين" tests/employees_import.test.mjs || true
 run_suite "المواقع والورديات" tests/sites_shifts.test.mjs || true
 run_suite "قواعد الوقت" tests/time_rules.test.mjs || true
+run_suite "صلاحيات الجزء ٤" tests/permissions_part4.test.mjs || true
 # فشل محقون جوه معاملة الإنشاء: الحجز لازم يرجع معاه (مفيش كود محجوز من غير موظف).
 res_before=$(npx wrangler d1 execute gs-payroll-local --local --json \
   --command "SELECT count(*) AS c FROM employee_code_reservations" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)

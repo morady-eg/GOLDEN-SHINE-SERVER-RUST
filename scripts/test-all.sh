@@ -213,7 +213,7 @@ GROUP_ROWS="${GROUP_ROWS}| وحدة Rust | ${unit_pass:-0} | ${unit_fail:-0} |
 - اختبارات وحدة Rust فشلت"
 
 say "٢ج) الترحيلات على قاعدة فيها بيانات (مش قاعدة فاضية بس)"
-DATA_MIGRATIONS="0041_part2_employees 0042_user_status_op 0048_code_reservations_employee 0049_site_group_one_per_site 0050_site_close_op"
+DATA_MIGRATIONS="0041_part2_employees 0042_user_status_op 0048_code_reservations_employee 0049_site_group_one_per_site 0050_site_close_op 0051_approval_requests"
 for mig in $DATA_MIGRATIONS; do
   if ! python3 scripts/migration-on-data-check.py "$mig"; then
     FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
@@ -391,6 +391,7 @@ run_suite "استيراد الموظفين" tests/employees_import.test.mjs || t
 run_suite "المواقع والورديات" tests/sites_shifts.test.mjs || true
 run_suite "قواعد الوقت" tests/time_rules.test.mjs || true
 run_suite "صلاحيات الجزء ٤" tests/permissions_part4.test.mjs || true
+run_suite "طلبات الموافقة (الجزء ٤)" tests/approvals_part4.test.mjs || true
 # فشل محقون جوه معاملة الإنشاء: الحجز لازم يرجع معاه (مفيش كود محجوز من غير موظف).
 res_before=$(npx wrangler d1 execute gs-payroll-local --local --json \
   --command "SELECT count(*) AS c FROM employee_code_reservations" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)

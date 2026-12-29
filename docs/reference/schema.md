@@ -64,6 +64,12 @@
 | `attendance` | `id`, `employee_id`, `work_date`, `site_id`, `shift_id` (صورة وقت البصمة), `check_in_at`, `source` (gps/manual/supervisor/offline), `lat`, `lng`, `accuracy_m`, `status` (normal/review/rejected), `client_uuid` (فريد), `reviewed_by`, `reviewed_at`, `original_json` |
 | `attendance_day_status` | حالة اليوم للعرض والتقارير: حضور/غياب/راحة/مراجعة |
 
+## الجزء ٤ — الصلاحيات وطلبات الموافقة (`0051`)
+
+| الجدول | الغرض |
+|---|---|
+| `approval_requests` | طلب موافقة مدير التشغيل على فعل مشرف عام: `kind` (واحد من ستة: `expenses` / `weekly_leave` / `attendance_review` / `extra_shifts` / `work_time_change` / `site_transfer`)، `status` (`pending` / `approved` / `rejected`)، `requested_by_user_id`, `requested_by_role`, `target_employee_id`, `payload_json` (التغيير المطلوب)، `decided_by_user_id`, `decided_at`, `decision_reason`, `applied` (التغيير اتنفّذ فعلًا ولا لأ)، `created_at`. مفهرس على (`status`, `created_at`) و(`requested_by_user_id`, `created_at`) |
+
 ## الجزء ٥ — الحركات المالية
 
 | الجدول | الغرض |
@@ -158,6 +164,7 @@
 - `employee_id_cards.byte_size`: بين ١ و٢٦٢١٤٤ (٢٥٦ كيلوبايت).
 - `rule_overrides`: مفتاح أساسي (`scope_type`, `scope_id`, `field`) — استثناء واحد لكل حقل لكل نطاق.
 - `permits`: ممنوع طلبين إذن لنفس الموظف في نفس اليوم.
+- `approval_requests.kind`: محصور في الستة المعروفة (CHECK في القاعدة)، و`status` في (`pending`/`approved`/`rejected`).
 
 ## الجزء ٨ — الإشعارات وتوكنات الأجهزة (`0024`)
 
@@ -185,3 +192,4 @@
 | `0044_pii_pairs_and_profile_events` | متطبّق على الإنتاج |
 | `0045` | **متخطّى/محجوز** — كان شغل كلمة السر المؤقتة اللي اترجع (`c853128`)، والرقم مينفعش يتعاد استخدامه. الترحيل الجاي ليه هيكون `0047` |
 | `0046_employee_status_op` | متطبّق على الإنتاج |
+| `0051_approval_requests` | جديد في الجزء ٤ — جدول طلبات الموافقة |

@@ -32,6 +32,10 @@ EXPECTED = {
         "tables": [],
         "columns": [],
     },
+    "0051_approval_requests": {
+        "tables": ["approval_requests"],
+        "columns": [("approval_requests", "applied")],
+    },
     "0050_site_close_op": {
         "tables": [],
         "columns": [("sites", "close_op_id")],

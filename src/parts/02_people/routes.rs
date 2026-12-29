@@ -496,6 +496,79 @@ pub async fn patch_employee(mut req: Request, env: &Env, id: &str) -> Result<Res
     .map_err(|_| ApiError::Internal("failed to read employee"))?
     .ok_or(ApiError::NotFound)?;
 
+    // بند ٤-١ (تكملة): تعديل موقع الموظف أو ورديته فعل حساس — بيروح لطلب موافقة
+    // مدير التشغيل إلا لو اللي بيعمل التعديل معاه مفتاح التجاوز بتاع النوع ده.
+    // مفيش تعديل بيتنفّذ قبل الاعتماد، والرد بيقول `pending_approval` + معرّف الطلب.
+    let site_differs = body
+        .site_id
+        .as_deref()
+        .map(|value| Some(value) != current.site_id.as_deref())
+        .unwrap_or(false);
+    let shift_differs = body
+        .shift_id
+        .as_deref()
+        .map(|value| value != current.shift_id)
+        .unwrap_or(false);
+    let mut pending: Vec<(&str, serde_json::Value)> = Vec::new();
+    if site_differs && !crate::parts::attendance::approvals::can_bypass(env, &actor, "site_transfer").await? {
+        pending.push((
+            "site_transfer",
+            serde_json::json!({ "site_id": body.site_id, "from_site_id": current.site_id }),
+        ));
+    }
+    if shift_differs && !crate::parts::attendance::approvals::can_bypass(env, &actor, "work_time_change").await? {
+        pending.push((
+            "work_time_change",
+            serde_json::json!({ "shift_id": body.shift_id, "from_shift_id": current.shift_id }),
+        ));
+    }
+    if !pending.is_empty() {
+        // نفس فحوص المسار المباشر: الموقع/الوردية لازم يكونوا موجودين وسارين.
+        if let Some(site_id) = body.site_id.as_deref().filter(|value| !value.is_empty()) {
+            ensure_exists(
+                &db,
+                "SELECT id FROM sites WHERE id = ?1 AND status = 'active'",
+                site_id,
+                "الموقع مش موجود أو مقفول",
+            )
+            .await?;
+        }
+        if let Some(shift_id) = body.shift_id.as_deref() {
+            ensure_exists(
+                &db,
+                "SELECT id FROM shifts WHERE id = ?1 AND active = 1",
+                shift_id,
+                "الوردية مش موجودة أو مقفولة",
+            )
+            .await?;
+        }
+        // الطلب بيحمل نوع واحد؛ تعديلات تانية في نفس النداء كانت هتضيع، فبنرفضها بوضوح.
+        let mixed = body.name_ar.is_some()
+            || body.job_id.is_some()
+            || body.supervisor_id.is_some()
+            || body.weekly_off_day.is_some()
+            || body.hired_at.is_some();
+        if mixed {
+            return Err(ApiError::Validation(
+                "نقل الموقع أو تغيير الوردية بيروح لوحده في طلب موافقة — ابعت باقي التعديلات في نداء منفصل",
+            ));
+        }
+        let mut request_ids: Vec<String> = Vec::new();
+        for (kind, payload) in pending {
+            let request_id =
+                crate::parts::attendance::approvals::create_request(env, &actor, kind, Some(id), &payload).await?;
+            request_ids.push(request_id);
+        }
+        return http::json(
+            &serde_json::json!({
+                "status": "pending_approval",
+                "request_ids": request_ids,
+                "employee_id": id,
+            }),
+            202,
+        );
+    }
+
     // التغييرات المسموحة بس، وكل واحد بيتحسب لوحده عشان السجل.
     let mut changes: Vec<(&str, Option<String>, Option<String>)> = Vec::new();
     if let Some(name) = body.name_ar.as_deref() {

@@ -668,23 +668,28 @@ pub async fn close_site(mut req: Request, env: &Env, cfg: &Config, id: &str) -> 
     )
     .await;
     if result.is_err() {
-        // لو السبب إن حد تاني ملك الانتقال → ٤٠٩. أي فشل تاني → ٥٠٠ (والموقع زي ما هو).
-        let mine = bound(
+        // المعاملة رجعت كلها. لو الموقع لسه مفتوح → فشل حقيقي (٥٠٠) ومفيش أثر.
+        // لو بقى مقفول بعلامة غير علامتنا → طلب تاني ملك الانتقال (٤٠٩).
+        #[derive(Deserialize)]
+        struct CloseState {
+            status: String,
+            close_op_id: Option<String>,
+        }
+        let state = bound(
             &db,
-            "SELECT id FROM sites WHERE id = ?1 AND close_op_id = ?2",
-            &[
-                wasm_bindgen::JsValue::from_str(id),
-                wasm_bindgen::JsValue::from_str(&op_id),
-            ],
+            "SELECT status, close_op_id FROM sites WHERE id = ?1",
+            &[wasm_bindgen::JsValue::from_str(id)],
         )?
-        .first::<IdRow>(None)
+        .first::<CloseState>(None)
         .await
         .map_err(|_| ApiError::Internal("failed to read site"))?
-        .is_some();
-        if !mine {
-            return Err(ApiError::Conflict("الموقع مقفول بالفعل"));
+        .ok_or(ApiError::NotFound)?;
+        if state.status == "active" {
+            worker::console_error!("site close rolled back for {id}");
+            return Err(ApiError::Internal("failed to close site"));
         }
-        return Err(ApiError::Internal("failed to close site"));
+        let _ = state.close_op_id;
+        return Err(ApiError::Conflict("الموقع مقفول بالفعل"));
     }
 
     http::json(

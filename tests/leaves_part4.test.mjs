@@ -1,0 +1,165 @@
+/**
+ * الجزء ٤ بند ٢ — طلبات الراحة الأسبوعية.
+ * القواعد: يوم ثابت في الملف = مفيش طلب؛ طلب من الموظف لنفسه؛ حد أسبوعي ١ وشهري ٤ من الإعدادات؛
+ * اعتماد المشرف مبدئي (٢٠٢ «جاري المراجعة») وops نهائي؛ اليوم المعتمد يظهر في التقويم؛
+ * وops بس يلغي راحة معتمدة بسبب.
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+
+const BASE = process.env.BASE_URL ?? "http://127.0.0.1:8787";
+const PASSWORD = "Staging-Pass-1";
+const JOB = "11111111-1111-4111-8111-111111111111";
+const SHIFT = "33333333-3333-4333-8333-333333333333";
+
+const call = (method, path, body, headers = {}) =>
+  fetch(`${BASE}${path}`, {
+    method,
+    headers: { "content-type": "application/json", ...headers },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+const post = (path, body, headers = {}) => call("POST", path, body, headers);
+const get = (path, headers = {}) => call("GET", path, undefined, headers);
+const patch = (path, body, headers = {}) => call("PATCH", path, body, headers);
+
+let opSeq = 0;
+async function opsToken() {
+  opSeq += 1;
+  const res = await post("/v1/auth/login", {
+    mobile: "01000000001", password: PASSWORD, device_fingerprint: `device-leaves-ops-${opSeq}`,
+  });
+  assert.equal(res.status, 200, `دخول مدير التشغيل فشل: ${res.status}`);
+  return (await res.json()).token;
+}
+const ops = async () => ({ authorization: `Bearer ${await opsToken()}` });
+
+/** موظف + حساب بدور employee، بيرجّع التوكن ومعرّف الموظف. */
+async function makeEmployee(suffix, extra = {}) {
+  const headers = await ops();
+  const employee = await (await post("/v1/employees", {
+    name_ar: `موظف راحة ${suffix}`,
+    mobile: `0100006${suffix}`,
+    national_id: `2900101666${suffix}`,
+    job_id: JOB,
+    shift_id: SHIFT,
+    hired_at: "2026-12-01",
+    ...extra,
+  }, headers)).json();
+  assert.ok(employee.id, `الموظف ما اتخلقش: ${JSON.stringify(employee)}`);
+  const created = await post("/v1/users", {
+    mobile: `0100005${suffix}`, role_code: "employee", password: PASSWORD, employee_id: employee.id,
+  }, headers);
+  assert.equal(created.status, 201, `إنشاء حساب الموظف فشل: ${created.status}`);
+  const first = await post("/v1/auth/login", {
+    mobile: `0100005${suffix}`, password: PASSWORD, device_fingerprint: `device-emp-leaves-${suffix}`,
+  });
+  assert.equal(first.status, 200, `دخول الموظف فشل: ${first.status}`);
+  const temp = (await first.json()).token;
+  const final = `Emp-Leaves-${suffix}!`;
+  const rotated = await post("/v1/auth/password",
+    { current_password: PASSWORD, new_password: final }, { authorization: `Bearer ${temp}` });
+  assert.equal(rotated.status, 200, `تغيير كلمة الموظف فشل: ${rotated.status}`);
+  const login = await post("/v1/auth/login", {
+    mobile: `0100005${suffix}`, password: final, device_fingerprint: `device-emp-leaves-${suffix}`,
+  });
+  return { token: (await login.json()).token, employee };
+}
+
+/** مشرف عام مربوط بموظف معيّن (supervisor_id). */
+async function makeSupervisor(suffix, employeeId) {
+  const headers = await ops();
+  const supervisor = await (await post("/v1/employees", {
+    name_ar: `مشرف راحة ${suffix}`,
+    mobile: `0100004${suffix}`,
+    national_id: `2900101444${suffix}`,
+    job_id: "job-gs",
+    shift_id: SHIFT,
+    hired_at: "2026-12-01",
+  }, headers)).json();
+  await patch(`/v1/employees/${employeeId}`, { supervisor_id: supervisor.id }, headers);
+  await post("/v1/users", {
+    mobile: `0100003${suffix}`, role_code: "gs", password: PASSWORD, employee_id: supervisor.id,
+  }, headers);
+  const first = await post("/v1/auth/login", {
+    mobile: `0100003${suffix}`, password: PASSWORD, device_fingerprint: `device-gs-leaves-${suffix}`,
+  });
+  const temp = (await first.json()).token;
+  const final = `Gs-Leaves-${suffix}!`;
+  await post("/v1/auth/password", { current_password: PASSWORD, new_password: final }, { authorization: `Bearer ${temp}` });
+  const login = await post("/v1/auth/login", {
+    mobile: `0100003${suffix}`, password: final, device_fingerprint: `device-gs-leaves-${suffix}`,
+  });
+  return { token: (await login.json()).token, employee: supervisor };
+}
+
+/** أول يوم في الأسبوع الجاي (جوّه نافذة «الأسبوع الحالي» بتوقيت القاهرة مش دايمًا، فبناخد بكرة). */
+function tomorrow() {
+  const now = new Date(Date.now() + 2 * 60 * 60 * 1000); // القاهرة +٢ شتوي
+  now.setUTCDate(now.getUTCDate() + 1);
+  return now.toISOString().slice(0, 10);
+}
+
+test("بند ٢: طلب الراحة — من الموظف لنفسه، والحدود من الإعدادات", async () => {
+  const worker = await makeEmployee("5101");
+  const emp = { authorization: `Bearer ${worker.token}` };
+  const date = tomorrow();
+
+  const created = await post("/v1/leaves", { date }, emp);
+  assert.equal(created.status, 201, `الطلب فشل: ${created.status} `);
+  const request = await created.json();
+  assert.equal(request.status, "pending", "الطلب بيبدأ معلّق");
+
+  // حد أسبوعي ١: طلب تاني في نفس الأسبوع = ٤٠٩.
+  const second = await post("/v1/leaves", { date: tomorrow() }, emp);
+  assert.ok([409, 422].includes(second.status), `طلب تاني في نفس الأسبوع لازم يترفض: ${second.status}`);
+
+  // موظف ملفه فيه يوم راحة ثابت: مفيش طلب.
+  const fixed = await makeEmployee("5102", { weekly_off_day: 5 });
+  const fixedEmp = { authorization: `Bearer ${fixed.token}` };
+  const fixedTry = await post("/v1/leaves", { date }, fixedEmp);
+  assert.equal(fixedTry.status, 409, `يوم ثابت = مفيش طلب — لازم ٤٠٩: ${fixedTry.status}`);
+
+  // موظف تاني ميقدرش يعتمد طلب غيره.
+  const other = { authorization: `Bearer ${fixed.token}` };
+  const foreign = await post(`/v1/leaves/${request.id}/approve`, {}, other);
+  assert.ok([403, 404].includes(foreign.status), `اعتماد طلب موظف تاني لازم ٤٠٣: ${foreign.status}`);
+});
+
+test("بند ٢: اعتماد المشرف مبدئي، وops نهائي، واليوم يظهر في التقويم", async () => {
+  const worker = await makeEmployee("5201");
+  const emp = { authorization: `Bearer ${worker.token}` };
+  const supervisor = await makeSupervisor("5201", worker.employee.id);
+  const gs = { authorization: `Bearer ${supervisor.token}` };
+  const date = tomorrow();
+
+  const created = await (await post("/v1/leaves", { date }, emp)).json();
+
+  // المشرف العام: اعتماد مبدئي → ٢٠٢ «جاري المراجعة».
+  const provisional = await post(`/v1/leaves/${created.id}/approve`, {}, gs);
+  assert.equal(provisional.status, 202, `اعتماد المشرف لازم ٢٠٢: ${provisional.status} `);
+  const pendingBody = await provisional.json();
+  assert.equal(pendingBody.status, "pending_approval", "الحالة «جاري المراجعة»");
+  assert.ok(Array.isArray(pendingBody.request_ids) && pendingBody.request_ids.length === 1, "معرّف طلب الموافقة");
+
+  // ops يعتمد الطلب → اليوم يبقى معتمد.
+  const opsHeaders = await ops();
+  const decided = await post(`/v1/approvals/${pendingBody.request_ids[0]}/approve`, {}, opsHeaders);
+  assert.equal(decided.status, 200, `اعتماد ops فشل: ${decided.status} `);
+  const decision = await decided.json();
+  assert.equal(decision.applied, true, "التغيير اتنفّذ");
+
+  // التقويم: اليوم ظاهر معتمد.
+  const month = date.slice(0, 7);
+  const calendar = await (await get(`/v1/leaves?employee_id=${worker.employee.id}&month=${month}`, opsHeaders)).json();
+  const restDay = calendar.rest_days.find((row) => row.work_date === date);
+  assert.ok(restDay, `اليوم مش في التقويم: ${JSON.stringify(calendar.rest_days)}`);
+  assert.equal(restDay.status, "approved", "اليوم معتمد");
+
+  // إلغاء راحة معتمدة: ops بس، بسبب.
+  const gsCancel = await post(`/v1/rest-days/${restDay.id}/cancel`, { reason: "خطأ في التسجيل" }, gs);
+  assert.equal(gsCancel.status, 403, `المشرف مايلغيش راحة معتمدة: ${gsCancel.status}`);
+  const opsCancel = await post(`/v1/rest-days/${restDay.id}/cancel`, { reason: "خطأ في التسجيل" }, opsHeaders);
+  assert.equal(opsCancel.status, 200, `إلغاء ops فشل: ${opsCancel.status}`);
+  const after = await (await get(`/v1/leaves?employee_id=${worker.employee.id}&month=${month}`, opsHeaders)).json();
+  assert.equal(after.rest_days.find((row) => row.id === restDay.id).status, "cancelled", "اليوم بقى ملغي");
+});

@@ -151,6 +151,7 @@ struct DecisionBody {
 /// بينفّذ التغيير اللي الطلب بيطلبه (بعد الموافقة).
 async fn apply_request(
     row: &RequestRow,
+    actor_id: &str,
 ) -> Result<Vec<(&'static str, Vec<wasm_bindgen::JsValue>)>, ApiError> {
     let payload: serde_json::Value = serde_json::from_str(&row.payload_json)
         .map_err(|_| ApiError::Validation("محتوى الطلب غير صالح"))?;
@@ -188,7 +189,62 @@ async fn apply_request(
                 ],
             ));
         }
-        // الأنواع التانية بتتنفّذ في أجزائها (مصاريف، راحة، بصمات، ورديات إضافية).
+        "weekly_leave" => {
+            let leave_request = payload
+                .get("rest_day_request_id")
+                .and_then(|value| value.as_str())
+                .ok_or(ApiError::Validation("الطلب مش مربوط بطلب راحة"))?;
+            let work_date = payload
+                .get("work_date")
+                .and_then(|value| value.as_str())
+                .ok_or(ApiError::Validation("الطلب مفيهوش تاريخ"))?;
+            let action = payload
+                .get("action")
+                .and_then(|value| value.as_str())
+                .unwrap_or("approve");
+            if action == "reject" {
+                statements.push((
+                    "UPDATE rest_day_requests
+                        SET status = 'rejected', decided_by_user_id = ?1,
+                            decided_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'), decision_reason = ?2
+                      WHERE id = ?3 AND status = 'pending'",
+                    vec![
+                        wasm_bindgen::JsValue::from_str(&actor_id),
+                        match payload.get("reason").and_then(|value| value.as_str()) {
+                            Some(text) => wasm_bindgen::JsValue::from_str(text),
+                            None => wasm_bindgen::JsValue::NULL,
+                        },
+                        wasm_bindgen::JsValue::from_str(leave_request),
+                    ],
+                ));
+            } else {
+                let rest_day_id = crate::parts::security::session::uuid_like()?;
+                statements.push((
+                    "INSERT INTO rest_days (id, employee_id, work_date, status, source, rest_day_request_id,
+                                            approved_by_user_id, approved_at)
+                     VALUES (?1, ?2, ?3, 'approved', 'request', ?4, ?5,
+                             strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+                    vec![
+                        wasm_bindgen::JsValue::from_str(&rest_day_id),
+                        wasm_bindgen::JsValue::from_str(&employee_id),
+                        wasm_bindgen::JsValue::from_str(work_date),
+                        wasm_bindgen::JsValue::from_str(leave_request),
+                        wasm_bindgen::JsValue::from_str(&actor_id),
+                    ],
+                ));
+                statements.push((
+                    "UPDATE rest_day_requests
+                        SET status = 'approved', decided_by_user_id = ?1,
+                            decided_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+                      WHERE id = ?2 AND status = 'pending'",
+                    vec![
+                        wasm_bindgen::JsValue::from_str(&actor_id),
+                        wasm_bindgen::JsValue::from_str(leave_request),
+                    ],
+                ));
+            }
+        }
+        // الأنواع التانية بتتنفّذ في أجزائها (مصاريف، بصمات، ورديات إضافية).
         _ => {}
     }
     Ok(statements)
@@ -240,9 +296,12 @@ async fn decide(
     }
 
     let mut statements: Vec<(&str, Vec<wasm_bindgen::JsValue>)> = Vec::new();
-    let has_apply = matches!(row.kind.as_str(), "site_transfer" | "work_time_change");
+    let has_apply = matches!(
+        row.kind.as_str(),
+        "site_transfer" | "work_time_change" | "weekly_leave"
+    );
     if approve {
-        statements.extend(apply_request(&row).await?);
+        statements.extend(apply_request(&row, &actor.id).await?);
     }
     let applied = approve && has_apply;
     let decision = if approve { "approved" } else { "rejected" };

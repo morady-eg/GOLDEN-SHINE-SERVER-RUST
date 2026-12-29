@@ -32,5 +32,25 @@
 الأنواع الأربعة التانية (`expenses`/`weekly_leave`/`attendance_review`/`extra_shifts`) ليها نفس
 الجدول والاعتماد، ومساراتها بتتبني في أجزائها.
 
-## بند ٢ — طلبات الراحة (لم يبدأ)
+## بند ٢ — طلبات الراحة (خلص)
+
+| # | القاعدة | الإثبات | الاختبار |
+|---|---|---|---|
+| ١ | نوع واحد بس: يوم الراحة الأسبوعي، ومدفوع أو لأ من `leave.paid` | `04_attendance/leaves.rs` + `0053` | `leaves_part4.test.mjs` |
+| ٢ | موظف ملفه فيه يوم ثابت = مفيش طلب | `create_leave` (فحص `weekly_off_day` + `leave.require_request_when_fixed`) | نفس الملف — الاختبار ١ (٤٠٩) |
+| ٣ | الطلب من الموظف لنفسه بس | `create_leave` (بياخد `employee_id` من التوكن) | نفس الملف — الاختبار ١ |
+| ٤ | الحد أسبوعيًا ١ وشهريًا ٤ من القاعدة | `check_limits` + `leave.weekly_limit`/`leave.monthly_limit` | نفس الملف — الاختبار ١ (طلب تاني = ٤٠٩) |
+| ٥ | المشرف العام يغيّر اليوم وops يعتمد | `change_leave` + `decide_leave` | نفس الملف |
+| ٦ | اعتماد المشرف مبدئي (٢٠٢ «جاري المراجعة») وops نهائي، و`final.weekly_leave` بيتجاوز | `decide_leave` + `approvals::create_request` | نفس الملف — الاختبار ٢ |
+| ٧ | اليوم المعتمد يظهر في التقويم | `list_leaves` | نفس الملف — الاختبار ٢ |
+| ٨ | المعتمد مدفوع إلا لو ops لغاه بسبب | `cancel_rest_day` (ops بس، سبب إجباري، تدقيق) | نفس الملف — الاختبار ٢ (٤٠٣ للمشرف) |
+| ٩ | مفيش راحة بعد ترك العمل أو الإيقاف | `create_leave` (`leave.block_after_left` / `leave.block_when_suspended`) | — (الفلاجين في `0053`) |
+| ١٠ | البصمة في يوم راحة معتمد: حضور مدفوع + راحة حضرها + رصيد بديل | `rest_days.status = 'attended'` + `rest_day_substitutes` (الترحيل ٠٠٥٣) | — (يتربط في بند ٣) |
+
+**قرارات تنفيذ:** جدول `rest_days` بيحفظ اليوم المعتمد بتاريخه (مش بمعادلة)، والرصيد البديل في
+`rest_day_substitutes` مربوط بيوم الراحة؛ استهلاكه في الجزء ٦. مفتاح `leaves.approve` اتضاف للكتالوج
+كتنفيذ لقاعدة مكتوبة (roles.md، ١٩ ديسمبر)، ومفتاح `leaves.request.own` للطلب الشخصي زي
+`expenses.request.own`. `rest_day_requests.provisional` من `0014` بقت غير مستخدمة: التدفق بقى عبر
+`approval_requests` (نفس بند ١).
+
 ## بند ٣ — تحديد حالة اليوم (لم يبدأ)

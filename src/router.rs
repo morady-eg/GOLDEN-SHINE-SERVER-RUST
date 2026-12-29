@@ -100,6 +100,40 @@ fn override_scope(path: &str) -> Option<(String, String)> {
     Some((scope_type.to_string(), scope_id.to_string()))
 }
 
+/// `/v1/leaves/<id>/<action>` — اعتماد أو رفض طلب راحة.
+fn leave_action(path: &str) -> Option<(&'static str, String)> {
+    let rest = path.strip_prefix("/v1/leaves/")?;
+    let (id, action) = rest.split_once('/')?;
+    if id.is_empty() {
+        return None;
+    }
+    let action = match action {
+        "approve" => "approve",
+        "reject" => "reject",
+        _ => return None,
+    };
+    Some((action, id.to_string()))
+}
+
+/// `/v1/leaves/<id>` — معرّف طلب الراحة.
+fn leave_id(path: &str) -> Option<String> {
+    let rest = path.strip_prefix("/v1/leaves/")?;
+    if rest.is_empty() || rest.contains('/') {
+        return None;
+    }
+    Some(rest.to_string())
+}
+
+/// `/v1/rest-days/<id>/cancel`.
+fn rest_day_cancel(path: &str) -> Option<String> {
+    let rest = path.strip_prefix("/v1/rest-days/")?;
+    let id = rest.strip_suffix("/cancel")?;
+    if id.is_empty() || id.contains('/') {
+        return None;
+    }
+    Some(id.to_string())
+}
+
 /// `/v1/settings/<key>` — مفتاح الإعداد.
 fn setting_key(path: &str) -> Option<String> {
     let rest = path.strip_prefix("/v1/settings/")?;
@@ -233,6 +267,10 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         "/v1/attendance-rules" => &["GET", "PATCH"],
         "/v1/attendance-rules/effective" | "/v1/attendance-rules/window" => &["GET"],
         "/v1/permissions" | "/v1/roles" | "/v1/approvals" | "/v1/settings" => &["GET"],
+        "/v1/leaves" => &["GET", "POST"],
+        _ if leave_id(&path).is_some() => &["PATCH"],
+        _ if leave_action(&path).is_some() => &["POST"],
+        _ if rest_day_cancel(&path).is_some() => &["POST"],
         _ if setting_key(&path).is_some() => &["PUT"],
         _ if approval_action(&path).is_some() => &["POST"],
         _ if role_permissions_code(&path).is_some() => &["PUT"],
@@ -327,6 +365,26 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         "/v1/roles" => crate::parts::attendance::permissions::list_roles(&req, env).await,
         "/v1/approvals" => crate::parts::attendance::approvals::list_requests(&req, env).await,
         "/v1/settings" => crate::parts::attendance::settings::list_settings(&req, env).await,
+        "/v1/leaves" => match method {
+            "GET" => crate::parts::attendance::leaves::list_leaves(&req, env).await,
+            _ => crate::parts::attendance::leaves::create_leave(req, env).await,
+        },
+        _ if leave_id(&path).is_some() => {
+            let id = leave_id(&path).unwrap_or_default();
+            crate::parts::attendance::leaves::change_leave(req, env, &id).await
+        }
+        _ if leave_action(&path).is_some() => {
+            let (action, id) = leave_action(&path).unwrap_or_default();
+            if action == "approve" {
+                crate::parts::attendance::leaves::approve_leave(req, env, &id).await
+            } else {
+                crate::parts::attendance::leaves::reject_leave(req, env, &id).await
+            }
+        }
+        _ if rest_day_cancel(&path).is_some() => {
+            let id = rest_day_cancel(&path).unwrap_or_default();
+            crate::parts::attendance::leaves::cancel_rest_day(req, env, &id).await
+        }
         _ if setting_key(&path).is_some() => {
             let key = setting_key(&path).unwrap_or_default();
             crate::parts::attendance::settings::update_setting(req, env, &key).await

@@ -277,6 +277,24 @@ note "حسابات كانت بصمتها NULL واتعبتت: ${filled:-?} (ال
 - البصمة ما اتعبتتش تلقائيًا عند أول دخول"; }
 kill_all; wait_gone || true
 
+say "٤ج) تعبئة تشفير بيانات الموظفين على قاعدة فاضية"
+wipe_state || { note "المسح فشل"; exit 1; }
+start_server wrangler.test.toml "$PORT" /tmp/server-pii.log
+wait_health "$PORT" 60 /tmp/server-pii.log || { note "السيرفر ما ردّش"; exit 1; }
+# لازم نطبّق الترحيلات الأول، وإلا الجداول مش موجودة وملف البيانات مش هيدخل.
+curl -s -m 20 -o /dev/null -X POST -H "x-migrate-token: $MIGRATE_TOKEN" \
+  -H 'content-type: application/json' -d '{}' "http://127.0.0.1:$PORT/v1/admin/migrate"
+npx wrangler d1 execute gs-payroll-local --local --file tests/fixtures/employees-legacy.sql >/tmp/fixture.log 2>&1 \
+  || { note "تحميل صفوف الترحيل فشل"; FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- تحميل صفوف ترحيل الموظفين فشل"; }
+run_suite "تعبئة بيانات الموظفين" tests/employees_pii.test.mjs || true
+plain=$(npx wrangler d1 execute gs-payroll-local --local --json \
+  --command "SELECT count(*) AS c FROM employees WHERE mobile_enc IS NULL OR mobile_hash IS NULL OR national_id_enc IS NULL OR national_id_hash IS NULL OR mobile_enc = mobile" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+note "صفوف موظفين من غير تشفير أو مشفرة كنص صريح: ${plain:-?} (المطلوب 0)"
+[ "${plain:-1}" = "0" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- فيه صف موظف من غير تشفير بعد التعبئة"; }
+kill_all; wait_gone || true
+
 say "٥) بناء الإنتاج (بدون ميزة حقن الأعطال) وإثبات إن الهيدر مش موجود في الملف"
 worker-build --release >/tmp/build-prod.log 2>&1 || { tail -20 /tmp/build-prod.log; exit 1; }
 ensure_snippets

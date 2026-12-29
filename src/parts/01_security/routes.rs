@@ -1364,6 +1364,13 @@ pub async fn set_permission(mut req: Request, env: &Env, cfg: &Config, user_id: 
 }
 
 #[derive(Deserialize)]
+struct EmployeePiiRow {
+    id: String,
+    mobile: String,
+    national_id: String,
+}
+
+#[derive(Deserialize)]
 struct IdRow {
     id: String,
 }
@@ -2288,6 +2295,91 @@ pub async fn my_notifications(req: Request, env: &Env) -> Result<Response, ApiEr
         out.push(NotificationView { data, ..row });
     }
     http::json(&out, 200)
+}
+
+/// `POST /v1/admin/backfill-employee-pii` — تعبئة تشفير وبصمة الموبايل والرقم القومي
+/// لكل صف موظف موجود (الترحيل من الصفوف النصّية القديمة). المفاتيح في الـWorker بس،
+/// فالتعبئة لازم تحصل هنا مش بـSQL.
+pub async fn backfill_employee_pii(req: &Request, env: &Env) -> Result<Response, ApiError> {
+    require_admin_token(req, env)?;
+    let db = env
+        .d1("DB")
+        .map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
+
+    let rows = bound(
+        &db,
+        "SELECT id, mobile, national_id FROM employees
+          WHERE mobile_enc IS NULL OR mobile_hash IS NULL
+             OR national_id_enc IS NULL OR national_id_hash IS NULL",
+        &[],
+    )?
+    .all()
+    .await
+    .map_err(|_| ApiError::Internal("failed to read employees"))?
+    .results::<EmployeePiiRow>()
+    .map_err(|_| ApiError::Internal("failed to decode employees"))?;
+
+    let total = rows.len() as u32;
+    let mut filled = 0u32;
+    let mut failed: Vec<serde_json::Value> = Vec::new();
+    for row in rows {
+        let mobile = match mobile::normalize(&row.mobile) {
+            Ok(value) => value,
+            Err(_) => {
+                failed.push(serde_json::json!({ "id": row.id, "reason": "mobile_invalid" }));
+                continue;
+            }
+        };
+        let national = field_crypto::normalize(&row.national_id);
+        if national.chars().count() != 14 {
+            failed.push(serde_json::json!({ "id": row.id, "reason": "national_id_invalid" }));
+            continue;
+        }
+        let mobile_enc = field_crypto::encrypt(env, &mobile)?;
+        let mobile_hash = field_crypto::blind_index(env, &mobile)?;
+        let national_enc = field_crypto::encrypt(env, &national)?;
+        let national_hash = field_crypto::blind_index(env, &national)?;
+        bound(
+            &db,
+            "UPDATE employees SET mobile_enc = ?1, mobile_hash = ?2,
+                                  national_id_enc = ?3, national_id_hash = ?4
+              WHERE id = ?5 AND (mobile_enc IS NULL OR national_id_enc IS NULL)",
+            &[
+                wasm_bindgen::JsValue::from_str(&mobile_enc),
+                wasm_bindgen::JsValue::from_str(&mobile_hash),
+                wasm_bindgen::JsValue::from_str(&national_enc),
+                wasm_bindgen::JsValue::from_str(&national_hash),
+                wasm_bindgen::JsValue::from_str(&row.id),
+            ],
+        )?
+        .run()
+        .await
+        .map_err(|_| ApiError::Internal("failed to write employee pii"))?;
+        filled += 1;
+    }
+
+    let remaining = bound(
+        &db,
+        "SELECT count(*) AS c FROM employees
+          WHERE mobile_enc IS NULL OR mobile_hash IS NULL
+             OR national_id_enc IS NULL OR national_id_hash IS NULL",
+        &[],
+    )?
+    .first::<CountRow>(None)
+    .await
+    .map_err(|_| ApiError::Internal("failed to count employees"))?
+    .map(|row| row.c)
+    .unwrap_or(-1);
+
+    http::json(
+        &serde_json::json!({
+            "total": total,
+            "filled": filled,
+            "failed": failed,
+            "remaining_without_pii": remaining,
+        }),
+        200,
+    )
 }
 
 /// `POST /v1/admin/backfill-mobile-index` — تعبئة بصمة الموبايل لكل صف موجود.

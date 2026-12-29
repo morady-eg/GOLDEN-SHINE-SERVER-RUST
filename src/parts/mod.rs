@@ -8,3 +8,6 @@ pub mod security;
 
 #[path = "02_people/mod.rs"]
 pub mod people;
+
+#[path = "03_time/mod.rs"]
+pub mod time;

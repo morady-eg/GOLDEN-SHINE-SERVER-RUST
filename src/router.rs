@@ -65,14 +65,38 @@ fn id_card_path(path: &str) -> Option<(String, &'static str)> {
     }
 }
 
-/// `/v1/sites/<id>/close`.
-fn site_close_id(path: &str) -> Option<String> {
+/// `/v1/sites/<id>/<action>` — (الفعل، المعرّف) للأفعال المعروفة بس.
+fn site_action(path: &str) -> Option<(&'static str, String)> {
     let rest = path.strip_prefix("/v1/sites/")?;
-    let id = rest.strip_suffix("/close")?;
-    if id.is_empty() || id.contains('/') {
+    let (id, action) = rest.split_once('/')?;
+    if id.is_empty() {
         return None;
     }
-    Some(id.to_string())
+    let action = match action {
+        "close" => "close",
+        "shifts" => "shifts",
+        "supervisor" => "supervisor",
+        _ => return None,
+    };
+    Some((action, id.to_string()))
+}
+
+/// `/v1/sites/<id>` — معرّف الموقع لو المسار بالشكل ده بالظبط.
+fn site_id(path: &str) -> Option<String> {
+    let rest = path.strip_prefix("/v1/sites/")?;
+    if rest.is_empty() || rest.contains('/') {
+        return None;
+    }
+    Some(rest.to_string())
+}
+
+/// `/v1/shifts/<id>` — معرّف الوردية.
+fn shift_id(path: &str) -> Option<String> {
+    let rest = path.strip_prefix("/v1/shifts/")?;
+    if rest.is_empty() || rest.contains('/') {
+        return None;
+    }
+    Some(rest.to_string())
 }
 
 /// `/v1/employees/<id>/<action>` — (المعرّف، الفعل) لو المسار بالشكل ده.
@@ -150,8 +174,12 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         _ if employee_action(&path).map(|(action, _)| action) == Some("photo") => &["PUT"],
         _ if employee_action(&path).is_some() => &["POST"],
         _ if id_card_path(&path).is_some() => &["PUT"],
-        _ if path == "/v1/job-titles" || path == "/v1/sites" || path == "/v1/shifts" => &["POST"],
-        _ if site_close_id(&path).is_some() => &["POST"],
+        "/v1/job-titles" => &["POST"],
+        "/v1/sites" | "/v1/shifts" => &["GET", "POST"],
+        _ if site_action(&path).map(|(action, _)| action) == Some("close") => &["POST"],
+        _ if site_action(&path).is_some() => &["PUT"],
+        _ if site_id(&path).is_some() => &["GET", "PATCH"],
+        _ if shift_id(&path).is_some() => &["PATCH"],
         _ if is_user_action(&path, "block") || is_user_action(&path, "unblock") => &["POST"],
         _ if is_user_action(&path, "permissions") => &["PUT"],
         _ if is_user_action(&path, "reset-password") => &["POST"],
@@ -215,11 +243,39 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
             crate::parts::people::routes::put_id_card(req, env, &id, side).await
         }
         "/v1/job-titles" => crate::parts::people::routes::create_job_title(req, env).await,
-        "/v1/sites" => crate::parts::people::routes::create_site(req, env).await,
-        "/v1/shifts" => crate::parts::people::routes::create_shift(req, env).await,
-        _ if site_close_id(&path).is_some() => {
-            let id = site_close_id(&path).unwrap_or_default();
-            crate::parts::people::routes::close_site(req, env, &id).await
+        "/v1/sites" => match method {
+            "GET" => crate::parts::time::routes::list_sites(&req, env).await,
+            _ => crate::parts::time::routes::create_site(req, env).await,
+        },
+        "/v1/shifts" => match method {
+            "GET" => crate::parts::time::routes::list_shifts(&req, env).await,
+            _ => crate::parts::time::routes::create_shift(req, env).await,
+        },
+        _ if site_action(&path).map(|(action, _)| action) == Some("close") => {
+            let (_, id) = site_action(&path).unwrap_or_default();
+            crate::parts::time::routes::close_site(req, env, &id).await
+        }
+        _ if site_action(&path).map(|(action, _)| action) == Some("shifts") => {
+            let (_, id) = site_action(&path).unwrap_or_default();
+            crate::parts::time::routes::set_site_shifts(req, env, &id).await
+        }
+        _ if site_action(&path).map(|(action, _)| action) == Some("supervisor") => {
+            let (_, id) = site_action(&path).unwrap_or_default();
+            crate::parts::time::routes::set_site_supervisor(req, env, &id).await
+        }
+        _ if site_id(&path).is_some() => match method {
+            "GET" => {
+                let id = site_id(&path).unwrap_or_default();
+                crate::parts::time::routes::get_site(&req, env, &id).await
+            }
+            _ => {
+                let id = site_id(&path).unwrap_or_default();
+                crate::parts::time::routes::update_site(req, env, &id).await
+            }
+        },
+        _ if shift_id(&path).is_some() => {
+            let id = shift_id(&path).unwrap_or_default();
+            crate::parts::time::routes::update_shift(req, env, &id).await
         }
         _ => match user_action(&path) {
             Some(("block", id)) => crate::parts::security::routes::block_user(req, env, cfg, &id).await,

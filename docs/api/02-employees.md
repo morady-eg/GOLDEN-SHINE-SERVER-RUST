@@ -24,10 +24,8 @@
 | المسار | الميثود | الصلاحية |
 |---|---|---|
 | `/v1/job-titles` | POST | `employees.edit` |
-| `/v1/sites` | POST | `employees.edit` |
-| `/v1/sites/:id/close` | POST | `employees.edit` |
-| `/v1/shifts` | POST | `employees.edit` |
 
+مسارات المواقع والورديات انتقلت للجزء ٣ بمفاتيحها (`sites.*` / `shifts.*`) — شوف `docs/api/03-time-rules.md`.
 إغلاق الموقع مش حذف: `status = closed`، وموظفينه بيبقوا `site_id = NULL`.
 
 ## الأكواد

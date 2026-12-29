@@ -84,6 +84,10 @@ test("في الإنتاج: الجهاز الجديد محتاج موافقة م�
   const approved = await post(`/v1/devices/${body.error.device_id}/approve`, {}, { authorization: `Bearer ${opsToken}` });
   assert.equal(approved.status, 200);
 
+  // تكرار الاعتماد: مفيش انتقال حالة، فلازم 409 من غير سطر تدقيق جديد.
+  const again = await post(`/v1/devices/${body.error.device_id}/approve`, {}, { authorization: `Bearer ${opsToken}` });
+  assert.equal(again.status, 409, `تكرار اعتماد الجهاز لازم يترفض بـ409 مش ${again.status}`);
+
   const retry = await post("/v1/auth/login", {
     mobile: "01000000202", password: "Employee-Pass-1", device_fingerprint: "device-prod-second-000001",
   });

@@ -140,8 +140,14 @@ say "٢) بناء الإصدار (مع ميزة حقن الأعطال للاخت
 # مسح مخرجات البناء القديمة: بقايا build/ من تشغيل مقطوع بتخلي wrangler يفشل
 # في إيجاد ملفات الـsnippets، فالسيرفر ما بيقومش.
 rm -rf build
+# لازم نضمن إن البناء اتعاد بميزة حقن الأعطال: لو كان فيه بناء سابق من غير الميزة،
+# cargo ساعات بيعتبره طازج والاختبارات بتفشل كلها لأن الهيدر ما بيعملش حاجة.
+touch src/lib.rs
 worker-build --release --features fault-injection >/tmp/build.log 2>&1 || { tail -20 /tmp/build.log; exit 1; }
 ensure_snippets
+FAULT_COUNT=$(strings build/index_bg.wasm | grep -c 'x-fault')
+note "عدد مرات ظهور x-fault في wasm الاختبار: $FAULT_COUNT (المطلوب > 0)"
+[ "$FAULT_COUNT" -gt 0 ] || { note "بناء الاختبار من غير ميزة حقن الأعطال — وقفت"; exit 1; }
 note "البناء تمام"
 
 say "٢ب) اختبارات وحدة Rust (ct_eq وغيره)"
@@ -189,7 +195,7 @@ wipe_state || { note "المسح فشل: مجلد الحالة لسه موجود
 start_server wrangler.test.toml "$PORT" /tmp/server-main.log
 wait_health "$PORT" 60 /tmp/server-main.log || { note "السيرفر ما ردّش"; exit 1; }
 assert_empty_db "$PORT" || { note "القاعدة مش فاضية — وقفت بدل ما أشغّل على حالة قديمة"; exit 1; }
-run_suite "أساسي" tests/foundation.test.mjs tests/security.test.mjs tests/users.test.mjs tests/users_review2.test.mjs || true
+run_suite "أساسي" tests/foundation.test.mjs tests/security.test.mjs tests/users.test.mjs tests/users_review2.test.mjs tests/users_devices_state.test.mjs || true
 kill_all; wait_gone || true
 
 multi=$(npx wrangler d1 execute gs-payroll-local --local --json \
@@ -215,6 +221,12 @@ duplog=$(npx wrangler d1 execute gs-payroll-local --local --json \
 note "جلسات اتسجل لها خروج أكتر من مرة: ${duplog:-?} (المطلوب 0)"
 [ "${duplog:-1}" = "0" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
 - تدقيق خروج مكرر"; }
+
+dupdev=$(npx wrangler d1 execute gs-payroll-local --local --json \
+  --command "SELECT count(*) AS c FROM (SELECT action, entity_id FROM audit_log WHERE action IN ('device.approved','device.block') GROUP BY action, entity_id HAVING count(*) > 1)" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+note "أحداث تدقيق مكررة للأجهزة (اعتماد/حظر): ${dupdev:-?} (المطلوب 0)"
+[ "${dupdev:-1}" = "0" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- فيه حدث تدقيق مكرر لجهاز (اعتماد أو حظر)"; }
 
 notif=$(npx wrangler d1 execute gs-payroll-local --local --json \
   --command "SELECT count(*) AS c FROM notifications WHERE kind = 'device_new_login'" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)

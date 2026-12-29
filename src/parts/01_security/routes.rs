@@ -1855,17 +1855,39 @@ pub async fn block_device(req: Request, env: &Env, cfg: &Config, device_id: &str
     let db = env
         .d1("DB")
         .map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
-    let now = session::now_iso();
     if fault(&req, cfg, "audit")? {
         return Err(ApiError::Internal("audit write failed"));
     }
-    run_batch_n(
+
+    // الحالة بتتقرأ قبل المعاملة: جهاز محظور بالفعل = 409 من غير أي كتابة،
+    // وجهاز مش موجود = 404. مفيش تدقيق على عملية ما حصلتش.
+    let state = bound(
+        &db,
+        "SELECT blocked FROM devices WHERE id = ?1",
+        &[wasm_bindgen::JsValue::from_str(device_id)],
+    )?
+    .first::<DeviceLookup>(None)
+    .await
+    .map_err(|_| ApiError::Internal("failed to read device state"))?
+    .ok_or(ApiError::NotFound)?;
+    if state.blocked.unwrap_or(0) == 1 {
+        return Err(ApiError::Conflict("الجهاز محظور بالفعل"));
+    }
+
+    // علامة الانتقال: التدقيق بيتكتب بس لو الجهاز بقى محظور **بهذا الطلب**،
+    // والحارس الأخير بيفشّل المعاملة كلها لو الانتقال ما حصلش (سباق مثلاً)،
+    // فمفيش إلغاء جلسات ولا سطر تدقيق من غير حظر حقيقي.
+    let now = session::now_iso();
+    let outcome = run_batch_n(
         &db,
         vec![
             (
-                "UPDATE devices SET blocked = 1, last_seen_at = ?1 WHERE id = ?2 AND blocked = 0",
+                "UPDATE devices SET blocked = 1, blocked_at = ?1, blocked_by_user_id = ?2,
+                                    last_seen_at = ?1
+                 WHERE id = ?3 AND blocked = 0",
                 vec![
                     wasm_bindgen::JsValue::from_str(&now),
+                    wasm_bindgen::JsValue::from_str(&actor.id),
                     wasm_bindgen::JsValue::from_str(device_id),
                 ],
             ),
@@ -1880,23 +1902,46 @@ pub async fn block_device(req: Request, env: &Env, cfg: &Config, device_id: &str
             (
                 "INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id)
                  SELECT ?1, 'device.block', 'device', ?2
-                 WHERE EXISTS (SELECT 1 FROM devices WHERE id = ?2 AND blocked = 1)",
+                 WHERE EXISTS (SELECT 1 FROM devices
+                                WHERE id = ?2 AND blocked = 1
+                                  AND blocked_by_user_id = ?1 AND blocked_at = ?3)",
                 vec![
                     wasm_bindgen::JsValue::from_str(&actor.id),
                     wasm_bindgen::JsValue::from_str(device_id),
+                    wasm_bindgen::JsValue::from_str(&now),
+                ],
+            ),
+            (
+                "INSERT INTO audit_log (actor_user_id, action)
+                 SELECT NULL, NULL
+                 WHERE NOT EXISTS (SELECT 1 FROM devices
+                                    WHERE id = ?1 AND blocked = 1
+                                      AND blocked_by_user_id = ?2 AND blocked_at = ?3)",
+                vec![
+                    wasm_bindgen::JsValue::from_str(device_id),
+                    wasm_bindgen::JsValue::from_str(&actor.id),
+                    wasm_bindgen::JsValue::from_str(&now),
                 ],
             ),
         ],
     )
-    .await?;
-
-    let exists = bound(&db, "SELECT id FROM devices WHERE id = ?1 AND blocked = 1",
-        &[wasm_bindgen::JsValue::from_str(device_id)])?
-        .first::<IdRow>(None)
+    .await;
+    if outcome.is_err() {
+        // إما سباق (الجهاز اتحظر في نفس اللحظة) أو خطأ قاعدة حقيقي.
+        let after = bound(
+            &db,
+            "SELECT blocked FROM devices WHERE id = ?1",
+            &[wasm_bindgen::JsValue::from_str(device_id)],
+        )?
+        .first::<DeviceLookup>(None)
         .await
-        .map_err(|_| ApiError::Internal("failed to read device"))?;
-    if exists.is_none() {
-        return Err(ApiError::NotFound);
+        .map_err(|_| ApiError::Internal("failed to read device state"))?;
+        return match after {
+            Some(row) if row.blocked.unwrap_or(0) == 1 => {
+                Err(ApiError::Conflict("الجهاز محظور بالفعل"))
+            }
+            _ => Err(ApiError::Internal("device block transaction failed")),
+        };
     }
     http::json(&OkBody { ok: true }, 200)
 }
@@ -2010,27 +2055,84 @@ pub async fn approve_device(
     if fault(&req, cfg, "audit")? {
         return Err(ApiError::Internal("audit write failed"));
     }
-    let changes = run_batch_n(
+
+    // الحالة بتتقرأ قبل المعاملة: مش موجود = 404، محظور = 409، معتمد بالفعل = 409
+    // (مفيش انتقال حالة، فمفيش تدقيق ولا رد نجاح).
+    let state = bound(
+        &db,
+        "SELECT blocked, approved, status FROM devices WHERE id = ?1",
+        &[wasm_bindgen::JsValue::from_str(device_id)],
+    )?
+    .first::<DeviceLookup>(None)
+    .await
+    .map_err(|_| ApiError::Internal("failed to read device state"))?
+    .ok_or(ApiError::NotFound)?;
+    if state.blocked.unwrap_or(0) == 1 {
+        return Err(ApiError::Conflict("الجهاز محظور"));
+    }
+    if state.status.as_deref() == Some("approved") && state.approved.unwrap_or(0) == 1 {
+        return Err(ApiError::Conflict("الجهاز معتمد بالفعل"));
+    }
+
+    // الاعتماد انتقال حقيقي بس من `pending`، والتدقيق مربوط بعلامة الانتقال
+    // (مين اعتمد وامتى) جوه نفس المعاملة، والحارس بيفشّل الـbatch لو ما حصلش.
+    let now = session::now_iso();
+    let outcome = run_batch_n(
         &db,
         vec![
             (
-                "UPDATE devices SET approved = 1, status = 'approved' WHERE id = ?1 AND blocked = 0",
-                vec![wasm_bindgen::JsValue::from_str(device_id)],
-            ),
-            (
-                "INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, old_value, new_value)
-                 SELECT ?1, 'device.approved', 'device', ?2, 'pending', 'approved'
-                 WHERE EXISTS (SELECT 1 FROM devices WHERE id = ?2 AND approved = 1 AND blocked = 0 AND status = 'approved')",
+                "UPDATE devices SET approved = 1, status = 'approved',
+                                    approved_at = ?1, approved_by_user_id = ?2
+                 WHERE id = ?3 AND blocked = 0 AND status = 'pending'",
                 vec![
+                    wasm_bindgen::JsValue::from_str(&now),
                     wasm_bindgen::JsValue::from_str(&actor.id),
                     wasm_bindgen::JsValue::from_str(device_id),
                 ],
             ),
+            (
+                "INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, old_value, new_value)
+                 SELECT ?1, 'device.approved', 'device', ?2, 'pending', 'approved'
+                 WHERE EXISTS (SELECT 1 FROM devices
+                                WHERE id = ?2 AND status = 'approved' AND approved = 1
+                                  AND approved_by_user_id = ?1 AND approved_at = ?3)",
+                vec![
+                    wasm_bindgen::JsValue::from_str(&actor.id),
+                    wasm_bindgen::JsValue::from_str(device_id),
+                    wasm_bindgen::JsValue::from_str(&now),
+                ],
+            ),
+            (
+                "INSERT INTO audit_log (actor_user_id, action)
+                 SELECT NULL, NULL
+                 WHERE NOT EXISTS (SELECT 1 FROM devices
+                                    WHERE id = ?1 AND status = 'approved' AND approved = 1
+                                      AND approved_by_user_id = ?2 AND approved_at = ?3)",
+                vec![
+                    wasm_bindgen::JsValue::from_str(device_id),
+                    wasm_bindgen::JsValue::from_str(&actor.id),
+                    wasm_bindgen::JsValue::from_str(&now),
+                ],
+            ),
         ],
     )
-    .await?;
-    if changes.first().copied().unwrap_or(0) != 1 {
-        return Err(ApiError::NotFound);
+    .await;
+    if outcome.is_err() {
+        let after = bound(
+            &db,
+            "SELECT blocked, approved, status FROM devices WHERE id = ?1",
+            &[wasm_bindgen::JsValue::from_str(device_id)],
+        )?
+        .first::<DeviceLookup>(None)
+        .await
+        .map_err(|_| ApiError::Internal("failed to read device state"))?;
+        return match after {
+            Some(row) if row.blocked.unwrap_or(0) == 1 => Err(ApiError::Conflict("الجهاز محظور")),
+            Some(row) if row.status.as_deref() == Some("approved") => {
+                Err(ApiError::Conflict("الجهاز معتمد بالفعل"))
+            }
+            _ => Err(ApiError::Internal("device approve transaction failed")),
+        };
     }
     http::json(&OkBody { ok: true }, 200)
 }

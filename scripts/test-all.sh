@@ -170,6 +170,12 @@ assert_empty_db "$PORT" || { note "القاعدة مش فاضية — وقفت �
 run_suite "أساسي" tests/foundation.test.mjs tests/security.test.mjs tests/users.test.mjs tests/users_review2.test.mjs || true
 kill_all; wait_gone || true
 
+notif=$(npx wrangler d1 execute gs-payroll-local --local --json \
+  --command "SELECT count(*) AS c FROM notifications WHERE kind = 'device_new_login'" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+note "إشعارات دخول جهاز جديد لمدير التشغيل: ${notif:-?} (المطلوب >= 1)"
+[ "${notif:-0}" -ge 1 ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- مفيش إشعار لمدير التشغيل عند دخول جهاز جديد"; }
+
 say "٥) بناء الإنتاج (بدون ميزة حقن الأعطال) وإثبات إن الهيدر مش موجود في الملف"
 worker-build --release >/tmp/build-prod.log 2>&1 || { tail -20 /tmp/build-prod.log; exit 1; }
 COUNT=$(strings build/index_bg.wasm | grep -c 'x-fault')

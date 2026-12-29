@@ -57,3 +57,35 @@ test("في الإنتاج: إعادة التعيين ما بترجّعش كود 
   });
   assert.notEqual(confirm.status, 200);
 });
+
+test("في الإنتاج: الجهاز الجديد محتاج موافقة مدير التشغيل", async () => {
+  // أول جهاز للحساب اتعمل في الاختبار الأول (device-prod-0000000002 للموظف 01000000202)
+  const first = await post("/v1/auth/login", {
+    mobile: "01000000202", password: "Employee-Pass-1", device_fingerprint: "device-prod-0000000002",
+  });
+  assert.equal(first.status, 200, "نفس الجهاز الأول بيدخل عادي");
+
+  // جهاز جديد للحساب نفسه: لازم يترفض ويطلب اعتماد
+  const second = await post("/v1/auth/login", {
+    mobile: "01000000202", password: "Employee-Pass-1", device_fingerprint: "device-prod-second-000001",
+  });
+  assert.equal(second.status, 403);
+  const body = await second.json();
+  assert.equal(body.error.code, "device_needs_approval");
+  assert.ok(body.error.device_id, "الرد لازم فيه معرّف الجهاز المطلوب اعتماده");
+
+  // مدير التشغيل يعتمده
+  const opsLogin = await post("/v1/auth/login", {
+    mobile: "01000000201", password: PASSWORD, device_fingerprint: "device-prod-0000000001",
+  });
+  assert.equal(opsLogin.status, 200);
+  const opsToken = (await opsLogin.json()).token;
+
+  const approved = await post(`/v1/devices/${body.error.device_id}/approve`, {}, { authorization: `Bearer ${opsToken}` });
+  assert.equal(approved.status, 200);
+
+  const retry = await post("/v1/auth/login", {
+    mobile: "01000000202", password: "Employee-Pass-1", device_fingerprint: "device-prod-second-000001",
+  });
+  assert.equal(retry.status, 200, "بعد الاعتماد الدخول بيمشي");
+});

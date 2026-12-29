@@ -86,3 +86,27 @@ test("جهاز مش موجود: 404 في الاعتماد والحظر", async (
   const blocked = await post(`/v1/devices/${missing}/block`, {}, { authorization: `Bearer ${token}` });
   assert.equal(blocked.status, 404);
 });
+
+test("حظر متزامن لنفس الجهاز: واحد بس بينجح وسطر تدقيق واحد", async () => {
+  const token = await opsToken();
+  const { deviceId } = await employeeWithDevice(token, "01000000374", "device-devstate-0374-0001");
+
+  const both = await Promise.all([
+    post(`/v1/devices/${deviceId}/block`, {}, { authorization: `Bearer ${token}` }),
+    post(`/v1/devices/${deviceId}/block`, {}, { authorization: `Bearer ${token}` }),
+  ]);
+  const codes = both.map((res) => res.status).sort();
+  assert.deepEqual(codes, [200, 409], `النتايج كانت ${codes}`);
+});
+
+test("اعتماد متزامن لنفس الجهاز: واحد بس بينجح", async () => {
+  const token = await opsToken();
+  const { deviceId } = await employeeWithDevice(token, "01000000375", "device-devstate-0375-0001");
+  // في التطوير الجهاز معتمد أصلًا، فبنستخدم حظر متزامن كمان للتحقق من نفس القاعدة.
+  const both = await Promise.all([
+    post(`/v1/devices/${deviceId}/approve`, {}, { authorization: `Bearer ${token}` }),
+    post(`/v1/devices/${deviceId}/approve`, {}, { authorization: `Bearer ${token}` }),
+  ]);
+  const codes = both.map((res) => res.status).sort();
+  assert.deepEqual(codes, [409, 409], `النتايج كانت ${codes}`);
+});

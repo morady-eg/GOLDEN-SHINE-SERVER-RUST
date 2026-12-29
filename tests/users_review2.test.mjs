@@ -585,3 +585,12 @@ test("فشل إشعار الجهاز: المعاملة بترجع كلها وإ�
     note.kind === "device_new_login" && String(note.body).includes("01000000381"));
   assert.equal(arrived.length, 1, `عدد إشعارات الجهاز كان ${arrived.length}`);
 });
+
+test("فحص تكرار الموبايل بيمشي على البصمة", async () => {
+  const token = await opsToken();
+  await makeUser(token, "01000000392");
+  const again = await post("/v1/users", {
+    mobile: "+201000000392", role_code: "employee", password: "Employee-Pass-1",
+  }, { authorization: `Bearer ${token}` });
+  assert.equal(again.status, 409, `نفس الرقم بصيغة تانية لازم يترفض كتكرار (${again.status})`);
+});

@@ -257,6 +257,7 @@ run_suite "قبول التصدير" tests/export_acceptance.test.mjs || true
 npx wrangler d1 execute gs-payroll-local --local --command \
   "UPDATE users SET mobile_hash = NULL WHERE mobile IN ('01000000802','01000000904')" >/dev/null 2>&1
 run_suite "دخول حساب بصمته NULL" tests/export_legacy_login.test.mjs || true
+run_suite "تكرار الموبايل لصف NULL" tests/users_dup_legacy.test.mjs || true
 filled=$(npx wrangler d1 execute gs-payroll-local --local --json \
   --command "SELECT count(*) AS c FROM users WHERE mobile IN ('01000000802','01000000904') AND mobile_hash IS NOT NULL" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
 note "حسابات كانت بصمتها NULL واتعبتت: ${filled:-?} (المطلوب 2)"

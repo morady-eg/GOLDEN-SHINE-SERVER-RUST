@@ -46,4 +46,5 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: "0037_device_status", sql: include_str!("../migrations/0037_device_status.sql") },
     Migration { version: "0038_reset_used_by", sql: include_str!("../migrations/0038_reset_used_by.sql") },
     Migration { version: "0039_device_blocked_by", sql: include_str!("../migrations/0039_device_blocked_by.sql") },
+    Migration { version: "0040_device_op_id", sql: include_str!("../migrations/0040_device_op_id.sql") },
 ];

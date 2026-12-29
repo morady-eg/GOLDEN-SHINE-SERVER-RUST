@@ -1114,7 +1114,7 @@ pub async fn create_user(mut req: Request, env: &Env, cfg: &Config) -> Result<Re
     let mobile_index = mobile::blind_index(env, &body.mobile)?;
     let taken = bound(
         &db,
-        "SELECT id FROM users WHERE mobile_hash = ?1 OR mobile = ?2",
+        "SELECT id FROM users WHERE mobile_hash = ?1 OR (mobile_hash IS NULL AND mobile = ?2)",
         &[
             wasm_bindgen::JsValue::from_str(&mobile_index),
             wasm_bindgen::JsValue::from_str(&mobile_normalized),
@@ -1908,54 +1908,63 @@ pub async fn block_device(req: Request, env: &Env, cfg: &Config, device_id: &str
     // والحارس الأخير بيفشّل المعاملة كلها لو الانتقال ما حصلش (سباق مثلاً)،
     // فمفيش إلغاء جلسات ولا سطر تدقيق من غير حظر حقيقي.
     let now = session::now_iso();
-    let outcome = run_batch_n(
+    // علامة الانتقال UUID مستقل لكل طلب: طلبان متزامنان على نفس الجهاز بيبقى
+    // لكل واحد علامة مختلفة، فالتاني ما يقدرش يلاقي علامته ويسجل تدقيق مكرر.
+    let op_id = session::uuid_like()?;
+    let changes = run_batch_n(
         &db,
         vec![
             (
                 "UPDATE devices SET blocked = 1, blocked_at = ?1, blocked_by_user_id = ?2,
-                                    last_seen_at = ?1
+                                    blocked_op_id = ?4, last_seen_at = ?1
                  WHERE id = ?3 AND blocked = 0",
                 vec![
                     wasm_bindgen::JsValue::from_str(&now),
                     wasm_bindgen::JsValue::from_str(&actor.id),
                     wasm_bindgen::JsValue::from_str(device_id),
+                    wasm_bindgen::JsValue::from_str(&op_id),
                 ],
             ),
             (
                 "UPDATE sessions SET revoked_at = ?1, revoked_reason = 'device_blocked'
-                 WHERE device_id = ?2 AND revoked_at IS NULL",
+                 WHERE device_id = ?2 AND revoked_at IS NULL
+                   AND EXISTS (SELECT 1 FROM devices WHERE id = ?2 AND blocked_op_id = ?3)",
                 vec![
                     wasm_bindgen::JsValue::from_str(&now),
                     wasm_bindgen::JsValue::from_str(device_id),
+                    wasm_bindgen::JsValue::from_str(&op_id),
                 ],
             ),
             (
                 "INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id)
                  SELECT ?1, 'device.block', 'device', ?2
                  WHERE EXISTS (SELECT 1 FROM devices
-                                WHERE id = ?2 AND blocked = 1
-                                  AND blocked_by_user_id = ?1 AND blocked_at = ?3)",
+                                WHERE id = ?2 AND blocked = 1 AND blocked_op_id = ?3)",
                 vec![
                     wasm_bindgen::JsValue::from_str(&actor.id),
                     wasm_bindgen::JsValue::from_str(device_id),
-                    wasm_bindgen::JsValue::from_str(&now),
+                    wasm_bindgen::JsValue::from_str(&op_id),
                 ],
             ),
             (
                 "INSERT INTO audit_log (actor_user_id, action)
                  SELECT NULL, NULL
                  WHERE NOT EXISTS (SELECT 1 FROM devices
-                                    WHERE id = ?1 AND blocked = 1
-                                      AND blocked_by_user_id = ?2 AND blocked_at = ?3)",
+                                    WHERE id = ?1 AND blocked = 1 AND blocked_op_id = ?2)",
                 vec![
                     wasm_bindgen::JsValue::from_str(device_id),
-                    wasm_bindgen::JsValue::from_str(&actor.id),
-                    wasm_bindgen::JsValue::from_str(&now),
+                    wasm_bindgen::JsValue::from_str(&op_id),
                 ],
             ),
         ],
     )
     .await;
+    // عدد صفوف التحديث لازم يكون 1 بالظبط: 0 = حد سبقنا، والحارس بيفشّل الـbatch.
+    let outcome = match changes {
+        Ok(rows) if rows.first().copied().unwrap_or(0) == 1 => Ok(rows),
+        Ok(_) => Err(()),
+        Err(_) => Err(()),
+    };
     if outcome.is_err() {
         // إما سباق (الجهاز اتحظر في نفس اللحظة) أو خطأ قاعدة حقيقي.
         let after = bound(
@@ -2107,17 +2116,20 @@ pub async fn approve_device(
     // الاعتماد انتقال حقيقي بس من `pending`، والتدقيق مربوط بعلامة الانتقال
     // (مين اعتمد وامتى) جوه نفس المعاملة، والحارس بيفشّل الـbatch لو ما حصلش.
     let now = session::now_iso();
-    let outcome = run_batch_n(
+    let op_id = session::uuid_like()?;
+    let changes = run_batch_n(
         &db,
         vec![
             (
                 "UPDATE devices SET approved = 1, status = 'approved',
-                                    approved_at = ?1, approved_by_user_id = ?2
+                                    approved_at = ?1, approved_by_user_id = ?2,
+                                    approved_op_id = ?4
                  WHERE id = ?3 AND blocked = 0 AND status = 'pending'",
                 vec![
                     wasm_bindgen::JsValue::from_str(&now),
                     wasm_bindgen::JsValue::from_str(&actor.id),
                     wasm_bindgen::JsValue::from_str(device_id),
+                    wasm_bindgen::JsValue::from_str(&op_id),
                 ],
             ),
             (
@@ -2125,11 +2137,11 @@ pub async fn approve_device(
                  SELECT ?1, 'device.approved', 'device', ?2, 'pending', 'approved'
                  WHERE EXISTS (SELECT 1 FROM devices
                                 WHERE id = ?2 AND status = 'approved' AND approved = 1
-                                  AND approved_by_user_id = ?1 AND approved_at = ?3)",
+                                  AND approved_op_id = ?3)",
                 vec![
                     wasm_bindgen::JsValue::from_str(&actor.id),
                     wasm_bindgen::JsValue::from_str(device_id),
-                    wasm_bindgen::JsValue::from_str(&now),
+                    wasm_bindgen::JsValue::from_str(&op_id),
                 ],
             ),
             (
@@ -2137,16 +2149,20 @@ pub async fn approve_device(
                  SELECT NULL, NULL
                  WHERE NOT EXISTS (SELECT 1 FROM devices
                                     WHERE id = ?1 AND status = 'approved' AND approved = 1
-                                      AND approved_by_user_id = ?2 AND approved_at = ?3)",
+                                      AND approved_op_id = ?2)",
                 vec![
                     wasm_bindgen::JsValue::from_str(device_id),
-                    wasm_bindgen::JsValue::from_str(&actor.id),
-                    wasm_bindgen::JsValue::from_str(&now),
+                    wasm_bindgen::JsValue::from_str(&op_id),
                 ],
             ),
         ],
     )
     .await;
+    let outcome = match changes {
+        Ok(rows) if rows.first().copied().unwrap_or(0) == 1 => Ok(rows),
+        Ok(_) => Err(()),
+        Err(_) => Err(()),
+    };
     if outcome.is_err() {
         let after = bound(
             &db,

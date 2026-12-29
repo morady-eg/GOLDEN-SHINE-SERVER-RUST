@@ -1584,6 +1584,13 @@ pub async fn reset_password_confirm(mut req: Request, env: &Env, cfg: &Config) -
                 "UPDATE login_attempts SET success = 1, reason = 'ok' WHERE id = ?1",
                 vec![wasm_bindgen::JsValue::from_f64(reserved as f64)],
             ),
+            (
+                "INSERT INTO audit_log (actor_user_id, action)
+                 SELECT NULL, NULL
+                 WHERE EXISTS (SELECT 1 FROM sessions WHERE user_id = ?1 AND revoked_at IS NULL)
+                    OR EXISTS (SELECT 1 FROM password_resets WHERE user_id = ?1 AND used_at IS NULL)",
+                vec![wasm_bindgen::JsValue::from_str(&row.user_id)],
+            ),
             if fault(&req, cfg, "audit")? {
                 // عطل جوه المعاملة: بيفشّل الـbatch كله، فمفيش استهلاك ولا تغيير.
                 ("INSERT INTO audit_log (actor_user_id, action) VALUES (NULL, NULL)", Vec::new())

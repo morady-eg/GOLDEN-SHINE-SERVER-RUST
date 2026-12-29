@@ -94,8 +94,10 @@ test("بند ١: تعديل افتراضي الدور — ops بس، والحس�
 });
 
 test("بند ١: المنح للدور بيوصل للمشرف فعليًا والرجوع بيلغيه", async () => {
-  const ops = { authorization: `Bearer ${await opsToken()}` };
+  // إنشاء المشرف بيدخل بنفس بصمة الجهاز، وده بيلغي جلسة ops القديمة (جلسة واحدة نشطة) —
+  // فبنجيب توكن ops جديد بعد الإنشاء.
   const gsToken = await makeSupervisorUser(await opsToken(), "4102");
+  const ops = { authorization: `Bearer ${await opsToken()}` };
   const gsHeaders = { authorization: `Bearer ${gsToken}` };
 
   const before = await (await get("/v1/me/permissions", gsHeaders)).json();

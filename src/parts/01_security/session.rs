@@ -5,12 +5,8 @@
 //! - جهاز واحد وجلسة واحدة لكل حساب: أي جلسة جديدة بتلغي اللي قبلها.
 
 use sha2::{Digest, Sha256};
-use worker::{D1Database, D1PreparedStatement, Result as WResult};
-
-use crate::parts::security::hash::random_bytes;
 
 pub const SESSION_TOKEN_LEN: usize = 32;
-pub const DEVICE_TOKEN_DAYS: i64 = 365;
 /// مدة الجلسة: طويلة جدًا، والإبطال بيحصل بقرار (تغيير كلمة مرور أو جهاز جديد) مش بالوقت.
 pub const LONG_SESSION_HOURS: i64 = 24 * 365 * 10;
 
@@ -81,21 +77,4 @@ pub fn now_iso() -> String {
         .to_iso_string()
         .as_string()
         .unwrap_or_default()
-}
-
-/// بيقفل كل جلسات مستخدم (بيستخدم في تغيير كلمة المرور والقفل).
-pub async fn revoke_all(db: &D1Database, user_id: &str, reason: &str) -> WResult<()> {
-    let statement: D1PreparedStatement = db.prepare(
-        "UPDATE sessions SET revoked_at = ?1, revoked_reason = ?2
-         WHERE user_id = ?3 AND revoked_at IS NULL",
-    );
-    statement
-        .bind(&[
-            wasm_bindgen::JsValue::from_str(&now_iso()),
-            wasm_bindgen::JsValue::from_str(reason),
-            wasm_bindgen::JsValue::from_str(user_id),
-        ])?
-        .run()
-        .await?;
-    Ok(())
 }

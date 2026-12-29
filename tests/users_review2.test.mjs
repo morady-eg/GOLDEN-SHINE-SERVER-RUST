@@ -215,3 +215,66 @@ test("حد الـIP المتزامن: ٢٥ محاولة من نفس الـIP، �
   assert.equal(allowed + limited, 25, `أكواد غير متوقعة: ${codes.filter((c) => c !== 401 && c !== 429)}`);
   assert.ok(limited >= 5, `المرفوض بسبب حد الـIP كان ${limited}`);
 });
+
+test("إعادة تعيين إدارية: كلمة مرور مؤقتة تظهر مرة واحدة، والموظف بيغيّرها بنفسه", async () => {
+  const token = await opsToken();
+  const userId = await makeUser(token, "01000000105");
+
+  const res = await post(`/v1/users/${userId}/reset-password`, {}, { authorization: `Bearer ${token}` });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(typeof body.temporary_password, "string");
+  assert.ok(body.temporary_password.length >= 12);
+  assert.equal(body.must_change, true);
+
+  const login = await post("/v1/auth/login", {
+    mobile: "01000000105", password: body.temporary_password, device_fingerprint: "device-adminreset-00001",
+  });
+  assert.equal(login.status, 200);
+  const session = await login.json();
+  assert.equal(session.must_change_password, true);
+
+  // الموظف بيغيّرها بنفسه
+  const changed = await post("/v1/auth/password", {
+    current_password: body.temporary_password, new_password: "My-Own-Pass-2026",
+  }, { authorization: `Bearer ${session.token}` });
+  assert.equal(changed.status, 200);
+
+  const relogin = await post("/v1/auth/login", {
+    mobile: "01000000105", password: "My-Own-Pass-2026", device_fingerprint: "device-adminreset-00001",
+  });
+  assert.equal(relogin.status, 200);
+  assert.equal((await relogin.json()).must_change_password, false);
+});
+
+test("فشل التدقيق في إعادة التعيين: الكود ما بيضيعش", async () => {
+  const token = await opsToken();
+  await makeUser(token, "01000000106");
+  const reset = await (await post("/v1/auth/reset", { mobile: "01000000106" })).json();
+  assert.equal(typeof reset.dev_code, "string");
+
+  const failed = await post("/v1/auth/reset/confirm", {
+    mobile: "01000000106", code: reset.dev_code, new_password: "Brand-New-Pass-9",
+  }, { "x-fault": "audit" });
+  assert.equal(failed.status, 500);
+
+  const retry = await post("/v1/auth/reset/confirm", {
+    mobile: "01000000106", code: reset.dev_code, new_password: "Brand-New-Pass-9",
+  });
+  assert.equal(retry.status, 200, "الكود لازم يفضل صالح بعد فشل التدقيق");
+});
+
+test("فشل التدقيق في الدخول: مفيش جلسة يتيمة", async () => {
+  const token = await opsToken();
+  await makeUser(token, "01000000107");
+  const failed = await post("/v1/auth/login", {
+    mobile: "01000000107", password: "Employee-Pass-1", device_fingerprint: "device-loginaudit-00001",
+  }, { "x-fault": "audit" });
+  assert.equal(failed.status, 500);
+
+  // الدخول العادي بعد كده شغال (يعني مفيش قفل ولا جلسة يتيمة)
+  const ok = await post("/v1/auth/login", {
+    mobile: "01000000107", password: "Employee-Pass-1", device_fingerprint: "device-loginaudit-00001",
+  });
+  assert.equal(ok.status, 200);
+});

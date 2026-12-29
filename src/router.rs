@@ -62,6 +62,7 @@ fn user_action(path: &str) -> Option<(&'static str, String)> {
         "block" => "block",
         "unblock" => "unblock",
         "permissions" => "permissions",
+        "reset-password" => "reset-password",
         _ => return None,
     };
     Some((action, id.to_string()))
@@ -73,6 +74,7 @@ fn device_action(path: &str) -> Option<(&'static str, String)> {
     let (id, action) = rest.split_once('/')?;
     match action {
         "block" => Some(("block", id.to_string())),
+        "approve" => Some(("approve", id.to_string())),
         _ => None,
     }
 }
@@ -99,7 +101,8 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         "/v1/me/permissions" => &["GET"],
         _ if is_user_action(&path, "block") || is_user_action(&path, "unblock") => &["POST"],
         _ if is_user_action(&path, "permissions") => &["PUT"],
-        _ if matches!(device_action(&path), Some((action, _)) if action == "block") => &["POST"],
+        _ if is_user_action(&path, "reset-password") => &["POST"],
+        _ if matches!(device_action(&path), Some((action, _)) if action == "block" || action == "approve") => &["POST"],
         _ => return Err(ApiError::NotFound),
     };
 
@@ -127,8 +130,14 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
             Some(("block", id)) => crate::parts::security::routes::block_user(req, env, cfg, &id).await,
             Some(("unblock", id)) => crate::parts::security::routes::unblock_user(req, env, cfg, &id).await,
             Some(("permissions", id)) => crate::parts::security::routes::set_permission(req, env, cfg, &id).await,
+            Some(("reset-password", id)) => {
+                crate::parts::security::routes::admin_reset_password(req, env, cfg, &id).await
+            }
             _ => match device_action(&path) {
                 Some(("block", id)) => crate::parts::security::routes::block_device(req, env, cfg, &id).await,
+                Some(("approve", id)) => {
+                    crate::parts::security::routes::approve_device(req, env, cfg, &id).await
+                }
                 _ => Err(ApiError::NotFound),
             },
             _ => Err(ApiError::NotFound),

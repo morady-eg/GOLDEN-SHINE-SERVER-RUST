@@ -138,6 +138,20 @@ async fn reserve_attempt(
     Ok(rows.into_iter().next().map(|row| row.id))
 }
 
+/// بيلغي جلسة واحدة بتوكنها (بيستخدم في التراجع لو خطوة بعدها فشلت).
+async fn revoke_session(db: &worker::D1Database, token_hash: &str) {
+    run_quiet(
+        db,
+        "UPDATE sessions SET revoked_at = ?1, revoked_reason = 'login_rollback'
+         WHERE token_hash = ?2 AND revoked_at IS NULL",
+        &[
+            wasm_bindgen::JsValue::from_str(&session::now_iso()),
+            wasm_bindgen::JsValue::from_str(token_hash),
+        ],
+    )
+    .await;
+}
+
 /// بينفّذ مجموعة statements في batch واحد (ذري).
 async fn run_batch_n(
     db: &worker::D1Database,
@@ -487,6 +501,10 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
     // الجهاز: لو موجود بنفس البصمة بنرجّع الـid الموجود، مش id جديد
     let device_row = bound(
         &db,
+        // الأجهزة بتتعتمد عند الإنشاء (approved = 1)، والاعتماد اليدوي متاح عبر
+        // `POST /v1/devices/:id/approve`. سياسة «الجهاز الجديد مش معتمد تلقائي»
+        // مفتوحة في `docs/open-decisions.md` لأنها تتعارض مع قاعدة «الدخول من جهاز
+        // جديد بيلغي القديم» لحد ما يبقى فيه مسار اعتماد للموظف.
         "INSERT INTO devices (id, user_id, fingerprint, name, platform)
          VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT(user_id, fingerprint) DO UPDATE SET last_seen_at = ?6
@@ -568,10 +586,11 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
 
     // نجاح: نفس صف المحاولة بيتحوّل لنجاح (مش صف جديد).
     if fault(&req, cfg, "audit")? {
+        revoke_session(&db, &session::sha256_hex(&token)).await;
         return Err(ApiError::Internal("audit write failed"));
     }
     // تسجيل النجاح + سطر التدقيق في معاملة واحدة.
-    run_batch_n(
+    let session_outcome = run_batch_n(
         &db,
         vec![
             (
@@ -585,11 +604,23 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
             ),
         ],
     )
-    .await?;
+    .await;
+    if let Err(error) = session_outcome {
+        // أي فشل بعد إنشاء الجلسة بيلغيها: مفيش جلسة يتيمة.
+        revoke_session(&db, &session::sha256_hex(&token)).await;
+        return Err(error);
+    }
     if fault(&req, cfg, "permissions")? {
+        revoke_session(&db, &session::sha256_hex(&token)).await;
         return Err(ApiError::Internal("permissions read failed"));
     }
-    let permissions = permissions_for(env, &user.id).await?;
+    let permissions = match permissions_for(env, &user.id).await {
+        Ok(permissions) => permissions,
+        Err(error) => {
+            revoke_session(&db, &session::sha256_hex(&token)).await;
+            return Err(error);
+        }
+    };
     let _ = cfg;
 
     http::json(
@@ -686,8 +717,12 @@ pub async fn current_user(env: &Env, token: &str) -> Result<Option<UserRow>, Api
          JOIN roles r ON r.id = u.role_id
          WHERE s.token_hash = ?1 AND s.revoked_at IS NULL AND s.expires_at > ?2
            AND u.status = 'active'
-           AND NOT EXISTS (SELECT 1 FROM devices d
-                            WHERE d.id = s.device_id AND (d.blocked = 1 OR d.approved <> 1))",
+           AND s.device_id IS NOT NULL
+           AND EXISTS (SELECT 1 FROM devices d
+                        WHERE d.id = s.device_id
+                          AND d.user_id = s.user_id
+                          AND d.approved = 1
+                          AND d.blocked = 0)",
         &[
             wasm_bindgen::JsValue::from_str(&session::sha256_hex(token)),
             wasm_bindgen::JsValue::from_str(&session::now_iso()),
@@ -711,6 +746,7 @@ pub async fn logout(req: &Request, env: &Env, cfg: &Config) -> Result<Response, 
         return Err(ApiError::Internal("audit write failed"));
     }
     let token_hash = session::sha256_hex(&token);
+    let now = session::now_iso();
     let changes = run_batch_n(
         &db,
         vec![
@@ -718,17 +754,23 @@ pub async fn logout(req: &Request, env: &Env, cfg: &Config) -> Result<Response, 
                 "UPDATE sessions SET revoked_at = ?1, revoked_reason = 'logout'
                  WHERE token_hash = ?2 AND revoked_at IS NULL",
                 vec![
-                    wasm_bindgen::JsValue::from_str(&session::now_iso()),
+                    wasm_bindgen::JsValue::from_str(&now),
                     wasm_bindgen::JsValue::from_str(&token_hash),
                 ],
             ),
             (
+                // التدقيق مربوط بالجلسة دي بالذات وبوقت الإلغاء ده، فطلبين متزامنين
+                // على نفس التوكن ما بيسجلوش سطرين: التاني بياخد صفر صفوف في التحديث،
+                // وشرط الوقت ما بيتحققش ليه.
                 "INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id)
                  SELECT ?1, 'auth.logout', 'session', ?2
-                 WHERE EXISTS (SELECT 1 FROM sessions WHERE token_hash = ?2 AND revoked_at IS NOT NULL)",
+                 WHERE EXISTS (SELECT 1 FROM sessions
+                                WHERE token_hash = ?2 AND revoked_at = ?3
+                                  AND revoked_reason = 'logout')",
                 vec![
                     wasm_bindgen::JsValue::from_str(&actor.id),
                     wasm_bindgen::JsValue::from_str(&token_hash),
+                    wasm_bindgen::JsValue::from_str(&now),
                 ],
             ),
         ],
@@ -916,12 +958,19 @@ pub async fn create_user(mut req: Request, env: &Env, cfg: &Config) -> Result<Re
             wasm_bindgen::JsValue::from_f64(stored.iterations as f64),
             wasm_bindgen::JsValue::from_f64(if body.must_change.unwrap_or(true) { 1.0 } else { 0.0 }),
         ],
-    )],
+    ),
+        (
+            "INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, old_value, new_value)
+             SELECT ?1, 'user.create', 'user', ?2, 'none', 'created'
+             WHERE EXISTS (SELECT 1 FROM users WHERE id = ?2)",
+            vec![
+                wasm_bindgen::JsValue::from_str(&actor.id),
+                wasm_bindgen::JsValue::from_str(&user_id),
+            ],
+        )],
     )
     .await
     .map_err(|_| ApiError::Conflict("رقم الموبايل مستخدم بالفعل"))?;
-
-    audit(Some(&req), cfg, &db, &actor.id, "user.create", "user", &user_id).await?;
     http::json(&CreatedView { user_id }, 201)
 }
 
@@ -1298,9 +1347,13 @@ pub async fn reset_password_confirm(mut req: Request, env: &Env, cfg: &Config) -
         return Err(ApiError::Validation("كلمة المرور الجديدة قصيرة"));
     }
 
-    // ١ب) محاكاة فشل تحديث كلمة المرور: قبل أي استهلاك للكود.
+    // ١ب) محاكاة فشل خطوات إعادة التعيين: قبل أي استهلاك للكود، فمفيش تغيير
+    //     ومفيش استهلاك — والكود بيفضل صالح.
     if fault(&req, cfg, "password_update")? {
         return Err(ApiError::Internal("password update failed"));
+    }
+    if fault(&req, cfg, "audit")? {
+        return Err(ApiError::Internal("audit write failed"));
     }
 
     // ٢) حجز محاولة التأكيد (fail-closed، ذري).
@@ -1543,6 +1596,140 @@ pub async fn block_device(req: Request, env: &Env, cfg: &Config, device_id: &str
         .await
         .map_err(|_| ApiError::Internal("failed to read device"))?;
     if exists.is_none() {
+        return Err(ApiError::NotFound);
+    }
+    http::json(&OkBody { ok: true }, 200)
+}
+
+#[derive(Serialize)]
+struct AdminResetView {
+    /// كلمة مرور مؤقتة تظهر **مرة واحدة** لمدير التشغيل.
+    temporary_password: String,
+    must_change: bool,
+}
+
+/// `POST /v1/users/:id/reset-password` — إعادة تعيين إدارية.
+/// مدير التشغيل بس. السيرفر بيولّد كلمة مرور مؤقتة، بيعرضها مرة واحدة،
+/// والموظف بيلزم يغيّرها بعد أول دخول. كل الخطوات في معاملة واحدة.
+pub async fn admin_reset_password(
+    req: Request,
+    env: &Env,
+    cfg: &Config,
+    user_id: &str,
+) -> Result<Response, ApiError> {
+    let actor = require(&req, env, "permissions.edit").await?;
+    let db = env
+        .d1("DB")
+        .map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
+
+    // كلمة مرور مؤقتة: ١٦ بايت عشوائية بنمط مقروء. مفيش أي حرف بيتطبع في اللوج.
+    let bytes = hash::random_bytes_or_error(16)?;
+    let temporary_password: String = bytes
+        .iter()
+        .map(|byte| format!("{:02x}", byte))
+        .collect::<String>()
+        .chars()
+        .take(16)
+        .collect();
+
+    let pepper_value = pepper(env)?;
+    let stored = hash::hash_password(&pepper_value, &temporary_password, hash::ITERATIONS)?;
+
+    if fault(&req, cfg, "audit")? {
+        return Err(ApiError::Internal("audit write failed"));
+    }
+
+    let now = session::now_iso();
+    let changes = run_batch_n(
+        &db,
+        vec![
+            (
+                "UPDATE users SET password_hash = ?1, password_salt = ?2, password_iterations = ?3,
+                                  must_change = 1, updated_at = ?4 WHERE id = ?5",
+                vec![
+                    wasm_bindgen::JsValue::from_str(&stored.hash_hex),
+                    wasm_bindgen::JsValue::from_str(&stored.salt_hex),
+                    wasm_bindgen::JsValue::from_f64(stored.iterations as f64),
+                    wasm_bindgen::JsValue::from_str(&now),
+                    wasm_bindgen::JsValue::from_str(user_id),
+                ],
+            ),
+            (
+                "UPDATE sessions SET revoked_at = ?1, revoked_reason = 'admin_reset'
+                 WHERE user_id = ?2 AND revoked_at IS NULL
+                   AND EXISTS (SELECT 1 FROM users WHERE id = ?2 AND must_change = 1)",
+                vec![
+                    wasm_bindgen::JsValue::from_str(&now),
+                    wasm_bindgen::JsValue::from_str(user_id),
+                ],
+            ),
+            (
+                "UPDATE password_resets SET used_at = ?1 WHERE user_id = ?2 AND used_at IS NULL",
+                vec![
+                    wasm_bindgen::JsValue::from_str(&now),
+                    wasm_bindgen::JsValue::from_str(user_id),
+                ],
+            ),
+            (
+                "INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, old_value, new_value)
+                 SELECT ?1, 'user.admin_reset', 'user', ?2, 'password:old', 'password:temporary'
+                 WHERE EXISTS (SELECT 1 FROM users WHERE id = ?2 AND must_change = 1)",
+                vec![
+                    wasm_bindgen::JsValue::from_str(&actor.id),
+                    wasm_bindgen::JsValue::from_str(user_id),
+                ],
+            ),
+        ],
+    )
+    .await?;
+
+    if changes.first().copied().unwrap_or(0) != 1 {
+        return Err(ApiError::NotFound);
+    }
+
+    http::json(
+        &AdminResetView {
+            temporary_password,
+            must_change: true,
+        },
+        200,
+    )
+}
+
+/// `POST /v1/devices/:id/approve` — مدير التشغيل بيعتمد جهاز جديد.
+pub async fn approve_device(
+    req: Request,
+    env: &Env,
+    cfg: &Config,
+    device_id: &str,
+) -> Result<Response, ApiError> {
+    let actor = require(&req, env, "permissions.edit").await?;
+    let db = env
+        .d1("DB")
+        .map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
+    if fault(&req, cfg, "audit")? {
+        return Err(ApiError::Internal("audit write failed"));
+    }
+    let changes = run_batch_n(
+        &db,
+        vec![
+            (
+                "UPDATE devices SET approved = 1 WHERE id = ?1 AND blocked = 0",
+                vec![wasm_bindgen::JsValue::from_str(device_id)],
+            ),
+            (
+                "INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, old_value, new_value)
+                 SELECT ?1, 'device.approve', 'device', ?2, 'approved:0', 'approved:1'
+                 WHERE EXISTS (SELECT 1 FROM devices WHERE id = ?2 AND approved = 1)",
+                vec![
+                    wasm_bindgen::JsValue::from_str(&actor.id),
+                    wasm_bindgen::JsValue::from_str(device_id),
+                ],
+            ),
+        ],
+    )
+    .await?;
+    if changes.first().copied().unwrap_or(0) != 1 {
         return Err(ApiError::NotFound);
     }
     http::json(&OkBody { ok: true }, 200)

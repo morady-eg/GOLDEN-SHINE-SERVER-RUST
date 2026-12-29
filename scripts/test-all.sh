@@ -185,6 +185,23 @@ assert_empty_db "$PROD_PORT" || { note "قاعدة الإنتاج مش فاضي�
 PROD_BASE_URL="http://127.0.0.1:$PROD_PORT" run_suite "إنتاج" tests/fault_production.test.mjs || true
 kill_all; wait_gone || true
 
+say "٧) التحقق قبل كتابة التقرير: شجرة نضيفة و main مطابق للريموت"
+dirty=$(git status --porcelain)
+if [ -n "$dirty" ]; then
+  note "فيه تغييرات غير مرفوعة — ممنوع نكتب أرقام على كود مش مرفوع:"
+  echo "$dirty" | sed 's/^/     /'
+  note "اعمل commit و push الأول، وبعدها شغّل السكربت."
+  exit 1
+fi
+local_head=$(git rev-parse HEAD)
+remote_head=$(git ls-remote 'https://github.com/morady-eg/GOLDEN-SHINE-SERVER-RUST.git' main 2>/dev/null | awk '{print $1}')
+note "HEAD محلي:   $local_head"
+note "main ريموت:  ${remote_head:-غير متاح}"
+if [ "$local_head" != "$remote_head" ]; then
+  note "main على GitHub مش مطابق للـHEAD المحلي — ارفع الأول."
+  exit 1
+fi
+
 say "الملخص النهائي"
 note "نجح: $PASS"
 note "فشل: $FAIL"
@@ -195,9 +212,10 @@ mkdir -p docs/review
 {
   echo "# تقرير تشغيل الاختبارات"
   echo
-  echo "- الكوميت: \`$(git rev-parse HEAD)\`"
-  echo "- الوقت: $(date -Iseconds)"
-  echo "- الأمر: \`bash scripts/test-all.sh\`"
+  echo "- **SHA الكود المختبر:** \`$local_head\`"
+  echo "- **وقت التشغيل:** $(date -Iseconds)"
+  echo "- **أمر التشغيل:** \`bash scripts/test-all.sh\`"
+  echo "- الحالة: شجرة نضيفة، و\`main\` على GitHub مطابق للـHEAD المحلي وقت التشغيل."
   echo "- السيرفر: wrangler dev محلي، قاعدة D1 محلية فاضية لكل مرحلة"
   echo
   echo "| المجموعة | نجح | فشل |"

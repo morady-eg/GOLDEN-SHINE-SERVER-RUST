@@ -521,3 +521,32 @@ test("الدخول بيبحث ببصمة الموبايل: نفس الرقم ب�
   });
   assert.equal(wrong.status, 401, "رقم تاني ما يدخلش");
 });
+
+test("إعادة التعيين بتلاقي الحساب بالبصمة زي الدخول", async () => {
+  const token = await opsToken();
+  await makeUser(token, "01000000361");
+
+  // طلب الكود برقم بصيغة دولية، والتأكيد برقم بصيغة تانية — نفس الحساب.
+  const reset = await (await post("/v1/auth/reset", { mobile: "+201000000361" })).json();
+  assert.equal(typeof reset.dev_code, "string", "طلب الكود بالصيغة الدولية لازم يلاقي الحساب");
+  const confirm = await post("/v1/auth/reset/confirm", {
+    mobile: "0100 000 0361", code: reset.dev_code, new_password: "Brand-New-Pass-9",
+  });
+  assert.equal(confirm.status, 200, "التأكيد بصيغة تانية لنفس الرقم لازم ينجح");
+  const login = await post("/v1/auth/login", {
+    mobile: "+201000000361", password: "Brand-New-Pass-9", device_fingerprint: "device-resetindex-0361",
+  });
+  assert.equal(login.status, 200, "كلمة المرور الجديدة تشتغل");
+});
+
+test("إعادة التعيين لرقم مش موجود: نفس الرد الموحّد من غير كود", async () => {
+  const reset = await post("/v1/auth/reset", { mobile: "01000009999" });
+  assert.equal(reset.status, 200, "الرد لازم يكون 200 زي الحساب الموجود");
+  const body = await reset.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.dev_code, undefined, "ممنوع يرجع كود لرقم مش موجود");
+  const confirm = await post("/v1/auth/reset/confirm", {
+    mobile: "01000009999", code: "12345678", new_password: "Brand-New-Pass-9",
+  });
+  assert.notEqual(confirm.status, 200, "التأكيد لرقم مش موجود لازم يفشل");
+});

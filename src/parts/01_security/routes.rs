@@ -427,54 +427,21 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
 
     // البحث بقى ببصمة الموبايل: نفس الرقم بأي صيغة (٠١٠…، +٢٠…، ٠٠٢٠…، مسافات،
     // أرقام عربية) بيوصل لنفس الحساب، والرقم الخام مش مستخدم في البحث.
-    // رقم مش بصيغة صحيحة = «مفيش حساب» برضه، بنفس رد 401 الموحّد — مش خطأ تحقق
-    // بيكشف إن الرقم غلط في شكله.
-    let mobile_index = mobile::blind_index(env, &body.mobile).ok();
-    const USER_BY_INDEX: &str =
-        "SELECT u.id, u.mobile, r.code AS role_code, u.employee_id, u.password_hash,
-                u.password_salt, u.password_iterations, u.must_change, u.status
-         FROM users u JOIN roles r ON r.id = u.role_id
-         WHERE u.mobile_hash = ?1";
-    let mut user = match mobile_index.as_deref() {
-        Some(index) => bound(&db, USER_BY_INDEX, &[wasm_bindgen::JsValue::from_str(index)])?
-            .first::<UserRow>(None)
-            .await
-            .map_err(|_| ApiError::Internal("failed to read user"))?,
+    // `user_id_by_mobile` هي نفسها اللي بتستخدمها إعادة التعيين، فالتطبيع واحد.
+    let user = match user_id_by_mobile(env, &db, &body.mobile).await? {
+        Some(user_id) => bound(
+            &db,
+            "SELECT u.id, u.mobile, r.code AS role_code, u.employee_id, u.password_hash,
+                    u.password_salt, u.password_iterations, u.must_change, u.status
+             FROM users u JOIN roles r ON r.id = u.role_id
+             WHERE u.id = ?1",
+            &[wasm_bindgen::JsValue::from_str(&user_id)],
+        )?
+        .first::<UserRow>(None)
+        .await
+        .map_err(|_| ApiError::Internal("failed to read user"))?,
         None => None,
     };
-
-    // حساب احتياطي: صف قديم/مستورد بصمته NULL. بيتعبّى **عند أول دخول** بدل ما
-    // الحساب يتقفل، وبعدها البحث بيمشي على البصمة زي أي حساب تاني.
-    if user.is_none() {
-        let normalized = mobile::normalize(&body.mobile).unwrap_or_default();
-        let legacy = bound(
-            &db,
-            "SELECT id FROM users WHERE mobile = ?1 AND mobile_hash IS NULL",
-            &[wasm_bindgen::JsValue::from_str(&normalized)],
-        )?
-        .first::<IdRow>(None)
-        .await
-        .map_err(|_| ApiError::Internal("failed to read legacy user"))?;
-        if let Some(legacy) = legacy {
-            if let Some(index) = mobile_index.as_deref() {
-                bound(
-                    &db,
-                    "UPDATE users SET mobile_hash = ?1 WHERE id = ?2 AND mobile_hash IS NULL",
-                    &[
-                        wasm_bindgen::JsValue::from_str(index),
-                        wasm_bindgen::JsValue::from_str(&legacy.id),
-                    ],
-                )?
-                .run()
-                .await
-                .map_err(|_| ApiError::Internal("failed to fill mobile index"))?;
-                user = bound(&db, USER_BY_INDEX, &[wasm_bindgen::JsValue::from_str(index)])?
-                    .first::<UserRow>(None)
-                    .await
-                    .map_err(|_| ApiError::Internal("failed to read user"))?;
-            }
-        }
-    }
 
     let pepper = pepper(env)?;
     let dummy_salt = "00000000000000000000000000000000";
@@ -781,6 +748,57 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
         },
         200,
     )
+}
+
+/// بيرجّع معرّف الحساب من رقم الموبايل عن طريق البصمة (نفس التطبيع في كل المسارات:
+/// الدخول وإعادة التعيين). الصف القديم اللي بصمته NULL بيتعبّى هنا كمان، عشان
+/// الحساب المستورد يقدر يدخل ويسترجع كلمته بدل ما يتقفل.
+async fn user_id_by_mobile(
+    env: &Env,
+    db: &worker::D1Database,
+    input: &str,
+) -> Result<Option<String>, ApiError> {
+    let index = match mobile::blind_index(env, input).ok() {
+        Some(index) => index,
+        // رقم مش بصيغة صحيحة = «مفيش حساب»، بنفس الرد الموحّد.
+        None => return Ok(None),
+    };
+    let found = bound(
+        db,
+        "SELECT id FROM users WHERE mobile_hash = ?1",
+        &[wasm_bindgen::JsValue::from_str(&index)],
+    )?
+    .first::<IdRow>(None)
+    .await
+    .map_err(|_| ApiError::Internal("failed to read user by mobile index"))?;
+    if let Some(row) = found {
+        return Ok(Some(row.id));
+    }
+    let normalized = mobile::normalize(input).unwrap_or_default();
+    let legacy = bound(
+        db,
+        "SELECT id FROM users WHERE mobile = ?1 AND mobile_hash IS NULL",
+        &[wasm_bindgen::JsValue::from_str(&normalized)],
+    )?
+    .first::<IdRow>(None)
+    .await
+    .map_err(|_| ApiError::Internal("failed to read legacy user"))?;
+    let legacy = match legacy {
+        Some(row) => row,
+        None => return Ok(None),
+    };
+    bound(
+        db,
+        "UPDATE users SET mobile_hash = ?1 WHERE id = ?2 AND mobile_hash IS NULL",
+        &[
+            wasm_bindgen::JsValue::from_str(&index),
+            wasm_bindgen::JsValue::from_str(&legacy.id),
+        ],
+    )?
+    .run()
+    .await
+    .map_err(|_| ApiError::Internal("failed to fill mobile index"))?;
+    Ok(Some(legacy.id))
 }
 
 /// عدد المحاولات الفاشلة. بيرجّع -1 لو القراءة فشلت (fail-closed: أي شك = مقفول).
@@ -1381,11 +1399,10 @@ pub async fn reset_password(mut req: Request, env: &Env, cfg: &Config) -> Result
         .d1("DB")
         .map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
 
-    // نفس الرد سواء الحساب موجود أو لأ
-    let user = bound(&db, "SELECT id FROM users WHERE mobile = ?1", &[wasm_bindgen::JsValue::from_str(&body.mobile)])?
-        .first::<IdRow>(None)
-        .await
-        .map_err(|_| ApiError::Internal("failed to read user"))?;
+    // نفس الرد سواء الحساب موجود أو لأ — والبحث بالبصمة زي الدخول بالظبط.
+    let user = user_id_by_mobile(env, &db, &body.mobile)
+        .await?
+        .map(|id| IdRow { id });
 
     let mut dev_code = None;
 
@@ -1535,17 +1552,21 @@ pub async fn reset_password_confirm(mut req: Request, env: &Env, cfg: &Config) -
     };
 
     let pepper_value = pepper(env)?;
-    let candidates = bound(
-        &db,
-        "SELECT r.id AS reset_id, u.id AS user_id, r.code_hash AS code_hash
-         FROM password_resets r JOIN users u ON u.id = r.user_id
-         WHERE u.mobile = ?1 AND r.used_at IS NULL AND r.expires_at > ?2
-         ORDER BY r.created_at DESC LIMIT 5",
-        &[
-            wasm_bindgen::JsValue::from_str(&body.mobile),
-            wasm_bindgen::JsValue::from_str(&session::now_iso()),
-        ],
-    )?
+    // نفس البحث بالبصمة اللي في طلب الكود: أي صيغة للرقم بتوصل لنفس الحساب.
+    let candidates = match user_id_by_mobile(env, &db, &body.mobile).await? {
+        Some(user_id) => bound(
+            &db,
+            "SELECT r.id AS reset_id, u.id AS user_id, r.code_hash AS code_hash
+             FROM password_resets r JOIN users u ON u.id = r.user_id
+             WHERE u.id = ?1 AND r.used_at IS NULL AND r.expires_at > ?2
+             ORDER BY r.created_at DESC LIMIT 5",
+            &[
+                wasm_bindgen::JsValue::from_str(&user_id),
+                wasm_bindgen::JsValue::from_str(&session::now_iso()),
+            ],
+        )?,
+        None => bound(&db, "SELECT NULL AS reset_id, NULL AS user_id, NULL AS code_hash WHERE 0", &[])?,
+    }
     .all()
     .await
     .map_err(|_| ApiError::Internal("failed to read reset codes"))?;

@@ -232,12 +232,12 @@ run_suite "قبول التصدير" tests/export_acceptance.test.mjs || true
 # حساب مستورد بصمته NULL: السكربت بيمسح البصمة بـSQL، والاختبار بيثبت إن الدخول
 # بيعبّيها تلقائيًا بدل ما يتقفل.
 npx wrangler d1 execute gs-payroll-local --local --command \
-  "UPDATE users SET mobile_hash = NULL WHERE mobile = '01000000802'" >/dev/null 2>&1
+  "UPDATE users SET mobile_hash = NULL WHERE mobile IN ('01000000802','01000000904')" >/dev/null 2>&1
 run_suite "دخول حساب بصمته NULL" tests/export_legacy_login.test.mjs || true
 filled=$(npx wrangler d1 execute gs-payroll-local --local --json \
-  --command "SELECT count(*) AS c FROM users WHERE mobile = '01000000802' AND mobile_hash IS NOT NULL" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
-note "الحساب اللي بصمته كانت NULL واتعبّت: ${filled:-?} (المطلوب 1)"
-[ "${filled:-0}" = "1" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+  --command "SELECT count(*) AS c FROM users WHERE mobile IN ('01000000802','01000000904') AND mobile_hash IS NOT NULL" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+note "حسابات كانت بصمتها NULL واتعبتت: ${filled:-?} (المطلوب 2)"
+[ "${filled:-0}" = "2" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
 - البصمة ما اتعبتتش تلقائيًا عند أول دخول"; }
 kill_all; wait_gone || true
 

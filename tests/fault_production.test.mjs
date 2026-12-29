@@ -88,4 +88,15 @@ test("في الإنتاج: الجهاز الجديد محتاج موافقة م�
     mobile: "01000000202", password: "Employee-Pass-1", device_fingerprint: "device-prod-second-000001",
   });
   assert.equal(retry.status, 200, "بعد الاعتماد الدخول بيمشي");
+
+  // إشعار طلب الاعتماد نوعه device_new_login كمان، فالمميز هنا العنوان:
+  // المطلوب «دخول من جهاز جديد» بعد الاعتماد، مش «طلب اعتماد جهاز جديد».
+  const list = await fetch(`${BASE}/v1/me/notifications`, {
+    headers: { authorization: `Bearer ${opsToken}` },
+  });
+  assert.equal(list.status, 200);
+  const notes = await list.json();
+  const arrived = notes.find((note) =>
+    note.title === "دخول من جهاز جديد" && String(note.data).includes(body.error.device_id));
+  assert.ok(arrived, "بعد الاعتماد لازم يوصل إشعار أول دخول ناجح للجهاز ده");
 });

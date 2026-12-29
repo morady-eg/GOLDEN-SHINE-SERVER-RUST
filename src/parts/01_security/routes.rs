@@ -470,129 +470,117 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
         return Err(ApiError::Forbidden("الحساب موقوف"));
     }
 
-    // جهاز واحد وجلسة واحدة: تسجيل الجهاز وإلغاء الجلسات القديمة
-    let device_id = session::uuid_like()?;
-    let request_marker = session::uuid_like()?;
-    // هل الجهاز موجود قبل الإدخال؟ (بيحدد إذا كان «جهاز جديد» للإشعار)
-    // الجهاز: لو موجود بنفس البصمة بنرجّع الـid الموجود، مش id جديد
-    let device_row = bound(
-        &db,
-        // الأجهزة بتتعتمد عند الإنشاء (approved = 1)، والاعتماد اليدوي متاح عبر
-        // `POST /v1/devices/:id/approve`. سياسة «الجهاز الجديد مش معتمد تلقائي»
-        // مفتوحة في `docs/open-decisions.md` لأنها تتعارض مع قاعدة «الدخول من جهاز
-        // جديد بيلغي القديم» لحد ما يبقى فيه مسار اعتماد للموظف.
-        // قرار ٥٦: أول جهاز للحساب معتمد تلقائي، وأي جهاز بعده محتاج موافقة
-        // مدير التشغيل. في بيئة التطوير بس بنعتمد تلقائي عشان الاختبارات.
-        "INSERT INTO devices (id, user_id, fingerprint, name, platform, approved, status, first_seen_at, last_seen_at, reg_marker)
-         SELECT ?1, ?2, ?3, ?4, ?5,
-                CASE WHEN ?7 = 'production'
-                       AND EXISTS (SELECT 1 FROM devices WHERE user_id = ?2)
-                     THEN 0 ELSE 1 END,
-                CASE WHEN ?7 = 'production'
-                       AND EXISTS (SELECT 1 FROM devices WHERE user_id = ?2)
-                     THEN 'pending' ELSE 'approved' END,
-                ?6, ?6, ?8
-         ON CONFLICT(user_id, fingerprint) DO UPDATE SET last_seen_at = ?6
-         RETURNING id, reg_marker",
-        &[
-            wasm_bindgen::JsValue::from_str(&device_id),
-            wasm_bindgen::JsValue::from_str(&user.id),
-            wasm_bindgen::JsValue::from_str(&body.device_fingerprint),
-            wasm_bindgen::JsValue::from_str(body.device_name.as_deref().unwrap_or("")),
-            wasm_bindgen::JsValue::from_str(body.platform.as_deref().unwrap_or("android")),
-            wasm_bindgen::JsValue::from_str(&session::now_iso()),
-            wasm_bindgen::JsValue::from_str(&cfg.environment),
-            wasm_bindgen::JsValue::from_str(&request_marker),
-        ],
-    )?
-    .all()
-    .await
-    .map_err(|e| {
-        worker::console_error!("device register failed: {:?}", e);
-        ApiError::Internal("failed to register device")
-    })?
-    .results::<DeviceUpsertRow>()
-    .map_err(|_| ApiError::Internal("failed to read device id"))?;
-    let inserted = device_row
-        .into_iter()
-        .next()
-        .ok_or(ApiError::Internal("device upsert returned no row"))?;
-    let device_id = inserted.id;
-    // «جهاز جديد» جوه نفس الجملة اللي بتعمل الإدخال، فمفيش قراءة وبعدين كتابة.
-    let is_new_device = inserted.reg_marker.as_deref() == Some(request_marker.as_str());
-
-    // الجهاز بيتفحص فعليًا: محظور أو مش معتمد = مفيش جلسة.
+    // جهاز واحد وجلسة واحدة: حالة الجهاز بتتقرأ **قراءة بس** قبل المعاملة،
+    // والإدخال نفسه بقى **جوه** معاملة الدخول (ترحيل 0039 اللي كان بيحط علامة
+    // إدخال اتشال): لو الدخول فشل، مفيش صف جهاز يتيم يتسجل.
     let device_state = bound(
         &db,
-        "SELECT approved, blocked, status FROM devices WHERE id = ?1",
-        &[wasm_bindgen::JsValue::from_str(&device_id)],
+        "SELECT (SELECT id FROM devices WHERE user_id = ?1 AND fingerprint = ?2) AS id,
+                (SELECT approved FROM devices WHERE user_id = ?1 AND fingerprint = ?2) AS approved,
+                (SELECT blocked FROM devices WHERE user_id = ?1 AND fingerprint = ?2) AS blocked,
+                (SELECT status FROM devices WHERE user_id = ?1 AND fingerprint = ?2) AS status,
+                (SELECT count(*) FROM devices WHERE user_id = ?1) AS device_count",
+        &[
+            wasm_bindgen::JsValue::from_str(&user.id),
+            wasm_bindgen::JsValue::from_str(&body.device_fingerprint),
+        ],
     )?
-    .first::<DeviceState>(None)
+    .first::<DeviceLookup>(None)
     .await
     .map_err(|_| ApiError::Internal("failed to read device state"))?
-    .ok_or(ApiError::Internal("device row missing"))?;
+    .ok_or(ApiError::Internal("device lookup returned no row"))?;
+
     if device_state.blocked.unwrap_or(0) == 1 {
         return Err(ApiError::Forbidden("الجهاز محظور"));
     }
-    if device_state.status.as_deref() != Some("approved") || device_state.approved.unwrap_or(0) != 1 {
-        // قرار ٥٦ (بعد تصحيح ٢:١٨ ص): أول جهاز للحساب معتمد تلقائي، وأي جهاز
-        // بعده محتاج موافقة مدير التشغيل. بيئة التطوير بس بتعتمد تلقائي
-        // عشان الاختبارات ما تحتاجش اعتماد يدوي في كل خطوة.
-        if cfg.environment == "production" {
-            let notification_id = session::uuid_like()?;
-            let now = session::now_iso();
-            run_batch_n(
-                &db,
-                vec![
-                    (
-                        "INSERT INTO notifications (id, user_id, kind, title_ar, body_ar, data_json, dedupe_key)
-                         SELECT ?5, u.id, 'device_new_login',
-                                'طلب اعتماد جهاز جديد',
-                                'الموظف ' || ?3 || ' بيحاول يدخل من جهاز جديد الساعة ' || ?4,
-                                ?6,
-                                'device_approval:' || ?2
-                           FROM users u JOIN roles r ON r.id = u.role_id
-                          WHERE r.code = 'ops'",
-                        vec![
-                            wasm_bindgen::JsValue::from_str(&user.id),
-                            wasm_bindgen::JsValue::from_str(&device_id),
-                            wasm_bindgen::JsValue::from_str(&user.mobile),
-                            wasm_bindgen::JsValue::from_str(&now),
-                            wasm_bindgen::JsValue::from_str(&notification_id),
-                            wasm_bindgen::JsValue::from_str(
-                                &serde_json::json!({
-                                    "device_id": device_id,
-                                    "name": body.device_name.as_deref().unwrap_or(""),
-                                    "platform": body.platform.as_deref().unwrap_or("android"),
-                                })
-                                .to_string(),
-                            ),
-                        ],
-                    ),
-                    (
-                        "INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, old_value, new_value)
-                         VALUES (?1, 'device.approval_requested', 'device', ?2, 'approved:0', 'approved:0')",
-                        vec![
-                            wasm_bindgen::JsValue::from_str(&user.id),
-                            wasm_bindgen::JsValue::from_str(&device_id),
-                        ],
-                    ),
-                ],
-            )
-            .await
-            .map_err(|_| ApiError::Internal("device approval notification failed"))?;
-            return http::json(
-                &serde_json::json!({
-                    "error": {
-                        "code": "device_needs_approval",
-                        "message": "الجهاز الجديد محتاج موافقة مدير التشغيل قبل الدخول",
-                        "device_id": device_id,
-                    }
-                }),
-                403,
-            );
-        }
 
+    // معرّف الجهاز: الموجود لو الصف موجود، وإلا معرّف جديد بيتحفظ في نفس معاملة الدخول.
+    let device_id = match device_state.id.clone() {
+        Some(id) => id,
+        None => session::uuid_like()?,
+    };
+
+    // قرار ٥٦: أول جهاز للحساب معتمد تلقائي، وأي جهاز بعده محتاج موافقة مدير
+    // التشغيل. في بيئة التطوير بس بنعتمد تلقائي عشان الاختبارات.
+    let needs_approval = match device_state.id.as_deref() {
+        Some(_) => {
+            device_state.status.as_deref() != Some("approved")
+                || device_state.approved.unwrap_or(0) != 1
+        }
+        None => cfg.environment == "production" && device_state.device_count.unwrap_or(0) > 0,
+    };
+    if needs_approval && cfg.environment == "production" {
+        // تسجيل الجهاز المعلّق + إشعار الاعتماد + التدقيق، في معاملة واحدة.
+        // الإشعار والتدقيق مرة واحدة لكل جهاز (مفتاح منع التكرار)، فإعادة المحاولة
+        // بترجع نفس الـ403 من غير صفوف زيادة.
+        let notification_id = session::uuid_like()?;
+        let now = session::now_iso();
+        run_batch_n(
+            &db,
+            vec![
+                (
+                    "INSERT INTO devices (id, user_id, fingerprint, name, platform, approved, status, first_seen_at, last_seen_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 0, 'pending', ?6, ?6)
+                     ON CONFLICT(user_id, fingerprint) DO UPDATE SET last_seen_at = ?6",
+                    vec![
+                        wasm_bindgen::JsValue::from_str(&device_id),
+                        wasm_bindgen::JsValue::from_str(&user.id),
+                        wasm_bindgen::JsValue::from_str(&body.device_fingerprint),
+                        wasm_bindgen::JsValue::from_str(body.device_name.as_deref().unwrap_or("")),
+                        wasm_bindgen::JsValue::from_str(body.platform.as_deref().unwrap_or("android")),
+                        wasm_bindgen::JsValue::from_str(&now),
+                    ],
+                ),
+                (
+                    "INSERT INTO notifications (id, user_id, kind, title_ar, body_ar, data_json, dedupe_key)
+                     SELECT ?5, u.id, 'device_new_login',
+                            'طلب اعتماد جهاز جديد',
+                            'الموظف ' || ?3 || ' بيحاول يدخل من جهاز جديد الساعة ' || ?4,
+                            ?6,
+                            'device_approval:' || ?2
+                       FROM users u JOIN roles r ON r.id = u.role_id
+                      WHERE r.code = 'ops'
+                        AND NOT EXISTS (SELECT 1 FROM notifications WHERE dedupe_key = 'device_approval:' || ?2)",
+                    vec![
+                        wasm_bindgen::JsValue::from_str(&user.id),
+                        wasm_bindgen::JsValue::from_str(&device_id),
+                        wasm_bindgen::JsValue::from_str(&user.mobile),
+                        wasm_bindgen::JsValue::from_str(&now),
+                        wasm_bindgen::JsValue::from_str(&notification_id),
+                        wasm_bindgen::JsValue::from_str(
+                            &serde_json::json!({
+                                "device_id": device_id,
+                                "name": body.device_name.as_deref().unwrap_or(""),
+                                "platform": body.platform.as_deref().unwrap_or("android"),
+                            })
+                            .to_string(),
+                        ),
+                    ],
+                ),
+                (
+                    "INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, old_value, new_value)
+                     SELECT ?1, 'device.approval_requested', 'device', ?2, 'approved:0', 'approved:0'
+                      WHERE NOT EXISTS (SELECT 1 FROM audit_log
+                                         WHERE action = 'device.approval_requested' AND entity_id = ?2)",
+                    vec![
+                        wasm_bindgen::JsValue::from_str(&user.id),
+                        wasm_bindgen::JsValue::from_str(&device_id),
+                    ],
+                ),
+            ],
+        )
+        .await
+        .map_err(|_| ApiError::Internal("device approval notification failed"))?;
+        return http::json(
+            &serde_json::json!({
+                "error": {
+                    "code": "device_needs_approval",
+                    "message": "الجهاز الجديد محتاج موافقة مدير التشغيل قبل الدخول",
+                    "device_id": device_id,
+                }
+            }),
+            403,
+        );
     }
 
     // الجلسات القديمة بتتلغي بـtrigger `sessions_revoke_previous` جوه نفس جملة
@@ -618,6 +606,21 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
     // دخول، نجاح المحاولة، تدقيق الدخول، تدقيق دخول الجهاز، وإشعار الجهاز الجديد.
     // التوكن ما بيترجعش غير لما كل الكتابات تنجح.
     let mut login_statements: Vec<(&str, Vec<wasm_bindgen::JsValue>)> = vec![
+        (
+            // إدخال/تحديث الجهاز جوه نفس المعاملة: لو أي كتابة بعدها فشلت، صف
+            // الجهاز بيرجع معاها (مفيش جهاز يتيم من محاولة دخول فاشلة).
+            "INSERT INTO devices (id, user_id, fingerprint, name, platform, approved, status, first_seen_at, last_seen_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 1, 'approved', ?6, ?6)
+             ON CONFLICT(user_id, fingerprint) DO UPDATE SET last_seen_at = ?6",
+            vec![
+                wasm_bindgen::JsValue::from_str(&device_id),
+                wasm_bindgen::JsValue::from_str(&user.id),
+                wasm_bindgen::JsValue::from_str(&body.device_fingerprint),
+                wasm_bindgen::JsValue::from_str(body.device_name.as_deref().unwrap_or("")),
+                wasm_bindgen::JsValue::from_str(body.platform.as_deref().unwrap_or("android")),
+                wasm_bindgen::JsValue::from_str(&session::now_iso()),
+            ],
+        ),
         (
             "INSERT INTO sessions (id, user_id, token_hash, device_id, expires_at, ip, user_agent)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL)",
@@ -658,16 +661,21 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
             ],
         ),
     ];
-    if is_new_device {
+    // إشعار **أول دخول ناجح** لكل جهاز: مربوط بمفتاح منع تكرار واحد لكل جهاز، مش
+    // بعلامة إدخال الجهاز — فالجهاز اللي اتسجل معلّق واتعمد بعدين بيوصل إشعاره
+    // عند أول دخول ناجح عليه.
+    {
         login_statements.push((
             "INSERT INTO notifications (id, user_id, kind, title_ar, body_ar, data_json, dedupe_key)
              SELECT ?5, u.id, 'device_new_login',
                     'دخول من جهاز جديد',
                     'الموظف ' || ?3 || ' دخل من جهاز جديد (' || ?6 || ' / ' || ?7 || ') الساعة ' || ?4,
                     ?8,
-                    'device_new:' || ?2 || ':' || substr(?4, 1, 10)
+                    'device_new:' || ?2
                FROM users u JOIN roles r ON r.id = u.role_id
-              WHERE r.code = 'ops'",
+              WHERE r.code = 'ops'
+                AND EXISTS (SELECT 1 FROM devices WHERE id = ?2 AND approved = 1 AND blocked = 0)
+                AND NOT EXISTS (SELECT 1 FROM notifications WHERE dedupe_key = 'device_new:' || ?2)",
             vec![
                 wasm_bindgen::JsValue::from_str(&user.id),
                 wasm_bindgen::JsValue::from_str(&device_id),
@@ -696,14 +704,16 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
     let changes = run_batch_n(&db, login_statements).await?;
 
     // كل كتابة مربوطة بعدد صفوفها؛ أي رقم غلط = الدخول فشل والمعاملة اتلغت.
-    let session_rows = changes.first().copied().unwrap_or(0);
-    let last_login_rows = changes.get(1).copied().unwrap_or(0);
-    let attempt_rows = changes.get(2).copied().unwrap_or(0);
-    let audit_rows = changes.get(3).copied().unwrap_or(0);
-    let device_audit_rows = changes.get(4).copied().unwrap_or(0);
+    let device_rows = changes.first().copied().unwrap_or(0);
+    let session_rows = changes.get(1).copied().unwrap_or(0);
+    let last_login_rows = changes.get(2).copied().unwrap_or(0);
+    let attempt_rows = changes.get(3).copied().unwrap_or(0);
+    let audit_rows = changes.get(4).copied().unwrap_or(0);
+    let device_audit_rows = changes.get(5).copied().unwrap_or(0);
     // إدخال الجلسة ممكن يرجّع أكتر من 1 لأن التريجر بيلغي الجلسة القديمة جوه نفس
     // الجملة، فالمهم إنه مس صف واحد على الأقل.
-    if session_rows < 1
+    if device_rows < 1
+        || session_rows < 1
         || last_login_rows != 1
         || attempt_rows != 1
         || audit_rows != 1
@@ -1281,16 +1291,12 @@ struct LeftoverRow {
 }
 
 #[derive(Deserialize)]
-struct DeviceUpsertRow {
-    id: String,
-    reg_marker: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct DeviceState {
+struct DeviceLookup {
+    id: Option<String>,
     approved: Option<i64>,
     blocked: Option<i64>,
     status: Option<String>,
+    device_count: Option<i64>,
 }
 
 #[derive(Deserialize)]

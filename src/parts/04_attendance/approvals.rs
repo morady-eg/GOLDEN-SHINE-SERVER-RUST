@@ -322,14 +322,18 @@ async fn apply_request(
 pub async fn approve(mut req: Request, env: &Env, id: &str) -> Result<Response, ApiError> {
     let actor = authenticate(&req, env).await?;
     let body: DecisionBody = req.json().await.unwrap_or(DecisionBody { reason: None });
-    decide(env, &actor, id, true, body.reason).await
+    let cfg = crate::config::Config::from_env(env);
+    let inject = crate::parts::security::routes::fault(&req, &cfg, "approval_tx")?;
+    decide(env, &actor, id, true, body.reason, inject).await
 }
 
 /// `POST /v1/approvals/:id/reject` — المرفوض يفضل مرفوض.
 pub async fn reject(mut req: Request, env: &Env, id: &str) -> Result<Response, ApiError> {
     let actor = authenticate(&req, env).await?;
     let body: DecisionBody = req.json().await.unwrap_or(DecisionBody { reason: None });
-    decide(env, &actor, id, false, body.reason).await
+    let cfg = crate::config::Config::from_env(env);
+    let inject = crate::parts::security::routes::fault(&req, &cfg, "approval_tx")?;
+    decide(env, &actor, id, false, body.reason, inject).await
 }
 
 async fn decide(
@@ -338,6 +342,7 @@ async fn decide(
     id: &str,
     approve: bool,
     reason: Option<String>,
+    inject_failure: bool,
 ) -> Result<Response, ApiError> {
     let db = db(env)?;
     let row = bound(
@@ -419,6 +424,13 @@ async fn decide(
             wasm_bindgen::JsValue::from_str(&actor.id),
         ],
     ));
+    if inject_failure {
+        // حقن عطل داخل نفس المعاملة: أي أثر جزئي (بصمة/راحة/رصيد/تدقيق) لازم يرجع كله.
+        statements.push((
+            "INSERT INTO audit_log (actor_user_id) VALUES (NULL)",
+            Vec::new(),
+        ));
+    }
     run_batch_n(&db, statements)
         .await
         .map_err(|_| ApiError::Conflict("الطلب اتحسم في نفس اللحظة — أعد القراءة"))?;

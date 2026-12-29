@@ -74,6 +74,7 @@ const FAULT_NAMES: &[&str] = &[
     "reset_drop_revoke",
     "reset_drop_codes",
     "device_notify",
+    "approval_tx",
 ];
 
 /// طول كلمة المرور الأدنى: من الإعدادات بس. القيمة الناقصة أو الخارجة عن حدودها

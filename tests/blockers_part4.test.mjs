@@ -337,3 +337,60 @@ test("مانع ٧: طلبين راحة متزامنين ما يعدّوش الح
   const codes = [first.status, second.status].sort();
   assert.deepEqual(codes, [201, 409], `طلبين متزامنين: ${codes} — ${await first.clone().text()} / ${await second.clone().text()}`);
 });
+
+test("مانع ٢: فشل محقون في معاملة الاعتماد مابيسيبش أثر جزئي", async () => {
+  const supervisorWorker = await makeWorker(`${RUN}95`);
+  const target = await makeWorker(`${RUN}96`, { supervisorId: supervisorWorker.employee.id });
+  const admin = await ops();
+  const userRes = await post("/v1/users", {
+    mobile: `0100008${RUN}95`, role_code: "gs", password: PASSWORD, employee_id: supervisorWorker.employee.id,
+  }, admin);
+  assert.equal(userRes.status, 201, `إنشاء مشرف فشل: ${userRes.status}`);
+  const firstRes = await post("/v1/auth/login", {
+    mobile: `0100008${RUN}95`, password: PASSWORD, device_fingerprint: `device-gs-blockers-${RUN}95`,
+  });
+  const first = await firstRes.json();
+  await post("/v1/auth/password", { current_password: PASSWORD, new_password: "Gs-Fault-2026!" },
+    { authorization: `Bearer ${first.token}` });
+  const gs = { authorization: `Bearer ${(await (await post("/v1/auth/login", {
+    mobile: `0100008${RUN}95`, password: "Gs-Fault-2026!", device_fingerprint: `device-gs-blockers-${RUN}95`,
+  })).json()).token}` };
+
+  const day = today();
+  const leave = await (await post("/v1/leaves", { date: day }, { authorization: `Bearer ${target.token}` })).json();
+  await post(`/v1/leaves/${leave.id}/approve`, {}, await ops());
+
+  const attendance = await (await post("/v1/attendance/check-in", {
+    lat: target.lat, lng: target.lng, accuracy_m: 15, captured_at: isoUtc(), offline: true,
+  }, { authorization: `Bearer ${target.token}` })).json();
+  assert.equal(attendance.needs_review, true, "أوفلاين = مراجعة");
+
+  const gsApprove = await post(`/v1/attendance/${attendance.id}/review/approve`, {}, gs);
+  assert.equal(gsApprove.status, 202, `قرار المشرف لازم ٢٠٢: ${gsApprove.status}`);
+  const requestId = (await gsApprove.json()).request_ids[0];
+
+  const before = await restDayState(target.employee.id, day);
+  assert.equal(before.day?.status, "approved", `الراحة قبل الاعتماد: ${before.day?.status}`);
+
+  // اعتماد ops بعطل محقون جوه المعاملة.
+  const failed = await call("POST", `/v1/approvals/${requestId}/approve`, {}, {
+    ...(await ops()),
+    "x-fault": "approval_tx",
+  });
+  assert.notEqual(failed.status, 200, `الاعتماد المفروض يفشل: ${failed.status}`);
+
+  const afterDay = await (await get(`/v1/attendance/day?employee_id=${target.employee.id}&date=${day}`, await ops())).json();
+  assert.equal(afterDay.review_status, "pending", `البصمة لسه مراجعة بعد الفشل: ${afterDay.review_status}`);
+  const after = await restDayState(target.employee.id, day);
+  assert.equal(after.day?.status, "approved", `الراحة ما اتغيرتش بعد الفشل: ${after.day?.status}`);
+  assert.equal(after.substitutes.length, 0, `مفيش رصيد بديل بعد الفشل: ${after.substitutes.length}`);
+
+  // وبعد كده الاعتماد العادي بينجح (الطلب لسه معلّق).
+  const ok = await post(`/v1/approvals/${requestId}/approve`, {}, await ops());
+  assert.equal(ok.status, 200, `الاعتماد العادي بعد الفشل: ${ok.status} ${await ok.clone().text()}`);
+  const finalDay = await (await get(`/v1/attendance/day?employee_id=${target.employee.id}&date=${day}`, await ops())).json();
+  assert.equal(finalDay.review_status, "approved", `بعد الاعتماد: ${finalDay.review_status}`);
+  const finalRest = await restDayState(target.employee.id, day);
+  assert.equal(finalRest.day?.status, "attended", `الراحة بعد الاعتماد: ${finalRest.day?.status}`);
+  assert.equal(finalRest.substitutes.length, 1, `الرصيد البديل بعد الاعتماد: ${finalRest.substitutes.length}`);
+});

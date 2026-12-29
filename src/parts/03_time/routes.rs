@@ -28,7 +28,7 @@ fn db(env: &Env) -> Result<worker::D1Database, ApiError> {
 }
 
 /// مواقع المشرف العام: `None` = مفيش تقييد. `gs` بيشوف مواقعه بس.
-async fn scope_site_ids(db: &worker::D1Database, actor: &UserRow) -> Result<Option<HashSet<String>>, ApiError> {
+pub(super) async fn scope_site_ids(db: &worker::D1Database, actor: &UserRow) -> Result<Option<HashSet<String>>, ApiError> {
     if actor.role_code != "gs" {
         return Ok(None);
     }
@@ -54,7 +54,7 @@ struct SiteIdRow {
 }
 
 #[derive(Deserialize, Serialize)]
-struct SiteRow {
+pub(super) struct SiteRow {
     id: String,
     name_ar: String,
     lat: f64,
@@ -107,7 +107,7 @@ struct SupervisorRow {
 }
 
 #[derive(Deserialize)]
-struct IdRow {
+pub(super) struct IdRow {
     id: String,
 }
 
@@ -128,7 +128,7 @@ struct ShiftIdRow {
 }
 
 /// سطر تدقيق جاهز للـbatch. `old`/`new` نصوص JSON أو NULL.
-fn audit(
+pub(super) fn audit(
     actor: &UserRow,
     action: &'static str,
     entity_type: &'static str,

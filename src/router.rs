@@ -90,6 +90,26 @@ fn site_id(path: &str) -> Option<String> {
     Some(rest.to_string())
 }
 
+/// `/v1/attendance-rules/overrides/<scopeType>/<scopeId>`.
+fn override_scope(path: &str) -> Option<(String, String)> {
+    let rest = path.strip_prefix("/v1/attendance-rules/overrides/")?;
+    let (scope_type, scope_id) = rest.split_once('/')?;
+    if scope_type.is_empty() || scope_id.is_empty() || scope_id.contains('/') {
+        return None;
+    }
+    Some((scope_type.to_string(), scope_id.to_string()))
+}
+
+/// `/v1/site-groups/<id>/sites`.
+fn group_sites_id(path: &str) -> Option<String> {
+    let rest = path.strip_prefix("/v1/site-groups/")?;
+    let id = rest.strip_suffix("/sites")?;
+    if id.is_empty() || id.contains('/') {
+        return None;
+    }
+    Some(id.to_string())
+}
+
 /// `/v1/shifts/<id>` — معرّف الوردية.
 fn shift_id(path: &str) -> Option<String> {
     let rest = path.strip_prefix("/v1/shifts/")?;
@@ -175,7 +195,11 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         _ if employee_action(&path).is_some() => &["POST"],
         _ if id_card_path(&path).is_some() => &["PUT"],
         "/v1/job-titles" => &["POST"],
-        "/v1/sites" | "/v1/shifts" => &["GET", "POST"],
+        "/v1/sites" | "/v1/shifts" | "/v1/site-groups" => &["GET", "POST"],
+        "/v1/attendance-rules" => &["GET", "PATCH"],
+        "/v1/attendance-rules/effective" => &["GET"],
+        _ if override_scope(&path).is_some() => &["PUT", "DELETE"],
+        _ if group_sites_id(&path).is_some() => &["PUT"],
         _ if site_action(&path).map(|(action, _)| action) == Some("close") => &["POST"],
         _ if site_action(&path).is_some() => &["PUT"],
         _ if site_id(&path).is_some() => &["GET", "PATCH"],
@@ -251,6 +275,32 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
             "GET" => crate::parts::time::routes::list_shifts(&req, env).await,
             _ => crate::parts::time::routes::create_shift(req, env).await,
         },
+        "/v1/attendance-rules" => match method {
+            "GET" => crate::parts::time::rules_routes::get_rules(&req, env).await,
+            _ => crate::parts::time::rules_routes::update_rules(req, env).await,
+        },
+        "/v1/attendance-rules/effective" => {
+            crate::parts::time::rules_routes::effective_rules(&req, env).await
+        }
+        _ if override_scope(&path).is_some() => {
+            let (scope_type, scope_id) = override_scope(&path).unwrap_or_default();
+            match method {
+                "PUT" => {
+                    crate::parts::time::rules_routes::set_override(req, env, &scope_type, &scope_id).await
+                }
+                _ => {
+                    crate::parts::time::rules_routes::clear_override(&req, env, &scope_type, &scope_id).await
+                }
+            }
+        }
+        "/v1/site-groups" => match method {
+            "GET" => crate::parts::time::rules_routes::list_site_groups(&req, env).await,
+            _ => crate::parts::time::rules_routes::create_site_group(req, env).await,
+        },
+        _ if group_sites_id(&path).is_some() => {
+            let id = group_sites_id(&path).unwrap_or_default();
+            crate::parts::time::rules_routes::set_group_sites(req, env, &id).await
+        }
         _ if site_action(&path).map(|(action, _)| action) == Some("close") => {
             let (_, id) = site_action(&path).unwrap_or_default();
             crate::parts::time::routes::close_site(req, env, &id).await

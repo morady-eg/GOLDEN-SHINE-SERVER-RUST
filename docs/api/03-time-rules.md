@@ -39,3 +39,20 @@
 
 مسارات المواقع والورديات كانت مفتوحة في الجزء ٢ بـ`employees.edit`. بقت بمفاتيح المرجع:
 `sites.view` / `sites.edit` / `sites.close` / `shifts.view` / `shifts.edit` (قرار محمد، ٢٩ ديسمبر ٢٠٢٦).
+
+## قواعد الوقت
+
+| المسار | الميثود | الصلاحية | ملاحظات |
+|---|---|---|---|
+| `/v1/attendance-rules` | GET | `attendance.view.all` | القاعدة العامة (صف `global`) + كل الاستثناءات |
+| `/v1/attendance-rules` | PATCH | `attendance.rules.edit` | حدود كل حقل (سماحية ٠..١٢٠، نافذة قبل ٠..٢٤٠، بعد ٣٠..٧٢٠، السويتش ٠/١، راحة ٠..٨، معدل التأخير ٠..١٠٠٠٠٠ قرش)، والشرائح مرتبة تصاعديًا (≤ ٢٠)؛ مفيش تغيير = 422 |
+| `/v1/attendance-rules/effective` | GET | `attendance.view.all` | `?site_id=` أو `?employee_id=`؛ بيرجّع القيم السارية + `sources` لكل قيمة (`global` / `group:<id>` / `site:<id>`) |
+| `/v1/attendance-rules/overrides/:scopeType/:scopeId` | PUT | `attendance.rules.edit` | `scopeType` = `site`/`group`، `{field, value}` |
+| `/v1/attendance-rules/overrides/:scopeType/:scopeId?field=` | DELETE | `attendance.rules.edit` | مفيش استثناء بالحقل ده = 404 |
+| `/v1/site-groups` | GET | `attendance.view.all` | المجموعات بمواقعها (بعد نطاق المشرف) |
+| `/v1/site-groups` | POST | `attendance.rules.edit` | اسم ٢..٦٠، مكرر = 409 |
+| `/v1/site-groups/:id/sites` | PUT | `attendance.rules.edit` | استبدال كامل للعضوية؛ الموقع في **مجموعة واحدة**، ولو تابع لمجموعة تانية = 409 |
+
+**الأخص بيغلب:** عام ← مجموعة ← موقع، والموقع يغلب المجموعة دايمًا. لو الموقع في أكتر من مجموعة (حماية)، الأحدث تعديلًا في الاستثناءات هو اللي يغلب.
+
+**حساب النافذة:** دالة `shift_window` في `src/parts/03_time/rules.rs` بترجّع `opens_at` و`closes_at` من بداية الوردية، باختبارات وحدة على ١٥ دقيقة قبل و٣ ساعات بعد، ووردية بتعدي نص الليل. تصنيف البصمة نفسه (`classify`) في الجزء ٤ بقرار محمد.

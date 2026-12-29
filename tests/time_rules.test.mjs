@@ -1,0 +1,161 @@
+/**
+ * الجزء ٣ — قواعد الوقت: القراءة والتعديل بحدود، الأخص-بيغلب (عام ← مجموعة ← موقع)،
+ * والاستثناءات ومجموعات المواقع (موقع في مجموعة واحدة).
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+
+const BASE = process.env.BASE_URL ?? "http://127.0.0.1:8787";
+const PASSWORD = "Staging-Pass-1";
+const JOB = "11111111-1111-4111-8111-111111111111";
+const SHIFT = "33333333-3333-4333-8333-333333333333";
+
+const call = (method, path, body, headers = {}) =>
+  fetch(`${BASE}${path}`, {
+    method,
+    headers: { "content-type": "application/json", ...headers },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+const post = (path, body, headers = {}) => call("POST", path, body, headers);
+const get = (path, headers = {}) => call("GET", path, undefined, headers);
+const patch = (path, body, headers = {}) => call("PATCH", path, body, headers);
+const put = (path, body, headers = {}) => call("PUT", path, body, headers);
+const del = (path, headers = {}) => call("DELETE", path, undefined, headers);
+
+async function opsToken() {
+  const res = await post("/v1/auth/login", {
+    mobile: "01000000001", password: PASSWORD, device_fingerprint: "device-employees-0001",
+  });
+  assert.equal(res.status, 200, `دخول مدير التشغيل فشل: ${res.status}`);
+  return (await res.json()).token;
+}
+
+const site = (name) => ({ name_ar: name, lat: 31.2, lng: 29.9 });
+
+test("بند ١١: قراءة القواعد — القيم الافتراضية موجودة", async () => {
+  const headers = { authorization: `Bearer ${await opsToken()}` };
+  const res = await get("/v1/attendance-rules", headers);
+  assert.equal(res.status, 200, `قراءة القواعد فشلت: ${res.status}`);
+  const body = await res.json();
+  assert.equal(body.rules.grace_minutes, 15, "السماحية الافتراضية ١٥");
+  assert.equal(body.rules.window_open_minutes, 15, "النافذة قبل الوردية ١٥");
+  assert.equal(body.rules.window_close_minutes, 180, "النافذة بعد الوردية ٣ ساعات");
+  assert.equal(body.rules.late_deduction_enabled, 0, "خصم التأخير مقفول افتراضيًا");
+  assert.equal(body.rules.rest_days_per_month, 4, "راحة ٤ أيام");
+  assert.ok(Array.isArray(body.overrides), "الاستثناءات لازم تكون قائمة");
+});
+
+test("بند ١٢: تعديل القواعد — حدود، مفيش تغيير، وشرائح مرتبة", async () => {
+  const headers = { authorization: `Bearer ${await opsToken()}` };
+
+  const outOfRange = await patch("/v1/attendance-rules", { grace_minutes: 500 }, headers);
+  assert.equal(outOfRange.status, 422, `سماحية ٥٠٠ لازم ٤٢٢: ${outOfRange.status}`);
+
+  const badTiers = await patch("/v1/attendance-rules", {
+    late_deduction_tiers_json: [{ up_to_minutes: 30, amount_piasters: 500 }, { up_to_minutes: 10, amount_piasters: 900 }],
+  }, headers);
+  assert.equal(badTiers.status, 422, `شرائح مش مرتبة لازم ٤٢٢: ${badTiers.status}`);
+
+  const updated = await patch("/v1/attendance-rules", {
+    grace_minutes: 10,
+    window_close_minutes: 240,
+    late_deduction_enabled: true,
+    late_deduction_tiers_json: [{ up_to_minutes: 10, amount_piasters: 500 }, { up_to_minutes: 30, amount_piasters: 1500 }],
+  }, headers);
+  assert.equal(updated.status, 200, `التعديل فشل: ${updated.status}`);
+  const body = await updated.json();
+  assert.ok(body.changed.includes("grace_minutes"), `المتغيرات: ${body.changed}`);
+  assert.ok(body.changed.includes("late_deduction_tiers_json"), `المتغيرات: ${body.changed}`);
+  assert.equal(body.rules.grace_minutes, 10);
+  assert.equal(body.rules.late_deduction_enabled, 1);
+
+  const again = await patch("/v1/attendance-rules", { grace_minutes: 10 }, headers);
+  assert.equal(again.status, 422, `مفيش تغيير لازم ٤٢٢: ${again.status}`);
+
+  const reread = await (await get("/v1/attendance-rules", headers)).json();
+  assert.equal(reread.rules.grace_minutes, 10, "القيمة اتسجلت");
+  assert.equal(reread.rules.window_close_minutes, 240, "نافذة الإغلاق اتسجلت");
+});
+
+test("بند ١٣: الأخص بيغلب — الموقع يغلب المجموعة، والمجموعة تغلب العام", async () => {
+  const headers = { authorization: `Bearer ${await opsToken()}` };
+  const inside = await (await post("/v1/sites", site("موقع قواعد ٣٠٠٨"), headers)).json();
+  const outside = await (await post("/v1/sites", site("موقع قواعد ٣٠٠٩"), headers)).json();
+
+  const group = await post("/v1/site-groups", { name_ar: "مجموعة قواعد ٣٠٠٨" }, headers);
+  assert.equal(group.status, 201, `إنشاء المجموعة فشل: ${group.status}`);
+  const groupId = (await group.json()).id;
+
+  const duplicate = await post("/v1/site-groups", { name_ar: "مجموعة قواعد ٣٠٠٨" }, headers);
+  assert.equal(duplicate.status, 409, `اسم مجموعة مكرر لازم ٤٠٩: ${duplicate.status}`);
+
+  const members = await put(`/v1/site-groups/${groupId}/sites`, { site_ids: [inside.id] }, headers);
+  assert.equal(members.status, 200, `ربط مواقع المجموعة فشل: ${members.status}`);
+
+  const groupOverride = await put(`/v1/attendance-rules/overrides/group/${groupId}`, { field: "grace_minutes", value: 7 }, headers);
+  assert.equal(groupOverride.status, 200, `استثناء المجموعة فشل: ${groupOverride.status}`);
+
+  const fromGroup = await (await get(`/v1/attendance-rules/effective?site_id=${inside.id}`, headers)).json();
+  assert.equal(fromGroup.rules.grace_minutes, 7, "الموقع اللي في المجموعة لازم ياخد ٧");
+  assert.equal(fromGroup.sources.grace_minutes, `group:${groupId}`, `المصدر: ${fromGroup.sources.grace_minutes}`);
+
+  const siteOverride = await put(`/v1/attendance-rules/overrides/site/${inside.id}`, { field: "grace_minutes", value: 3 }, headers);
+  assert.equal(siteOverride.status, 200, `استثناء الموقع فشل: ${siteOverride.status}`);
+
+  const fromSite = await (await get(`/v1/attendance-rules/effective?site_id=${inside.id}`, headers)).json();
+  assert.equal(fromSite.rules.grace_minutes, 3, "الموقع يغلب المجموعة");
+  assert.equal(fromSite.sources.grace_minutes, `site:${inside.id}`);
+
+  const globalOnly = await (await get(`/v1/attendance-rules/effective?site_id=${outside.id}`, headers)).json();
+  assert.equal(globalOnly.rules.grace_minutes, 10, "موقع بره المجموعة بياخد العام");
+  assert.equal(globalOnly.sources.grace_minutes, "global");
+
+  const second = await (await post("/v1/site-groups", { name_ar: "مجموعة قواعد ٣٠٠٩" }, headers)).json();
+  const stolen = await put(`/v1/site-groups/${second.id}/sites`, { site_ids: [inside.id] }, headers);
+  assert.equal(stolen.status, 409, `موقع في مجموعتين لازم ٤٠٩: ${stolen.status}`);
+
+  const badField = await put(`/v1/attendance-rules/overrides/site/${inside.id}`, { field: "nope", value: 1 }, headers);
+  assert.equal(badField.status, 422, `حقل مش معروف لازم ٤٢٢: ${badField.status}`);
+
+  const missing = await del(`/v1/attendance-rules/overrides/site/${inside.id}?field=window_open_minutes`, headers);
+  assert.equal(missing.status, 404, `حذف استثناء مش موجود لازم ٤٠٤: ${missing.status}`);
+
+  const cleared = await del(`/v1/attendance-rules/overrides/site/${inside.id}?field=grace_minutes`, headers);
+  assert.equal(cleared.status, 200, `حذف الاستثناء فشل: ${cleared.status}`);
+  const afterClear = await (await get(`/v1/attendance-rules/effective?site_id=${inside.id}`, headers)).json();
+  assert.equal(afterClear.rules.grace_minutes, 7, "بعد الحذف بيرجع لقيمة المجموعة");
+});
+
+test("بند ١٤: المشرف العام يقرا القواعد ومش بيعدّلها", async () => {
+  const headers = { authorization: `Bearer ${await opsToken()}` };
+  const supervisor = await (await post("/v1/employees", {
+    name_ar: "مشرف قواعد ٣٠١٧",
+    mobile: "01000033017",
+    national_id: "29001011233017",
+    job_id: "job-gs",
+    shift_id: SHIFT,
+    hired_at: "2026-12-01",
+  }, headers)).json();
+
+  await post("/v1/users", {
+    mobile: "01000003017", role_code: "gs", password: PASSWORD, employee_id: supervisor.id,
+  }, headers);
+  const firstLogin = await post("/v1/auth/login", {
+    mobile: "01000003017", password: PASSWORD, device_fingerprint: "device-gs-rules-0017",
+  });
+  assert.equal(firstLogin.status, 200, `دخول المشرف فشل: ${firstLogin.status}`);
+  const temp = (await firstLogin.json()).token;
+  const rotated = await post("/v1/auth/password",
+    { current_password: PASSWORD, new_password: "Gs-Rules-2026!" }, { authorization: `Bearer ${temp}` });
+  assert.equal(rotated.status, 200, `تغيير كلمة المشرف فشل: ${rotated.status}`);
+  const gsToken = (await (await post("/v1/auth/login", {
+    mobile: "01000003017", password: "Gs-Rules-2026!", device_fingerprint: "device-gs-rules-0017",
+  })).json()).token;
+  const gsHeaders = { authorization: `Bearer ${gsToken}` };
+
+  const read = await get("/v1/attendance-rules", gsHeaders);
+  assert.equal(read.status, 200, `قراءة المشرف للقواعد فشلت: ${read.status}`);
+
+  const write = await patch("/v1/attendance-rules", { grace_minutes: 5 }, gsHeaders);
+  assert.equal(write.status, 403, `المشرف مايعدّلش القواعد — لازم ٤٠٣: ${write.status}`);
+});

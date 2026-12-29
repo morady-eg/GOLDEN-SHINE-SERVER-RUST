@@ -389,6 +389,10 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
         .json()
         .await
         .map_err(|_| ApiError::Validation("بيانات الدخول غير صحيحة"))?;
+    // بصمة الجهاز: القيد في القاعدة ١٦–١٢٨ حرف. الطول الغلط مدخل غلط = ٤٢٢، مش ٥٠٠.
+    if body.device_fingerprint.len() < 16 || body.device_fingerprint.len() > 128 {
+        return Err(ApiError::Validation("بصمة الجهاز لازم تكون من ١٦ لـ١٢٨ حرف"));
+    }
 
     // غياب عنوان الطلب مش بيتخطى حد الـIP: الطلب بيترفض.
     let ip = req

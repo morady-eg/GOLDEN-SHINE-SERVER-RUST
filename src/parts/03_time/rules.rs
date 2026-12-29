@@ -49,17 +49,41 @@ impl Default for Rules {
     }
 }
 
-/// حدود معقولة لكل حقل (حماية من الأرقام الشاذة، مش قاعدة عمل).
-pub fn limits(field: &str) -> Option<(i64, i64)> {
-    match field {
-        "grace_minutes" => Some((0, 120)),
-        "window_open_minutes" => Some((0, 240)),
-        "window_close_minutes" => Some((30, 720)),
-        "late_deduction_enabled" => Some((0, 1)),
-        "rest_days_per_month" => Some((0, 8)),
-        "late_minute_rate_piasters" => Some((0, 100_000)),
-        _ => None,
+/// حدود كل حقل من **القاعدة** (`rule_limits`). الحد الناقص = ٥٠٠، مش حد افتراضي في الكود.
+pub async fn rule_limits(db: &worker::D1Database, field: &str) -> Result<Option<(i64, i64)>, ApiError> {
+    #[derive(Deserialize)]
+    struct LimitRow {
+        min_value: i64,
+        max_value: i64,
     }
+    let row = bound(
+        db,
+        "SELECT min_value, max_value FROM rule_limits WHERE field = ?1",
+        &[wasm_bindgen::JsValue::from_str(field)],
+    )?
+    .first::<LimitRow>(None)
+    .await
+    .map_err(|_| ApiError::Internal("failed to read rule limits"))?;
+    Ok(row.map(|value| (value.min_value, value.max_value)))
+}
+
+/// نفس الحدود، بس لكل الحقول مرة واحدة (للقراءة في مسار الحساب).
+pub async fn load_rule_limits(db: &worker::D1Database) -> Result<Vec<String>, ApiError> {
+    #[derive(Deserialize)]
+    struct FieldRow {
+        field: String,
+    }
+    let rows = bound(db, "SELECT field FROM rule_limits", &[])?
+        .all()
+        .await
+        .map_err(|_| ApiError::Internal("failed to read rule limits"))?
+        .results::<FieldRow>()
+        .map_err(|_| ApiError::Internal("failed to read rule limits"))?;
+    let fields: Vec<String> = rows.into_iter().map(|row| row.field).collect();
+    if fields.is_empty() {
+        return Err(ApiError::Internal("rule limits are missing from the database"));
+    }
+    Ok(fields)
 }
 
 impl Rules {
@@ -172,8 +196,9 @@ pub async fn resolve_rules(
         group_overrides.extend(rows);
     }
     order_overrides(&mut group_overrides);
+    let known_fields = load_rule_limits(db).await?;
     for row in group_overrides {
-        if limits(&row.field).is_some() {
+        if known_fields.contains(&row.field) {
             rules.set(&row.field, row.value_int);
             sources.insert(row.field.clone(), format!("group:{}", row.scope_id));
         }
@@ -191,7 +216,7 @@ pub async fn resolve_rules(
     .results::<OverrideRow>()
     .map_err(|_| ApiError::Internal("failed to read site overrides"))?;
     for row in site_rows {
-        if limits(&row.field).is_some() {
+        if known_fields.contains(&row.field) {
             rules.set(&row.field, row.value_int);
             sources.insert(row.field, format!("site:{site_id}"));
         }
@@ -337,10 +362,8 @@ mod tests {
     }
 
     #[test]
-    fn الحدود_معروفة_لكل_حقل() {
-        for field in RULE_FIELDS {
-            assert!(limits(field).is_some(), "حقل من غير حدود: {field}");
-        }
-        assert!(limits("nope").is_none());
+    fn الحدود_بتتقرا_من_القاعدة() {
+        // الحدود مابقتش في الكود: الترحيل 0059 هو مصدرها، والكود بيتأكد من الأسماء بس.
+        assert_eq!(RULE_FIELDS.len(), 6, "عدد حقول القواعد اتغير من غير تحديث الترحيل");
     }
 }

@@ -6,7 +6,7 @@ use worker::*;
 use crate::error::ApiError;
 use crate::http;
 use crate::parts::security::routes::{bound, require, run_batch_n};
-use super::rules::{limits, load_global_rules, normalize_tiers, resolve_rules, RULE_FIELDS};
+use super::rules::{load_global_rules, normalize_tiers, resolve_rules, RULE_FIELDS};
 use super::routes::{audit, scope_site_ids};
 
 fn db(env: &Env) -> Result<worker::D1Database, ApiError> {
@@ -114,7 +114,9 @@ pub async fn update_rules(mut req: Request, env: &Env) -> Result<Response, ApiEr
             serde_json::Value::Number(number) => number.as_i64().unwrap_or(i64::MIN),
             _ => i64::MIN,
         };
-        let (min, max) = limits(field).unwrap_or((0, 0));
+        let (min, max) = crate::parts::time::rules::rule_limits(&db, field)
+            .await?
+            .ok_or(ApiError::Validation("حقل مش معروف"))?;
         if value == i64::MIN || value < min || value > max {
             return Err(ApiError::Validation(
                 "قيمة القاعدة بره المدى المسموح",
@@ -355,7 +357,8 @@ pub async fn set_override(mut req: Request, env: &Env, scope_type: &str, scope_i
         .json()
         .await
         .map_err(|_| ApiError::Validation("بيانات الاستثناء غير صحيحة"))?;
-    let (min, max) = limits(&body.field)
+    let (min, max) = crate::parts::time::rules::rule_limits(&db, &body.field)
+        .await?
         .ok_or(ApiError::Validation("الحقل مش من حقول القواعد"))?;
     let value = match &body.value {
         serde_json::Value::Bool(flag) => {
@@ -438,7 +441,7 @@ pub async fn clear_override(req: &Request, env: &Env, scope_type: &str, scope_id
         return Err(ApiError::Validation("النطاق لازم site أو group"));
     }
     let field = query_param(req, "field");
-    if limits(&field).is_none() {
+    if crate::parts::time::rules::rule_limits(&db(env)?, &field).await?.is_none() {
         return Err(ApiError::Validation("لازم field من حقول القواعد"));
     }
     let db = db(env)?;

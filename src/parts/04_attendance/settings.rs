@@ -19,7 +19,7 @@ use worker::*;
 use crate::error::ApiError;
 use crate::http;
 use crate::parts::security::routes::{bound, require, run_batch_n, UserRow};
-use crate::parts::time::rules::{load_global_rules, limits, normalize_tiers, Rules};
+use crate::parts::time::rules::{load_global_rules, normalize_tiers, Rules};
 
 fn db(env: &Env) -> Result<worker::D1Database, ApiError> {
     env.d1("DB")
@@ -162,7 +162,15 @@ pub async fn list_settings(req: &Request, env: &Env) -> Result<Response, ApiErro
             continue;
         };
         let (value, value_type) = rules_view(&rules, field);
-        let (min, max) = limits(field).unwrap_or((0, 0));
+        // شرائح الخصم مش رقم، فمالهاش حدود رقمية؛ أي حقل رقمي لازم يكون له حد في القاعدة.
+        let (min, max) = if field == "late_deduction_tiers_json" {
+            (serde_json::Value::Null, serde_json::Value::Null)
+        } else {
+            let (min, max) = crate::parts::time::rules::rule_limits(&db, field)
+                .await?
+                .ok_or(ApiError::Internal("rule limits are missing for this field"))?;
+            (serde_json::json!(min), serde_json::json!(max))
+        };
         out.push(serde_json::json!({
             "key": key,
             "value": value,
@@ -335,7 +343,9 @@ async fn update_rule_field(
                 .ok_or(ApiError::Validation("القيمة لازم تكون رقم صحيح"))?,
             _ => return Err(ApiError::Validation("القيمة لازم تكون رقم صحيح")),
         };
-        let (min, max) = limits(field).ok_or(ApiError::Validation("حقل مش معروف"))?;
+        let (min, max) = crate::parts::time::rules::rule_limits(db, field)
+            .await?
+            .ok_or(ApiError::Validation("حقل مش معروف"))?;
         if number < min || number > max {
             return Err(ApiError::Validation("القيمة بره المدى المسموح"));
         }

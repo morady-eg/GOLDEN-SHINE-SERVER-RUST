@@ -174,6 +174,17 @@ else
 "
   note "كل ملفات الترحيل ($(echo "$files_list" | wc -l)) مسجّلة، ومفيش سجل بلا ملف"
 fi
+# اختبار سلبي للحارس نفسه: اسم ملف مش مسجّل لازم يتكشف.
+fake_missing=$(comm -23 <(printf '%s\n9999_guard_self_test\n' "$files_list" | sort) <(echo "$code_list"))
+if [ "$fake_missing" = "9999_guard_self_test" ]; then
+  PASS=$((PASS+1)); GROUP_ROWS="${GROUP_ROWS}| حارس الترحيلات (اختبار سلبي) | 1 | 0 |
+"
+  note "الحارس بيكشف ملف مش مسجّل (اختبار سلبي تمام)"
+else
+  FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- الحارس مش بيكشف ملف مش مسجّل"
+  note "الحارس ماكشفش الملف الوهمي: ${fake_missing:-فاضي}"
+fi
 
 say "٢) بناء الإصدار (مع ميزة حقن الأعطال للاختبار)"
 # مسح مخرجات البناء القديمة: بقايا build/ من تشغيل مقطوع بتخلي wrangler يفشل

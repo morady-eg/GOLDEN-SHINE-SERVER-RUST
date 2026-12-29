@@ -266,7 +266,7 @@ struct ShiftWindowRow {
 
 /// `GET /v1/attendance-rules/window?shift_id=&date=&site_id=` — نافذة الوردية بتوقيت القاهرة.
 pub async fn shift_window(req: &Request, env: &Env) -> Result<Response, ApiError> {
-    require(req, env, "attendance.view.all").await?;
+    let actor = require(req, env, "attendance.view.all").await?;
     let db = db(env)?;
     let shift_id = query_param(req, "shift_id");
     let date = query_param(req, "date");
@@ -285,6 +285,12 @@ pub async fn shift_window(req: &Request, env: &Env) -> Result<Response, ApiError
     .ok_or(ApiError::NotFound)?;
 
     let site_id = if site_param.is_empty() { None } else { Some(site_param) };
+    // نطاق المشرف العام: موقع برّه نطاقه = 403 (مش بنكشف حتى وجوده).
+    if let (Some(site), Some(allowed)) = (site_id.as_deref(), scope_site_ids(&db, &actor).await?) {
+        if !allowed.contains(site) {
+            return Err(ApiError::Forbidden("الموقع ده مش من مواقعك"));
+        }
+    }
     let (rules, sources) = resolve_rules(&db, site_id.as_deref()).await?;
     let start_local = format!("{date}T{}", shift.start_time);
     let (start_utc, opens_at, closes_at) = super::rules::shift_window(&start_local, &rules)?;

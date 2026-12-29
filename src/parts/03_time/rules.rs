@@ -195,7 +195,8 @@ pub async fn resolve_rules(
 pub fn shift_window(shift_start_local: &str, rules: &Rules) -> Result<(String, String, String), ApiError> {
     let start_local = super::cairo::parse_local(shift_start_local)
         .ok_or(ApiError::Validation("بداية الوردية لازم تكون وقت صحيح بتوقيت القاهرة"))?;
-    let start = super::cairo::local_to_utc(start_local);
+    let start = super::cairo::local_to_utc(start_local)
+        .ok_or(ApiError::Validation("الوقت ده مش موجود في توقيت القاهرة (لحظة تغيير الساعة)"))?;
     let opens = start - rules.window_open_minutes * 60;
     let closes = start + rules.window_close_minutes * 60;
     Ok((
@@ -269,7 +270,9 @@ mod tests {
         assert_eq!(opens, "2026-12-01T05:45:00Z");
         assert_eq!(closes, "2026-12-01T09:00:00Z");
         // بالتوقيت المحلي: ٧:٤٥ و١١:٠٠ لوردية ٨:٠٠.
-        let local_open = crate::parts::time::cairo::utc_to_local(crate::parts::time::cairo::local_to_utc(crate::parts::time::cairo::parse_local("2026-12-01T07:45").unwrap()));
+        let local_open = crate::parts::time::cairo::utc_to_local(
+            crate::parts::time::cairo::local_to_utc(crate::parts::time::cairo::parse_local("2026-12-01T07:45").unwrap()).unwrap(),
+        );
         assert_eq!(crate::parts::time::cairo::format_local(local_open), "2026-12-01T07:45");
     }
 

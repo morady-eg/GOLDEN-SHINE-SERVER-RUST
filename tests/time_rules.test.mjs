@@ -266,3 +266,63 @@ test("بند ١٨: المشرف العام مايشوفش استثناءات ب�
   assert.ok(siteScopes.includes(mine.id), "استثناء موقع المشرف لازم يظهر");
   assert.ok(!siteScopes.includes(other.id), `استثناء موقع برّه النطاق اتسرّب: ${siteScopes}`);
 });
+
+test("بند ١٩: لحظات تغيير الساعة — وقت مشطوب مرفوض، والمكرر أول وقوع", async () => {
+  const headers = { authorization: `Bearer ${await opsToken()}` };
+  const shift = await (await post("/v1/shifts", { name_ar: "وردية تغيير الساعة ٣٠٢٢", start_time: "00:30", duration_min: 480 }, headers)).json();
+
+  const missing = await get(`/v1/attendance-rules/window?shift_id=${shift.id}&date=2026-04-24`, headers);
+  assert.equal(missing.status, 422, `الوقت المشطوب لازم ٤٢٢: ${missing.status}`);
+
+  const normal = await get(`/v1/attendance-rules/window?shift_id=${shift.id}&date=2026-04-23`, headers);
+  assert.equal(normal.status, 200, `اليوم اللي قبله لازم يعدي: ${normal.status}`);
+});
+
+test("بند ١٩: نافذة موقع برّه نطاق المشرف = 403", async () => {
+  const headers = { authorization: `Bearer ${await opsToken()}` };
+  const mine = await (await post("/v1/sites", site("موقع نافذة ٣٠٢٢"), headers)).json();
+  const other = await (await post("/v1/sites", site("موقع نافذة بعيد ٣٠٢٢"), headers)).json();
+  const shift = await (await post("/v1/shifts", { name_ar: "وردية نطاق ٣٠٢٢", start_time: "08:00", duration_min: 480 }, headers)).json();
+  const supervisor = await (await post("/v1/employees", {
+    name_ar: "مشرف نافذة ٣٠٢٢", mobile: "01000033022", national_id: "29001011233022",
+    job_id: "job-gs", shift_id: SHIFT, hired_at: "2026-12-01",
+  }, headers)).json();
+  await put(`/v1/sites/${mine.id}/supervisor`, { employee_id: supervisor.id }, headers);
+  await post("/v1/users", {
+    mobile: "01000003022", role_code: "gs", password: PASSWORD, employee_id: supervisor.id,
+  }, headers);
+  const temp = (await (await post("/v1/auth/login", {
+    mobile: "01000003022", password: PASSWORD, device_fingerprint: "device-gs-window-0022",
+  })).json()).token;
+  await post("/v1/auth/password", { current_password: PASSWORD, new_password: "Gs-Win-2026!" }, { authorization: `Bearer ${temp}` });
+  const gsToken = (await (await post("/v1/auth/login", {
+    mobile: "01000003022", password: "Gs-Win-2026!", device_fingerprint: "device-gs-window-0022",
+  })).json()).token;
+  const gsHeaders = { authorization: `Bearer ${gsToken}` };
+
+  const own = await get(`/v1/attendance-rules/window?shift_id=${shift.id}&date=2026-07-15&site_id=${mine.id}`, gsHeaders);
+  assert.equal(own.status, 200, `نافذة موقع المشرف لازم تعدي: ${own.status}`);
+
+  const outside = await get(`/v1/attendance-rules/window?shift_id=${shift.id}&date=2026-07-15&site_id=${other.id}`, gsHeaders);
+  assert.equal(outside.status, 403, `نافذة موقع برّه النطاق لازم ٤٠٣: ${outside.status}`);
+});
+
+test("بند ١٩: إنشاء موظف وقفل الموقع في نفس اللحظة — مفيش موظف على موقع مقفول", async () => {
+  const headers = { authorization: `Bearer ${await opsToken()}` };
+  const target = await (await post("/v1/sites", site("موقع سباق ٣٠٢٣"), headers)).json();
+
+  const [created, closed] = await Promise.all([
+    post("/v1/employees", {
+      name_ar: "موظف سباق", mobile: "01000033023", national_id: "29001011233023",
+      job_id: JOB, shift_id: SHIFT, hired_at: "2026-12-01", site_id: target.id,
+    }, headers),
+    post(`/v1/sites/${target.id}/close`, { reason: "قفل متزامن" }, headers),
+  ]);
+  assert.ok([200, 409].includes(closed.status), `قفل الموقع: ${closed.status}`);
+  assert.ok([201, 422].includes(created.status), `إنشاء الموظف: ${created.status}`);
+
+  if (created.status === 201) {
+    const employee = await (await get(`/v1/employees/${(await created.json()).id}`, headers)).json();
+    assert.equal(employee.site_id, null, `الموظف اتعلق بموقع مقفول: ${employee.site_id}`);
+  }
+});

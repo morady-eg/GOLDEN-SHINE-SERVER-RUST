@@ -92,8 +92,18 @@ pub fn dst_end_local(year: i64) -> Option<i64> {
     Some((days_from_civil(year, 10, day) + 1) * 86_400)
 }
 
-/// فرق القاهرة عن UTC بالدقايق لوقت محلي معيّن.
-pub fn offset_minutes_for_local(local_seconds: i64) -> i64 {
+/// لحظة بداية الصيفي كـUTC (قبلها التوقيت القياسي).
+fn dst_start_utc(year: i64) -> Option<i64> {
+    dst_start_local(year).map(|local| local - STANDARD_OFFSET_MINUTES * 60)
+}
+
+/// لحظة نهاية الصيفي كـUTC (منها التوقيت القياسي).
+fn dst_end_utc(year: i64) -> Option<i64> {
+    dst_end_local(year).map(|local| local - DST_OFFSET_MINUTES * 60)
+}
+
+/// فرق القاهرة عن UTC بالدقايق لوقت محلي معيّن (بدون فحص الوجود).
+fn offset_minutes_for_local_unchecked(local_seconds: i64) -> i64 {
     let days = local_seconds.div_euclid(86_400);
     let (year, _, _) = civil_from_days(days);
     let Some(start) = dst_start_local(year) else {
@@ -109,16 +119,53 @@ pub fn offset_minutes_for_local(local_seconds: i64) -> i64 {
     }
 }
 
+/// فرق القاهرة عن UTC لوقت محلي، مع رفض الوقت غير الموجود.
+pub fn offset_minutes_for_local(local_seconds: i64) -> Option<i64> {
+    local_to_utc(local_seconds).map(|_| offset_minutes_for_local_unchecked(local_seconds))
+}
+
+/// هل الوقت المحلي ده مش موجود؟ (الساعة اللي بتتشال عند بداية الصيفي: ٠٠:٠٠–٠٠:٥٩)
+pub fn local_time_missing(local_seconds: i64) -> bool {
+    let days = local_seconds.div_euclid(86_400);
+    let (year, _, _) = civil_from_days(days);
+    match dst_start_local(year) {
+        Some(start) => local_seconds >= start && local_seconds < start + 3_600,
+        None => false,
+    }
+}
+
+/// هل الوقت المحلي ده مكرر؟ (الساعة اللي بتتكرر عند نهاية الصيفي: ٢٣:٠٠–٢٣:٥٩)
+pub fn local_time_ambiguous(local_seconds: i64) -> bool {
+    let days = local_seconds.div_euclid(86_400);
+    let (year, _, _) = civil_from_days(days);
+    match dst_end_local(year) {
+        Some(end) => local_seconds >= end - 3_600 && local_seconds < end,
+        None => false,
+    }
+}
+
 /// وقت محلي (توقيت القاهرة) → UTC بالثواني.
-pub fn local_to_utc(local_seconds: i64) -> i64 {
-    local_seconds - offset_minutes_for_local(local_seconds) * 60
+///
+/// - الوقت غير الموجود (بداية الصيفي) بيترفض.
+/// - الوقت المكرر (نهاية الصيفي) السياسة: **أول وقوع** = التوقيت الصيفي (الـUTC الأقدم).
+pub fn local_to_utc(local_seconds: i64) -> Option<i64> {
+    if local_time_missing(local_seconds) {
+        return None;
+    }
+    if local_time_ambiguous(local_seconds) {
+        return Some(local_seconds - DST_OFFSET_MINUTES * 60);
+    }
+    Some(local_seconds - offset_minutes_for_local_unchecked(local_seconds) * 60)
 }
 
 /// UTC → وقت محلي (توقيت القاهرة) بالثواني.
 pub fn utc_to_local(utc_seconds: i64) -> i64 {
-    // الفرق بيعتمد على الوقت المحلي، فبنجرّب الاتنين ونختار اللي متسق.
-    let guess_standard = utc_seconds + STANDARD_OFFSET_MINUTES * 60;
-    let offset = offset_minutes_for_local(guess_standard);
+    let days = utc_seconds.div_euclid(86_400);
+    let (year, _, _) = civil_from_days(days);
+    let offset = match (dst_start_utc(year), dst_end_utc(year)) {
+        (Some(start), Some(end)) if utc_seconds >= start && utc_seconds < end => DST_OFFSET_MINUTES,
+        _ => STANDARD_OFFSET_MINUTES,
+    };
     utc_seconds + offset * 60
 }
 
@@ -171,7 +218,7 @@ pub fn format_local(seconds: i64) -> String {
 pub fn day_bounds_utc(date: &str) -> Option<(i64, i64)> {
     let start_local = parse_local(date)?;
     let end_local = start_local + 86_400;
-    Some((local_to_utc(start_local), local_to_utc(end_local)))
+    Some((local_to_utc(start_local)?, local_to_utc(end_local)?))
 }
 
 #[cfg(test)]
@@ -188,16 +235,39 @@ mod tests {
     }
 
     #[test]
+    fn الوقت_المشطوب_عند_بداية_الصيفي_بيترفض() {
+        // ٢٤ أبريل ٢٠٢٦: الساعة ٠٠:٠٠ بتتشال (٠٠:٠٠–٠٠:٥٩ مش موجودة).
+        assert!(local_to_utc(parse_local("2026-04-24T00:30").unwrap()).is_none());
+        assert!(local_to_utc(parse_local("2026-04-24T00:00").unwrap()).is_none());
+        assert!(local_to_utc(parse_local("2026-04-24T01:00").unwrap()).is_some());
+        assert!(local_to_utc(parse_local("2026-04-23T23:30").unwrap()).is_some());
+    }
+
+    #[test]
+    fn الساعة_المكررة_عند_نهاية_الصيفي_أول_وقوع() {
+        // ٢٩ أكتوبر ٢٠٢٦: ٢٣:٠٠–٢٣:٥٩ بتحصل مرتين. السياسة: أول وقوع (صيفي +٣).
+        let ambiguous = parse_local("2026-10-29T23:30").unwrap();
+        assert!(local_time_ambiguous(ambiguous));
+        assert_eq!(format_utc(local_to_utc(ambiguous).unwrap()), "2026-10-29T20:30:00Z");
+        // الاتجاه العكسي: UTC ٢١:٣٠ يوم ٢٩ أكتوبر = ٢٣:٣٠ يوم ٢٩ (مش ٠٠:٣٠ يوم ٣٠).
+        let utc_2130 = days_from_civil(2026, 10, 29) * 86_400 + 21 * 3_600 + 30 * 60;
+        assert_eq!(format_local(utc_to_local(utc_2130)), "2026-10-29T23:30");
+        // وUTC ٢٠:٣٠ يوم ٢٩ (لسه صيفي) = ٢٣:٣٠ برضه.
+        let utc_2030 = days_from_civil(2026, 10, 29) * 86_400 + 20 * 3_600 + 30 * 60;
+        assert_eq!(format_local(utc_to_local(utc_2030)), "2026-10-29T23:30");
+    }
+
+    #[test]
     fn تاريخ_صيفي_وتاريخ_شتوي_بفروق_مختلفة() {
         // ١٥ يوليو ٢٠٢٦ الساعة ٨ الصبح بتوقيت القاهرة = ٠٥:٠٠ UTC (صيفي +٣).
         let summer = parse_local("2026-07-15T08:00").unwrap();
-        assert_eq!(offset_minutes_for_local(summer), DST_OFFSET_MINUTES);
-        assert_eq!(format_utc(local_to_utc(summer)), "2026-07-15T05:00:00Z");
+        assert_eq!(offset_minutes_for_local(summer), Some(DST_OFFSET_MINUTES));
+        assert_eq!(format_utc(local_to_utc(summer).unwrap()), "2026-07-15T05:00:00Z");
 
         // ١٥ يناير ٢٠٢٦ الساعة ٨ الصبح = ٠٦:٠٠ UTC (شتوي +٢).
         let winter = parse_local("2026-01-15T08:00").unwrap();
-        assert_eq!(offset_minutes_for_local(winter), STANDARD_OFFSET_MINUTES);
-        assert_eq!(format_utc(local_to_utc(winter)), "2026-01-15T06:00:00Z");
+        assert_eq!(offset_minutes_for_local(winter), Some(STANDARD_OFFSET_MINUTES));
+        assert_eq!(format_utc(local_to_utc(winter).unwrap()), "2026-01-15T06:00:00Z");
     }
 
     #[test]
@@ -213,7 +283,7 @@ mod tests {
     fn الرجوع_من_utc_للمحلي_متسق() {
         for text in ["2026-07-15T08:00", "2026-01-15T08:00", "2026-10-30T10:00", "2026-04-23T10:00"] {
             let local = parse_local(text).unwrap();
-            let round_trip = utc_to_local(local_to_utc(local));
+            let round_trip = utc_to_local(local_to_utc(local).unwrap());
             assert_eq!(format_local(round_trip), text, "مش متسق: {text}");
         }
     }
@@ -224,6 +294,6 @@ mod tests {
         let summer = parse_local("2026-07-15T08:00").unwrap();
         let again = parse_local("2026-07-15T08:00").unwrap();
         assert_eq!(local_to_utc(summer), local_to_utc(again));
-        assert_eq!(format_utc(local_to_utc(summer)), "2026-07-15T05:00:00Z");
+        assert_eq!(format_utc(local_to_utc(summer).unwrap()), "2026-07-15T05:00:00Z");
     }
 }

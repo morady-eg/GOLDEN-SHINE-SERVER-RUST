@@ -609,7 +609,7 @@ pub async fn close_site(mut req: Request, env: &Env, id: &str) -> Result<Respons
         "employees_without_site": moved,
     })
     .to_string();
-    run_batch_n(
+    let changes = run_batch_n(
         &db,
         vec![
             (
@@ -624,7 +624,7 @@ pub async fn close_site(mut req: Request, env: &Env, id: &str) -> Result<Respons
             (
                 "UPDATE sites SET status = 'closed', closed_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
                         closed_reason = ?1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-                  WHERE id = ?2",
+                  WHERE id = ?2 AND status = 'active'",
                 vec![
                     wasm_bindgen::JsValue::from_str(&reason),
                     wasm_bindgen::JsValue::from_str(id),
@@ -641,6 +641,10 @@ pub async fn close_site(mut req: Request, env: &Env, id: &str) -> Result<Respons
         ],
     )
     .await?;
+    // الفحص والكتابة في جملة واحدة: لو حد قفل الموقع في نفس اللحظة، الصف مش هيتحدث.
+    if changes.get(2).copied().unwrap_or(0) == 0 {
+        return Err(ApiError::Conflict("الموقع مقفول بالفعل"));
+    }
 
     http::json(
         &serde_json::json!({

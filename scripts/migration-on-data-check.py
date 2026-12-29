@@ -86,6 +86,24 @@ def sample_data(conn):
     conn.commit()
 
 
+def pre_target(conn, target):
+    """بيانات متعمدة قبل الترحيل الهدف (لاختبار حالات البيانات القديمة)."""
+    if target.startswith("0049"):
+        # موقع في مجموعتين: الترحيل لازم ينضّف ويحتفظ بمجموعة واحدة.
+        conn.execute(
+            "INSERT INTO sites (id, name_ar, lat, lng, radius_m) VALUES ('66666666-6666-4666-8666-666666666666', 'موقع ٢', 31.3, 29.8, 150)"
+        )
+        conn.execute("INSERT INTO site_groups (id, name_ar) VALUES ('77777777-7777-4777-8777-777777777777', 'مجموعة أ')")
+        conn.execute("INSERT INTO site_groups (id, name_ar) VALUES ('88888888-8888-4888-8888-888888888888', 'مجموعة ب')")
+        conn.execute(
+            "INSERT INTO site_group_members (group_id, site_id) VALUES ('77777777-7777-4777-8777-777777777777', '22222222-2222-4222-8222-222222222222')"
+        )
+        conn.execute(
+            "INSERT INTO site_group_members (group_id, site_id) VALUES ('88888888-8888-4888-8888-888888888888', '22222222-2222-4222-8222-222222222222')"
+        )
+        conn.commit()
+
+
 def main():
     if len(sys.argv) != 2:
         print("لازم اسم الترحيل، مثال: 0041_part2_employees")
@@ -103,6 +121,7 @@ def main():
         conn.executescript(open(path, encoding="utf-8").read())
         conn.commit()
     sample_data(conn)
+    pre_target(conn, target)
     counts_before = {
         "employees": conn.execute("SELECT count(*) FROM employees").fetchone()[0],
         "users": conn.execute("SELECT count(*) FROM users").fetchone()[0],
@@ -136,6 +155,15 @@ def main():
         problems.append(f"عدد الصفوف اتغير: {counts_before} → {counts_after}")
     if row_before != row_after:
         problems.append(f"صف الموظف اتغير: {row_before} → {row_after}")
+    if target.startswith("0049"):
+        duplicates = conn.execute(
+            "SELECT count(*) FROM (SELECT site_id FROM site_group_members GROUP BY site_id HAVING count(*) > 1)"
+        ).fetchone()[0]
+        members = conn.execute("SELECT count(*) FROM site_group_members").fetchone()[0]
+        if duplicates != 0:
+            problems.append(f"لسه فيه موقع في أكتر من مجموعة بعد الترحيل: {duplicates}")
+        if members != 1:
+            problems.append(f"عدد العضويات بعد التنظيف {members} (المطلوب 1)")
 
     if problems:
         for problem in problems:

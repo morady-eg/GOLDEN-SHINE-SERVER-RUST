@@ -170,10 +170,15 @@ pub async fn create_employee(mut req: Request, env: &Env, cfg: &Config) -> Resul
         &db,
         vec![
             (
-                "INSERT INTO employee_code_reservations (code, employee_id) VALUES (?1, ?2)",
+                "INSERT INTO employee_code_reservations (code, employee_id)
+                 SELECT ?1, ?2
+                  WHERE EXISTS (SELECT 1 FROM shifts WHERE id = ?7 AND active = 1)
+                    AND (?6 IS NULL OR EXISTS (SELECT 1 FROM sites WHERE id = ?6 AND status = 'active'))",
                 vec![
                     wasm_bindgen::JsValue::from_str(&code),
                     wasm_bindgen::JsValue::from_str(&employee_id),
+                    opt(&body.site_id),
+                    wasm_bindgen::JsValue::from_str(&body.shift_id),
                 ],
             ),
             (
@@ -229,7 +234,11 @@ pub async fn create_employee(mut req: Request, env: &Env, cfg: &Config) -> Resul
         ],
     )
     .await;
-        if result.is_ok() {
+        if let Ok(changes) = &result {
+            // الحجز نفسه مش بيتكتب لو الموقع أو الوردية اتقفلوا في نفس اللحظة (شرط في الـSQL).
+            if changes.first().copied().unwrap_or(0) == 0 {
+                return Err(ApiError::Validation("الموقع أو الوردية اتقفلوا — جرّب تاني"));
+            }
             created = true;
             break;
         }

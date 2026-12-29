@@ -55,7 +55,7 @@
 `POST /v1/auth/login`
 
 ```json
-{ "mobile": "…", "password": "…", "device_fingerprint": "…", "device_name": "…", "platform": "android" }
+{ "mobile": "…", "password": "…", "fingerprint": "…", "name": "…", "platform": "android" }
 ```
 
 - **200** `{ token, expires_at, must_change_password, user: { id, mobile, role, employee_id }, permissions: ["…"] }`.
@@ -69,7 +69,7 @@
 2. **الصلاحيات بتتقرأ قبل إنشاء الجلسة.** لو القراءة فشلت، الدخول يفشل والجلسة القديمة ما بتتلمسش.
 3. **أول جهاز للحساب بيتعتمد تلقائي**، وأي جهاز بعده محتاج اعتماد مدير التشغيل (قرار ٥٦). في بيئة التطوير الاعتماد تلقائي.
 4. **شرط الجهاز واحد في الدخول وفي `current_user`:** `approved = 1` و`blocked = 0` و`status = 'approved'`. مفيش توكن يتصدر وتبقى غير صالح.
-5. **الجهاز بيتسجل أو بيتحدّث في جملة واحدة** (`INSERT … ON CONFLICT … RETURNING`)، و«جهاز جديد» بيتحدد بـ**UUID الطلب** (`devices.reg_marker`)، مش بمقارنة وقت.
+5. **الجهاز بيتسجل أو بيتحدّث كأول خطوة جوه معاملة الدخول** (`INSERT … ON CONFLICT DO UPDATE`)، وحالة الجهاز بتتقرأ قراءة بس قبلها. «جهاز جديد» مش بيتحدد بعلامة إدخال: إشعار أول دخول ناجح بيتحدد بمفتاح منع تكرار واحد لكل جهاز في جدول الإشعارات.
 6. **`device.new_login` بيتسجل مرة واحدة لكل جهاز، عند أول دخول ناجح عليه** — مش عند الاعتماد.
 7. عدد صفوف إدخال الجلسة ممكن يبقى أكتر من واحد لأن التريجر بيلغي الجلسة القديمة في نفس الجملة؛ الشرط إنه يمس صف واحد على الأقل، والباقي لازم يبقى 1 بالظبط.
 
@@ -99,7 +99,7 @@
 | المسار | الطريقة | الرد |
 |---|---|---|
 | `/v1/me/permissions` | GET | `{ permissions: ["…"] }` |
-| `/v1/me/notifications` | GET | `{ notifications: [{ id, kind, title, body, data, created_at }] }` |
+| `/v1/me/notifications` | GET | مصفوفة مباشرة: `[{ id, kind, title, body, data, created_at }]` (مفيش كائن غلاف) |
 
 ## استعادة كلمة المرور
 
@@ -141,11 +141,11 @@
 
 المسار ده شغال من غير أي خدمة مدفوعة، وهو اللي بيستخدم لما الموظف يفقد جلسته.
 
-## المستخدمون (دور `ops`)
+## المستخدمون (`/v1/users` بصلاحية `permissions.edit` + فحص الرتب، والباقي `ops` بس)
 
 | المسار | الطريقة | الجسم | ملاحظات |
 |---|---|---|---|
-| `/v1/users` | POST | `{ mobile, role_code, password, employee_id? }` | **201**؛ **409** لو الموبايل مكرر؛ **403** لو الدور المطلوب أعلى من دور الطالب |
+| `/v1/users` | POST | `{ mobile, role_code, password, employee_id? }` | محتاج صلاحية `permissions.edit` (مش دور `ops` لوحده)؛ **201**؛ **409** لو الموبايل مكرر؛ **403** لو الدور المطلوب أعلى من دور الطالب |
 | `/v1/users/:id/block` | POST | — | بيحظر المستخدم ويلغي جلساته في معاملة واحدة |
 | `/v1/users/:id/unblock` | POST | — | رجوع الحساب |
 | `/v1/users/:id/permissions` | PUT | `{ permission_code, granted }` | كل الفحوصات (الرتبة + الصلاحية) في جملة SQL واحدة |
@@ -155,15 +155,19 @@
 
 | المسار | الطريقة | الجسم | ملاحظات |
 |---|---|---|---|
-| `/v1/auth/devices` | POST | `{ device_fingerprint, device_name?, platform? }` | تسجيل جهاز للتوكن الحالي |
+| `/v1/auth/devices` | POST | `{ fingerprint, name?, platform? }` | تسجيل جهاز للتوكن الحالي |
 | `/v1/devices/:id/approve` | POST | — | `ops` بس؛ بيسجل `device.approved` |
 | `/v1/devices/:id/block` | POST | — | `ops` بس؛ بيحظر الجهاز ويلغي جلساته في معاملة واحدة |
 
 الأجهزة عندها `status` = `created` / `pending` / `approved`، و`approved` و`blocked` كأعمدة مستقلة. الجهاز المحظور ما بيدخلش، وجلسته بتبطل فورًا.
 
+**إدخال الجهاز جوه معاملة الدخول:** الدخول بيقرأ حالة الجهاز (قراءة بس) قبل المعاملة، وبعدين بيسجّل/بيحدّث الجهاز كأول خطوة **جوه** معاملة الدخول نفسها. فلو أي كتابة بعدها فشلت، صف الجهاز بيرجع معاها — مفيش جهاز يتيم من محاولة دخول فاشلة. الجهاز المعلّق (جهاز تاني في الإنتاج) بيتسجل في معاملة مستقلة عشان يفضل موجود لحد ما مدير التشغيل يعتمده.
+
+**إشعار «دخول من جهاز جديد»:** بيتبعت مرة واحدة لكل جهاز، عند أول **دخول ناجح** عليه — مش عند أول محاولة. فالجهاز اللي اتسجل معلّق واتعمد بعدين بيوصل إشعاره أول ما يدخل بنجاح.
+
 ## التدقيق
 
-كل حدث أمني بيتكتب في `audit_log` **جوه نفس معاملة الحدث**، مش بعده: `auth.login`, `auth.logout`, `auth.password_reset`, `auth.password_change`, `device.new_login`, `device.approved`, `device.approval_requested`, `device.blocked`, `user.created`, `user.blocked`, `user.unblocked`, `permission.changed`. الكتابة إلزامية: لو فشلت، العملية كلها تفشل.
+كل حدث أمني بيتكتب في `audit_log` **جوه نفس معاملة الحدث**، مش بعده: `auth.login`, `auth.logout`, `auth.password_reset`, `auth.password_change`, `device.new_login`, `device.approved`, `device.approval_requested`, `device.block`, `user.create`, `user.block`, `user.unblock`, `user.permission`, `user.admin_reset`. الكتابة إلزامية: لو فشلت، العملية كلها تفشل.
 
 ## ملاحظات تشغيل
 

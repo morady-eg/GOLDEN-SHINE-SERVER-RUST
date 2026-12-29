@@ -86,6 +86,19 @@ def sample_data(conn):
     conn.commit()
 
 
+def effective_group_rules(conn, site_id):
+    """نفس منطق resolve_rules: لكل حقل، أحدث استثناء بين كل مجموعات الموقع."""
+    rows = conn.execute(
+        """SELECT o.field, o.value_int
+             FROM rule_overrides o
+             JOIN site_group_members m ON m.group_id = o.scope_id
+            WHERE o.scope_type = 'group' AND m.site_id = ?
+            ORDER BY o.field, o.updated_at ASC, o.rowid ASC""",
+        (site_id,),
+    ).fetchall()
+    return {field: value for field, value in rows}
+
+
 def pre_target(conn, target):
     """بيانات متعمدة قبل الترحيل الهدف (لاختبار حالات البيانات القديمة)."""
     if target.startswith("0049"):
@@ -102,12 +115,19 @@ def pre_target(conn, target):
             "INSERT INTO site_group_members (group_id, site_id) VALUES ('88888888-8888-4888-8888-888888888888', '22222222-2222-4222-8222-222222222222')"
         )
         # المجموعة (ب) استثناءاتها أحدث، فهي اللي بتحكم القواعد فعليًا — لازم هي اللي تفضل.
-        conn.execute(
-            "INSERT INTO rule_overrides (scope_type, scope_id, field, value_int, updated_at) VALUES ('group', '77777777-7777-4777-8777-777777777777', 'grace_minutes', 9, '2026-12-01T00:00:00.000Z')"
-        )
-        conn.execute(
-            "INSERT INTO rule_overrides (scope_type, scope_id, field, value_int, updated_at) VALUES ('group', '88888888-8888-4888-8888-888888888888', 'grace_minutes', 4, '2026-12-02T00:00:00.000Z')"
-        )
+        # حالة مركّبة: المجموعة (أ) أحدث في حقل، والمجموعة (ب) أحدث في حقل تاني.
+        # القيمة السارية لكل حقل لازم تفضل زي ما هي بعد الترحيل.
+        overrides = [
+            ("77777777-7777-4777-8777-777777777777", "grace_minutes", 9, "2026-12-01T00:00:00.000Z"),
+            ("77777777-7777-4777-8777-777777777777", "window_open_minutes", 25, "2026-12-03T00:00:00.000Z"),
+            ("88888888-8888-4888-8888-888888888888", "grace_minutes", 4, "2026-12-02T00:00:00.000Z"),
+            ("88888888-8888-4888-8888-888888888888", "window_open_minutes", 30, "2026-12-01T00:00:00.000Z"),
+        ]
+        for group, field, value, updated in overrides:
+            conn.execute(
+                "INSERT INTO rule_overrides (scope_type, scope_id, field, value_int, updated_at) VALUES ('group', ?, ?, ?, ?)",
+                (group, field, value, updated),
+            )
         conn.commit()
 
 
@@ -129,6 +149,7 @@ def main():
         conn.commit()
     sample_data(conn)
     pre_target(conn, target)
+    rules_before = effective_group_rules(conn, "22222222-2222-4222-8222-222222222222")
     counts_before = {
         "employees": conn.execute("SELECT count(*) FROM employees").fetchone()[0],
         "users": conn.execute("SELECT count(*) FROM users").fetchone()[0],
@@ -172,15 +193,13 @@ def main():
         if members != 1:
             problems.append(f"عدد العضويات بعد التنظيف {members} (المطلوب 1)")
         kept = conn.execute("SELECT group_id FROM site_group_members").fetchone()
-        if not kept or kept[0] != "88888888-8888-4888-8888-888888888888":
-            problems.append(f"التنظيف احتفظ بمجموعة مش اللي بتغلب: {kept}")
-        effective = conn.execute(
-            """SELECT o.value_int FROM rule_overrides o
-                WHERE o.scope_type = 'group' AND o.scope_id = '88888888-8888-4888-8888-888888888888'
-                  AND o.field = 'grace_minutes'"""
-        ).fetchone()
-        if not effective or effective[0] != 4:
-            problems.append(f"قيمة القواعد الفعلية اتغيرت: {effective}")
+        if not kept or kept[0] != "77777777-7777-4777-8777-777777777777":
+            problems.append(f"التنظيف احتفظ بمجموعة غلط (المطلوب اللي استثناءاتها الأحدث): {kept}")
+        rules_after = effective_group_rules(conn, "22222222-2222-4222-8222-222222222222")
+        if rules_before != rules_after:
+            problems.append(f"القيم السارية اتغيرت بعد الترحيل: {rules_before} → {rules_after}")
+        if rules_before.get("grace_minutes") != 4 or rules_before.get("window_open_minutes") != 25:
+            problems.append(f"بيانات الاختبار مش زي المتوقع: {rules_before}")
 
     if problems:
         for problem in problems:

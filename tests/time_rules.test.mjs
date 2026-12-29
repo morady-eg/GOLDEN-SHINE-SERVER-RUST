@@ -393,3 +393,36 @@ test("بند ٢٠: قفل وردية وإنشاء موظف عليها في نف�
     assert.equal(row.active, 0, "الوردية لازم تكون مقفولة");
   }
 });
+
+test("بند ٢١: قفل موقع مرتين في نفس اللحظة — واحد بس بينجح", async () => {
+  const headers = { authorization: `Bearer ${await opsToken()}` };
+  const target = await (await post("/v1/sites", site("موقع قفل مزدوج ٣٠٢٩"), headers)).json();
+
+  const [first, second] = await Promise.all([
+    post(`/v1/sites/${target.id}/close`, { reason: "قفل أول" }, headers),
+    post(`/v1/sites/${target.id}/close`, { reason: "قفل تاني" }, headers),
+  ]);
+  const statuses = [first.status, second.status].sort();
+  assert.deepEqual(statuses, [200, 409], `قفلين متزامنين لازم ٢٠٠ و٤٠٩: ${statuses}`);
+});
+
+test("بند ٢١: استيراد وقفل الموقع في نفس اللحظة — مفيش موظف على موقع مقفول", async () => {
+  const headers = { authorization: `Bearer ${await opsToken()}` };
+  const target = await (await post("/v1/sites", site("موقع سباق استيراد ٣٠٣٠"), headers)).json();
+  const rows = [
+    { name_ar: "استيراد سباق أ", mobile: "01000033031", national_id: "29001011233031", job: JOB, shift: SHIFT, hired_at: "2026-12-01", site: target.id },
+    { name_ar: "استيراد سباق ب", mobile: "01000033032", national_id: "29001011233032", job: JOB, shift: SHIFT, hired_at: "2026-12-01", site: target.id },
+    { name_ar: "استيراد سباق ج", mobile: "01000033033", national_id: "29001011233033", job: JOB, shift: SHIFT, hired_at: "2026-12-01", site: target.id },
+  ];
+
+  const [imported, closed] = await Promise.all([
+    post("/v1/employees/import", { rows }, headers),
+    post(`/v1/sites/${target.id}/close`, { reason: "قفل متزامن" }, headers),
+  ]);
+  assert.ok([200, 409].includes(closed.status), `القفل: ${closed.status}`);
+  assert.ok([201, 422].includes(imported.status), `الاستيراد: ${imported.status}`);
+
+  const detail = await (await get(`/v1/sites/${target.id}`, headers)).json();
+  assert.equal(detail.status, "closed");
+  assert.equal(detail.employees.length, 0, `فيه ${detail.employees.length} موظف متعلق بموقع مقفول`);
+});

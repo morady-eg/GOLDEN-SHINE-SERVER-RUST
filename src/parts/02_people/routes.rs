@@ -1536,37 +1536,25 @@ pub async fn import_employees(mut req: Request, env: &Env, cfg: &Config) -> Resu
                 if !code_conflict {
                     worker::console_error!("import failed: {text}");
                     // حارس الصفوف: موقع/وردية اتقفلوا (قبل الطلب أو في نفس اللحظة) → ٤٢٢ مش ٥٠٠.
-                    for row in prepared.iter().take(5) {
-                        if let Some(site) = row.site_id.as_deref() {
-                            let active = bound(
-                                &db,
-                                "SELECT id FROM sites WHERE id = ?1 AND status = 'active'",
-                                &[wasm_bindgen::JsValue::from_str(site)],
-                            )?
-                            .first::<IdRow>(None)
-                            .await
-                            .map_err(|_| ApiError::Internal("failed to read site"))?
-                            .is_some();
-                            if !active {
-                                return Err(ApiError::Validation(
-                                    "موقع أو وردية اتقفلوا أثناء الاستيراد — أعد المحاولة",
-                                ));
+                    // بنفحص **كل** الصفوف، مش أول كام صف.
+                    let mut site_ids: Vec<String> = Vec::new();
+                    let mut shift_ids: Vec<String> = Vec::new();
+                    for row in prepared.iter() {
+                        if let Some(site) = row.site_id.clone() {
+                            if !site_ids.contains(&site) {
+                                site_ids.push(site);
                             }
                         }
-                        let shift_active = bound(
-                            &db,
-                            "SELECT id FROM shifts WHERE id = ?1 AND active = 1",
-                            &[wasm_bindgen::JsValue::from_str(&row.shift_id)],
-                        )?
-                        .first::<IdRow>(None)
-                        .await
-                        .map_err(|_| ApiError::Internal("failed to read shift"))?
-                        .is_some();
-                        if !shift_active {
-                            return Err(ApiError::Validation(
-                                "موقع أو وردية اتقفلوا أثناء الاستيراد — أعد المحاولة",
-                            ));
+                        if !shift_ids.contains(&row.shift_id) {
+                            shift_ids.push(row.shift_id.clone());
                         }
+                    }
+                    let active_sites = count_active_sites(&db, &site_ids).await?;
+                    let active_shifts = count_active_shifts(&db, &shift_ids).await?;
+                    if active_sites < site_ids.len() as i64 || active_shifts < shift_ids.len() as i64 {
+                        return Err(ApiError::Validation(
+                            "موقع أو وردية اتقفلوا أثناء الاستيراد — أعد المحاولة",
+                        ));
                     }
                     return Err(ApiError::Internal("failed to import employees"));
                 }
@@ -1618,6 +1606,36 @@ async fn resolve(db: &worker::D1Database, table: &str, value: &str) -> Result<Op
 struct ResolvedRow {
     id: String,
     department: String,
+}
+
+/// عدد المواقع النشطة من قايمة معرّفات.
+async fn count_active_sites(db: &worker::D1Database, ids: &[String]) -> Result<i64, ApiError> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let placeholders = (1..=ids.len()).map(|index| format!("?{index}")).collect::<Vec<_>>().join(",");
+    let sql = format!("SELECT count(*) AS c FROM sites WHERE status = 'active' AND id IN ({placeholders})");
+    let values: Vec<wasm_bindgen::JsValue> = ids.iter().map(|id| wasm_bindgen::JsValue::from_str(id)).collect();
+    let row = bound(db, &sql, &values)?
+        .first::<CountRow>(None)
+        .await
+        .map_err(|_| ApiError::Internal("failed to count active sites"))?;
+    Ok(row.map(|value| value.c).unwrap_or(0))
+}
+
+/// عدد الورديات النشطة من قايمة معرّفات.
+async fn count_active_shifts(db: &worker::D1Database, ids: &[String]) -> Result<i64, ApiError> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let placeholders = (1..=ids.len()).map(|index| format!("?{index}")).collect::<Vec<_>>().join(",");
+    let sql = format!("SELECT count(*) AS c FROM shifts WHERE active = 1 AND id IN ({placeholders})");
+    let values: Vec<wasm_bindgen::JsValue> = ids.iter().map(|id| wasm_bindgen::JsValue::from_str(id)).collect();
+    let row = bound(db, &sql, &values)?
+        .first::<CountRow>(None)
+        .await
+        .map_err(|_| ApiError::Internal("failed to count active shifts"))?;
+    Ok(row.map(|value| value.c).unwrap_or(0))
 }
 
 /// نفس `run_batch_n` بس بيرجّع نص الخطأ عشان نصنّف سبب الفشل.

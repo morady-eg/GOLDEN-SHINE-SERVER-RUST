@@ -609,25 +609,29 @@ pub async fn close_site(mut req: Request, env: &Env, id: &str) -> Result<Respons
         "employees_without_site": moved,
     })
     .to_string();
-    let result = run_batch_n(
+    // ١) القفل نفسه في جملة واحدة مشروطة: الانتقال active → closed بيحصل مرة واحدة بس.
+    //    عدد الصفوف المتأثرة هو الدليل إن الانتقال حصل في الطلب ده (مش في طلب متزامن).
+    let transition = run_batch_n(
+        &db,
+        vec![(
+            "UPDATE sites SET status = 'closed', closed_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+                    closed_reason = ?1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+              WHERE id = ?2 AND status = 'active'",
+            vec![
+                wasm_bindgen::JsValue::from_str(&reason),
+                wasm_bindgen::JsValue::from_str(id),
+            ],
+        )],
+    )
+    .await?;
+    if transition.first().copied().unwrap_or(0) == 0 {
+        return Err(ApiError::Conflict("الموقع مقفول بالفعل"));
+    }
+
+    // ٢) بعد ما ملكنا الانتقال: المشرف بيتشال، وموظفين الموقع بيبقوا بدون موقع، والتدقيق — في معاملة واحدة.
+    run_batch_n(
         &db,
         vec![
-            // القفل الأول وبشرط الحالة، وبعده حارس بيفشل المعاملة لو القفل ما حصلش —
-            // فمفيش حذف مشرفين ولا تصفير مواقع قبل التأكد.
-            (
-                "UPDATE sites SET status = 'closed', closed_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
-                        closed_reason = ?1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-                  WHERE id = ?2 AND status = 'active'",
-                vec![
-                    wasm_bindgen::JsValue::from_str(&reason),
-                    wasm_bindgen::JsValue::from_str(id),
-                ],
-            ),
-            (
-                "INSERT INTO audit_log (actor_user_id)
-                 SELECT NULL WHERE NOT EXISTS (SELECT 1 FROM sites WHERE id = ?1 AND status = 'closed')",
-                vec![wasm_bindgen::JsValue::from_str(id)],
-            ),
             (
                 "DELETE FROM site_supervisors WHERE site_id = ?1",
                 vec![wasm_bindgen::JsValue::from_str(id)],
@@ -647,11 +651,7 @@ pub async fn close_site(mut req: Request, env: &Env, id: &str) -> Result<Respons
             ),
         ],
     )
-    .await;
-    if result.is_err() {
-        return Err(ApiError::Conflict("الموقع مقفول بالفعل"));
-    }
-
+    .await?;
 
     http::json(
         &serde_json::json!({

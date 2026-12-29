@@ -63,6 +63,7 @@ pub(crate) fn fault(_req: &Request, _cfg: &Config, _name: &str) -> Result<bool, 
 /// الأسماء المسموحة في `x-fault`. أي اسم تاني بيترفض.
 const FAULT_NAMES: &[&str] = &[
     "attempts",
+    "employee_tx",
     "permissions",
     "audit",
     "bootstrap",

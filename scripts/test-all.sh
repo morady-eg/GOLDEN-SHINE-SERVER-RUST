@@ -253,7 +253,7 @@ note "حسابات من غير بصمة موبايل بعد الإنشاء وا�
 
 # زوج التشفير/البصمة: صف بواحد منهم بس لازم يترفض من قيد الجدول.
 halfpii=$(npx wrangler d1 execute gs-payroll-local --local --command \
-  "INSERT INTO users (id, mobile_hash, role_id, password_hash, password_salt, password_algo, password_iterations, must_change, status) VALUES ('99999999-9999-4999-8999-999999999999', 'deadbeef', 'role-ops', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'bbbbbbbbbbbbbbbb', 'pbkdf2-sha256', 1000, 0, 'active')" 2>&1 | grep -c "CHECK constraint failed")
+  "INSERT INTO users (id, mobile_hash, role_id, password_hash, password_salt, password_algo, password_iterations, must_change, status) VALUES ('99999999-9999-4999-8999-999999999999', 'deadbeef', 'role-ops', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'bbbbbbbbbbbbbbbb', 'pbkdf2-sha256', 1000, 0, 'active')" 2>&1 | grep -c "pii pair incomplete")
 note "صف فيه بصمة بدون تشفير اترفض: ${halfpii:-0} (المطلوب 1)"
 [ "${halfpii:-0}" = "1" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
 - الجدول قبل صف فيه بصمة بدون تشفير"; }

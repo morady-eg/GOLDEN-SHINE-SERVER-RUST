@@ -50,9 +50,7 @@ CREATE TABLE users_new (
   updated_at          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   mobile_enc          TEXT,
   mobile_hash         TEXT,
-  status_op_id        TEXT,
-  -- التشفير والبصمة بيتبعتوا مع بعض دايمًا: صف فيه واحد منهم بس = صف ناقص.
-  CHECK ((mobile_enc IS NULL) = (mobile_hash IS NULL))
+  status_op_id        TEXT
 );
 
 INSERT INTO users_new (id, role_id, employee_id, password_hash, password_salt, password_algo,
@@ -99,8 +97,6 @@ CREATE TABLE employees_new (
   national_id_hash TEXT,
   mobile_enc       TEXT,
   mobile_hash      TEXT,
-  CHECK ((mobile_enc IS NULL) = (mobile_hash IS NULL)),
-  CHECK ((national_id_enc IS NULL) = (national_id_hash IS NULL)),
   CHECK (supervisor_id IS NULL OR supervisor_id <> id),
   CHECK (status <> 'left' OR left_at IS NOT NULL)
 );

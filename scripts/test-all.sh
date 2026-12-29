@@ -279,6 +279,13 @@ start_server wrangler.prod.toml "$PROD_PORT" /tmp/server-prod.log
 wait_health "$PROD_PORT" 60 /tmp/server-prod.log || { note "سيرفر الإنتاج ما ردّش"; exit 1; }
 assert_empty_db "$PROD_PORT" || { note "قاعدة الإنتاج مش فاضية — وقفت"; exit 1; }
 PROD_BASE_URL="http://127.0.0.1:$PROD_PORT" run_suite "إنتاج" tests/fault_production.test.mjs || true
+
+# جهاز pending واحد اتعمد مرتين في نفس اللحظة: لازم سطر تدقيق واحد بس.
+prodapproved=$(npx wrangler d1 execute gs-payroll-local --local --json \
+  --command "SELECT count(*) AS c FROM audit_log WHERE action = 'device.approved'" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+note "سطور تدقيق الاعتماد في قاعدة الإنتاج: ${prodapproved:-?} (المطلوب 1)"
+[ "${prodapproved:-0}" = "1" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- عدد سطور تدقيق الاعتماد في الإنتاج مش 1"; }
 kill_all; wait_gone || true
 
 say "٧) التحقق قبل كتابة التقرير: شجرة نضيفة و main مطابق للريموت"

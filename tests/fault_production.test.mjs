@@ -81,12 +81,13 @@ test("في الإنتاج: الجهاز الجديد محتاج موافقة م�
   assert.equal(opsLogin.status, 200);
   const opsToken = (await opsLogin.json()).token;
 
-  const approved = await post(`/v1/devices/${body.error.device_id}/approve`, {}, { authorization: `Bearer ${opsToken}` });
-  assert.equal(approved.status, 200);
-
-  // تكرار الاعتماد: مفيش انتقال حالة، فلازم 409 من غير سطر تدقيق جديد.
-  const again = await post(`/v1/devices/${body.error.device_id}/approve`, {}, { authorization: `Bearer ${opsToken}` });
-  assert.equal(again.status, 409, `تكرار اعتماد الجهاز لازم يترفض بـ409 مش ${again.status}`);
+  // سباق حقيقي على جهاز pending: طلبا اعتماد في نفس اللحظة.
+  const both = await Promise.all([
+    post(`/v1/devices/${body.error.device_id}/approve`, {}, { authorization: `Bearer ${opsToken}` }),
+    post(`/v1/devices/${body.error.device_id}/approve`, {}, { authorization: `Bearer ${opsToken}` }),
+  ]);
+  const codes = both.map((res) => res.status).sort();
+  assert.deepEqual(codes, [200, 409], `نتايج الاعتماد المتزامن كانت ${codes}`);
 
   const retry = await post("/v1/auth/login", {
     mobile: "01000000202", password: "Employee-Pass-1", device_fingerprint: "device-prod-second-000001",

@@ -6,6 +6,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
+import { bootstrapAndRotate } from "./support.mjs";
 
 const BASE = process.env.BASE_URL ?? "http://127.0.0.1:8787";
 const MIGRATE = process.env.MIGRATE_TOKEN ?? "local-dev-migrate-token";
@@ -32,7 +33,7 @@ const post = (path, body, headers = {}) =>
 
 async function opsToken() {
   await post("/v1/admin/migrate", {}, { "x-migrate-token": MIGRATE });
-  await post("/v1/bootstrap", { mobile: OPS_MOBILE, password: PASSWORD }, { "x-bootstrap-token": BOOTSTRAP });
+  await bootstrapAndRotate(OPS_MOBILE);
   const res = await post("/v1/auth/login", {
     mobile: OPS_MOBILE, password: PASSWORD, device_fingerprint: "device-export-ops-000001",
   });

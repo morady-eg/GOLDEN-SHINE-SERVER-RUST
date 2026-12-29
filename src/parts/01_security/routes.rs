@@ -214,10 +214,10 @@ pub(crate) struct UserRow {
     mobile_enc: String,
     pub(crate) role_code: String,
     pub(crate) employee_id: Option<String>,
+    pub(crate) must_change: i64,
     password_hash: String,
     password_salt: String,
     password_iterations: i64,
-    must_change: i64,
     status: String,
 }
 
@@ -1014,7 +1014,17 @@ struct PermissionBody {
 /// مصادقة بس (بدون فحص صلاحية): بترجّع صاحب التوكن لو الجلسة سارية.
 pub(crate) async fn authenticate(req: &Request, env: &Env) -> Result<UserRow, ApiError> {
     let token = bearer(req).ok_or(ApiError::Unauthorized)?;
-    current_user(env, &token).await?.ok_or(ApiError::Unauthorized)
+    let user = current_user(env, &token).await?.ok_or(ApiError::Unauthorized)?;
+    require_password_changed(&user)?;
+    Ok(user)
+}
+
+/// حساب لسه بكلمة سر مؤقتة: مسموح له بس يغيّرها أو يخرج.
+fn require_password_changed(user: &UserRow) -> Result<(), ApiError> {
+    if user.must_change == 1 {
+        return Err(ApiError::Forbidden("لازم تغيّر كلمة السر المؤقتة الأول"));
+    }
+    Ok(())
 }
 
 /// مفاتيح صلاحيات المستخدم (نفس اللي بتتحسب في `require`).
@@ -1025,6 +1035,7 @@ pub(crate) async fn permissions_of(env: &Env, user_id: &str) -> Result<Vec<Strin
 pub(crate) async fn require(req: &Request, env: &Env, permission: &str) -> Result<UserRow, ApiError> {
     let token = bearer(req).ok_or(ApiError::Unauthorized)?;
     let user = current_user(env, &token).await?.ok_or(ApiError::Unauthorized)?;
+    require_password_changed(&user)?;
     let permissions = permissions_for(env, &user.id).await?;
     if !permissions.iter().any(|key| key == permission) {
         return Err(ApiError::Forbidden("missing permission"));

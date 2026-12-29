@@ -317,3 +317,23 @@ test("مانع ٣: طلب الراحة اللي عليه موافقة معلّق
   const state = await restDayState(target.employee.id, day);
   assert.equal(state.day?.status, "approved", `يوم الراحة بعد الاعتماد: ${JSON.stringify(state.day)}`);
 });
+
+test("مانع ٧: طلبين راحة متزامنين ما يعدّوش الحد الأسبوعي", async () => {
+  const worker = await makeWorker(`${RUN}91`);
+  const emp = { authorization: `Bearer ${worker.token}` };
+  const headers = await ops();
+
+  // نخلّي بداية الأسبوع النهارده، فالشهر/الأسبوع الحالي فيه يومين متاحين على الأقل.
+  const dow = cairoNow().getUTCDay();
+  const tuned = await put("/v1/settings/leave.week_start_day", { value: dow }, headers);
+  assert.equal(tuned.status, 200, `ضبط بداية الأسبوع فشل: ${tuned.status} ${await tuned.clone().text()}`);
+  const dayOne = today();
+  const dayTwo = new Date(cairoNow().getTime() + 24 * 3600 * 1000).toISOString().slice(0, 10);
+
+  const [first, second] = await Promise.all([
+    post("/v1/leaves", { date: dayOne }, emp),
+    post("/v1/leaves", { date: dayTwo }, emp),
+  ]);
+  const codes = [first.status, second.status].sort();
+  assert.deepEqual(codes, [201, 409], `طلبين متزامنين: ${codes} — ${await first.clone().text()} / ${await second.clone().text()}`);
+});

@@ -274,24 +274,78 @@ pub async fn create_leave(mut req: Request, env: &Env) -> Result<Response, ApiEr
     let local = cairo::parse_local(&date).ok_or(ApiError::Validation("التاريخ غير صالح"))?;
     let day_of_week = weekday_of(local.div_euclid(86_400));
     let id = crate::parts::security::session::uuid_like()?;
+
+    // الحدود بتتحسب جوه الـINSERT نفسه: الفحص والكتابة في جملة واحدة، فطلبين متزامنين
+    // مستحيل يعدّوا الحد (الفحص المنفصل فوق لسه موجود لرسالة واضحة، لكنه مش الحارس).
+    let days = local.div_euclid(86_400);
+    let week_start_day = int_setting_checked(env, "leave.week_start_day").await?;
+    let weekly_limit = int_setting_checked(env, "leave.weekly_limit").await?;
+    let monthly_limit = int_setting_checked(env, "leave.monthly_limit").await?;
+    let first = week_start(days, week_start_day);
+    let week_first = date_from_days(first);
+    let week_last = date_from_days(first + 7);
+    let month = month_of(&date).to_string();
+
     run_batch_n(
         &db,
         vec![
             (
                 "INSERT INTO rest_day_requests (id, employee_id, day_of_week, effective_from, requested_by_user_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                 SELECT ?1, ?2, ?3, ?4, ?5
+                  WHERE (SELECT count(*) FROM rest_day_requests
+                          WHERE employee_id = ?2 AND status IN ('pending','approved')
+                            AND effective_from >= ?6 AND effective_from < ?7) < ?8
+                    AND (SELECT count(*) FROM rest_day_requests
+                          WHERE employee_id = ?2 AND status IN ('pending','approved')
+                            AND substr(effective_from, 1, 7) = ?9) < ?10",
                 vec![
                     wasm_bindgen::JsValue::from_str(&id),
                     wasm_bindgen::JsValue::from_str(&employee_id),
                     wasm_bindgen::JsValue::from_f64(day_of_week as f64),
                     wasm_bindgen::JsValue::from_str(&date),
                     wasm_bindgen::JsValue::from_str(&actor.id),
+                    wasm_bindgen::JsValue::from_str(&week_first),
+                    wasm_bindgen::JsValue::from_str(&week_last),
+                    wasm_bindgen::JsValue::from_f64(weekly_limit as f64),
+                    wasm_bindgen::JsValue::from_str(&month),
+                    wasm_bindgen::JsValue::from_f64(monthly_limit as f64),
                 ],
             ),
-            audit(&actor, "leave.requested", "rest_day_request", &id, "none".into(), date.clone()),
+            // التدقيق بس لو الطلب اتحجز فعلًا.
+            (
+                "INSERT INTO audit_log (actor_user_id, actor_role, action, entity_type, entity_id, old_value, new_value)
+                 SELECT ?1, ?2, 'leave.requested', 'rest_day_request', ?3, 'none', ?4
+                  WHERE EXISTS (SELECT 1 FROM rest_day_requests WHERE id = ?3)",
+                vec![
+                    wasm_bindgen::JsValue::from_str(&actor.id),
+                    wasm_bindgen::JsValue::from_str(&actor.role_code),
+                    wasm_bindgen::JsValue::from_str(&id),
+                    wasm_bindgen::JsValue::from_str(&date),
+                ],
+            ),
         ],
     )
-    .await?;
+    .await
+    .map_err(|_| ApiError::Conflict("الحد الأسبوعي للراحة اتعدى"))?;
+
+    // الحارس: لو الجملة الشرطية ما حجزتش (حد اتعدى في نفس اللحظة)، الطلب مش موجود.
+    #[derive(Deserialize)]
+    struct ExistsRow {
+        c: i64,
+    }
+    let stored = bound(
+        &db,
+        "SELECT count(*) AS c FROM rest_day_requests WHERE id = ?1",
+        &[wasm_bindgen::JsValue::from_str(&id)],
+    )?
+    .first::<ExistsRow>(None)
+    .await
+    .map_err(|_| ApiError::Internal("failed to read leave request"))?
+    .map(|row| row.c)
+    .unwrap_or(0);
+    if stored == 0 {
+        return Err(ApiError::Conflict("الحد الأسبوعي أو الشهري للراحة اتعدى"));
+    }
 
     http::json(
         &serde_json::json!({

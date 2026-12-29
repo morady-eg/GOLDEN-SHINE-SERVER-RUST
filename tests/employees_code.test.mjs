@@ -37,7 +37,7 @@ const employee = (suffix) => ({
 test("إنشاء موظف: الكود ٤ أرقام وبيتولّد على السيرفر", async () => {
   const token = await opsToken();
   const res = await post("/v1/employees", employee("1001"), { authorization: `Bearer ${token}` });
-  assert.equal(res.status, 201, `الإنشاء فشل: ${res.status} ${await res.text()}`);
+  assert.equal(res.status, 201, `الإنشاء فشل: ${res.status}`);
   const body = await res.json();
   assert.match(body.code, /^[0-9]{4}$/, `الكود مش ٤ أرقام: ${body.code}`);
   assert.equal(body.department, "الأمن", "القسم لازم ييجي من الوظيفة");

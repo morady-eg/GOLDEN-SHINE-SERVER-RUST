@@ -172,8 +172,8 @@ pub async fn create_employee(mut req: Request, env: &Env, cfg: &Config) -> Resul
             (
                 "INSERT INTO employee_code_reservations (code, employee_id)
                  SELECT ?1, ?2
-                  WHERE EXISTS (SELECT 1 FROM shifts WHERE id = ?7 AND active = 1)
-                    AND (?6 IS NULL OR EXISTS (SELECT 1 FROM sites WHERE id = ?6 AND status = 'active'))",
+                  WHERE EXISTS (SELECT 1 FROM shifts WHERE id = ?3 AND active = 1)
+                    AND (?4 IS NULL OR EXISTS (SELECT 1 FROM sites WHERE id = ?4 AND status = 'active'))",
                 vec![
                     wasm_bindgen::JsValue::from_str(&code),
                     wasm_bindgen::JsValue::from_str(&employee_id),

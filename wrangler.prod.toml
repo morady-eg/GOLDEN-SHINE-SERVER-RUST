@@ -19,5 +19,5 @@ APP_VERSION = "0.1.0"
 
 [[d1_databases]]
 binding = "DB"
-database_name = "gs-payroll-prodcheck"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_name = "golden-shine-hr-production"
+database_id = "da58243a-5e35-4a7f-9b85-fa4b21f0899e"

@@ -200,7 +200,7 @@ run_suite "تزامن" tests/concurrency.test.mjs || true
 
 # تحقق مباشر من القاعدة: الجلسة النشطة للمستخدم اللي دخل من جهازين لازم تكون واحدة.
 alive=$(npx wrangler d1 execute gs-payroll-local --local --json \
-  --command "SELECT count(*) AS c FROM sessions s JOIN users u ON u.id = s.user_id WHERE u.mobile = '01000000073' AND s.revoked_at IS NULL" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+  --command "SELECT count(*) AS c FROM sessions s WHERE s.revoked_at IS NULL AND s.user_id = (SELECT user_id FROM sessions GROUP BY user_id HAVING count(*) > 1 ORDER BY max(created_at) DESC LIMIT 1)" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
 note "الجلسات النشطة للمستخدم اللي دخل من جهازين: ${alive:-?} (المطلوب 1)"
 [ "$alive" = "1" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
 - عدد الجلسات النشطة مش 1 بعد دخول جهازين"; }

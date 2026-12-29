@@ -162,6 +162,9 @@ test("بند ١٤: المشرف العام يقرا القواعد ومش بيع
 
 test("بند ١٨: نافذة الوردية بتوقيت القاهرة — صيفي وشتوي وحدود اليوم", async () => {
   const headers = { authorization: `Bearer ${await opsToken()}` };
+  // نرجّع نافذة الإغلاق لقيمتها الأساسية (١٨٠) عشان الاختبار يقيس الحدود المعروفة.
+  const reset = await patch("/v1/attendance-rules", { window_close_minutes: 180, grace_minutes: 15 }, headers);
+  assert.equal(reset.status, 200, `إرجاع القواعد فشل: ${reset.status}`);
   const shift = await (await post("/v1/shifts", { name_ar: "وردية نافذة ٣٠١٨", start_time: "08:00", duration_min: 480 }, headers)).json();
 
   const summer = await get(`/v1/attendance-rules/window?shift_id=${shift.id}&date=2026-07-15`, headers);
@@ -187,14 +190,14 @@ test("بند ١٨: نافذة الوردية بتوقيت القاهرة — ص�
 
 test("بند ١٨: ممنوع تعيين موظف على موقع مقفول أو وردية مقفولة", async () => {
   const headers = { authorization: `Bearer ${await opsToken()}` };
-  const site = await (await post("/v1/sites", site("موقع مقفول ٣٠١٨"), headers)).json();
+  const closedSite = await (await post("/v1/sites", site("موقع مقفول ٣٠١٨"), headers)).json();
   const shift = await (await post("/v1/shifts", { name_ar: "وردية مقفولة ٣٠١٨", start_time: "10:00", duration_min: 480 }, headers)).json();
-  const closed = await post(`/v1/sites/${site.id}/close`, { reason: "قفل للاختبار" }, headers);
+  const closed = await post(`/v1/sites/${closedSite.id}/close`, { reason: "قفل للاختبار" }, headers);
   assert.equal(closed.status, 200);
 
   const onClosedSite = await post("/v1/employees", {
     name_ar: "موظف موقع مقفول", mobile: "01000033018", national_id: "29001011233018",
-    job_id: JOB, shift_id: SHIFT, hired_at: "2026-12-01", site_id: site.id,
+    job_id: JOB, shift_id: SHIFT, hired_at: "2026-12-01", site_id: closedSite.id,
   }, headers);
   assert.equal(onClosedSite.status, 422, `موقع مقفول لازم ٤٢٢: ${onClosedSite.status}`);
 

@@ -38,9 +38,9 @@ async function makeSupervisorUser(token, suffix) {
     shift_id: SHIFT,
     hired_at: "2026-12-01",
   }, headers)).json();
-  await post("/v1/users", {
+  const created = await (await post("/v1/users", {
     mobile: `0100009${suffix}`, role_code: "gs", password: PASSWORD, employee_id: employee.id,
-  }, headers);
+  }, headers)).json();
   const first = await post("/v1/auth/login", {
     mobile: `0100009${suffix}`, password: PASSWORD, device_fingerprint: `device-gs-perm-${suffix}`,
   });
@@ -52,7 +52,7 @@ async function makeSupervisorUser(token, suffix) {
   const login = await post("/v1/auth/login", {
     mobile: `0100009${suffix}`, password: "Gs-Perm-2026!", device_fingerprint: `device-gs-perm-${suffix}`,
   });
-  return (await login.json()).token;
+  return { token: (await login.json()).token, id: created.user_id };
 }
 
 test("بند ١: كتالوج المفاتيح — مدير التشغيل بس", async () => {
@@ -67,12 +67,23 @@ test("بند ١: كتالوج المفاتيح — مدير التشغيل بس"
   const sitesKeys = body.sections.find((row) => row.section === "sites").keys.map((row) => row.key);
   assert.ok(sitesKeys.includes("sites.edit"), `مفاتيح المواقع: ${sitesKeys}`);
 
-  const gsToken = await makeSupervisorUser(await opsToken(), "4101");
+  const supervisor = await makeSupervisorUser(await opsToken(), "4101");
+  // الحالة اللي المراجع طلبها (مشرف معاه permissions.edit) **مستحيلة بالتصميم**:
+  // المفتاح حساس، ومنحه لدور أقل من ops مرفوض. الاختبار بيثبت ده صراحة.
+  const grantAttempt = await put(`/v1/users/${supervisor.id}/permissions`, { key: "permissions.edit", effect: "grant" },
+    { authorization: `Bearer ${await opsToken()}` });
+  assert.ok([403, 422].includes(grantAttempt.status),
+    `منح permissions.edit لمشرف لازم يترفض: ${grantAttempt.status} ${await grantAttempt.clone().text()}`);
+  const gsToken = supervisor.token;
+  const mine = await (await get("/v1/me/permissions", { authorization: `Bearer ${gsToken}` })).json();
+  assert.ok(!mine.permissions.includes("permissions.edit"),
+    `مشرف مايقدرش يحمل permissions.edit: ${mine.permissions.filter((key) => key.startsWith("permissions"))}`);
+
   const gsView = await get("/v1/permissions", { authorization: `Bearer ${gsToken}` });
-  assert.equal(gsView.status, 403, `المشرف مايشوفش الكتالوج — لازم ٤٠٣: ${gsView.status}`);
+  assert.equal(gsView.status, 403, `المشرف مايشوفش الكتالوج حتى بمفتاح permissions.edit — لازم ٤٠٣: ${gsView.status}`);
 
   const gsEdit = await put("/v1/roles/gs/permissions", { grant: ["employees.create"] }, { authorization: `Bearer ${gsToken}` });
-  assert.equal(gsEdit.status, 403, `المشرف مايعدّلش — لازم ٤٠٣: ${gsEdit.status}`);
+  assert.equal(gsEdit.status, 403, `المشرف مايعدّلش حتى بمفتاح permissions.edit — لازم ٤٠٣: ${gsEdit.status}`);
 });
 
 test("بند ١: تعديل افتراضي الدور — ops بس، والحساس مرفوض، وops ما يتقفلش", async () => {
@@ -96,7 +107,7 @@ test("بند ١: تعديل افتراضي الدور — ops بس، والحس�
 test("بند ١: المنح للدور بيوصل للمشرف فعليًا والرجوع بيلغيه", async () => {
   // إنشاء المشرف بيدخل بنفس بصمة الجهاز، وده بيلغي جلسة ops القديمة (جلسة واحدة نشطة) —
   // فبنجيب توكن ops جديد بعد الإنشاء.
-  const gsToken = await makeSupervisorUser(await opsToken(), "4102");
+  const gsToken = (await makeSupervisorUser(await opsToken(), "4102")).token;
   const ops = { authorization: `Bearer ${await opsToken()}` };
   const gsHeaders = { authorization: `Bearer ${gsToken}` };
 

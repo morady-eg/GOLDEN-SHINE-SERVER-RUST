@@ -218,7 +218,11 @@ pub fn format_local(seconds: i64) -> String {
 pub fn day_bounds_utc(date: &str) -> Option<(i64, i64)> {
     let start_local = parse_local(date)?;
     let end_local = start_local + 86_400;
-    Some((local_to_utc(start_local)?, local_to_utc(end_local)?))
+    // نهاية اليوم اللي بيقع جوه الساعة المشطوبة (بداية الصيفي) = لحظة التحويل نفسها.
+    let end = local_to_utc(end_local).unwrap_or(end_local - STANDARD_OFFSET_MINUTES * 60);
+    // بداية اليوم اللي بيبدأ جوه الساعة المشطوبة = لحظة التحويل نفسها.
+    let start = local_to_utc(start_local).unwrap_or(start_local - STANDARD_OFFSET_MINUTES * 60);
+    Some((start, end))
 }
 
 #[cfg(test)]
@@ -277,6 +281,20 @@ mod tests {
         assert_eq!(format_utc(end), "2026-07-15T21:00:00Z");
         let (start_w, _) = day_bounds_utc("2026-01-15").unwrap();
         assert_eq!(format_utc(start_w), "2026-01-14T22:00:00Z");
+    }
+
+    #[test]
+    fn اليوم_اللي_فيه_تغيير_الساعة_بينتهي_عند_التحويل() {
+        // ٢٣ أبريل ٢٠٢٦: نهايته ٢٤ أبريل ٠٠:٠٠ المحلي — الساعة دي مش موجودة، فالنهاية = لحظة التحويل.
+        let (start, end) = day_bounds_utc("2026-04-23").unwrap();
+        assert_eq!(format_utc(start), "2026-04-22T22:00:00Z");
+        assert_eq!(format_utc(end), "2026-04-23T22:00:00Z");
+        assert_eq!(end - start, 24 * 3_600, "يوم ٢٣ أبريل كامل ٢٤ ساعة");
+        // ويوم ٢٤ أبريل (اللي بيبدأ بالتحويل) ٢٣ ساعة.
+        let (start24, end24) = day_bounds_utc("2026-04-24").unwrap();
+        assert_eq!(format_utc(start24), "2026-04-23T22:00:00Z");
+        assert_eq!(format_utc(end24), "2026-04-24T21:00:00Z");
+        assert_eq!(end24 - start24, 23 * 3_600, "يوم ٢٤ أبريل ٢٣ ساعة");
     }
 
     #[test]

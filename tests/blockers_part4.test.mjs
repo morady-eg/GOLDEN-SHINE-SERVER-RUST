@@ -1,0 +1,272 @@
+/**
+ * الجزء ٤ — اختبارات الموانع اللي طلعت في مراجعة الإغلاق (٣٠ ديسمبر ٢٠٢٦).
+ * كل اختبار هنا كان بيفشل على الكود القديم:
+ * - تعادل ورديتين مفتوحتين (المقارنة كانت بين مسافة وتوقيت بداية).
+ * - بصمة في يوم راحة وهي في المراجعة (الراحة والرصيد كانوا بيتحركوا قبل الاعتماد).
+ * - تعديل وقت البصمة (التأخير كان بيفضل قديم).
+ * - اعتماد المشرف ثم ops (كان مسار تاني مش بينفذ نفس المراجعة).
+ * - يوم الراحة الثابت (كان إعداد ممكن يلغي القاعدة).
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+
+const BASE = process.env.BASE_URL ?? "http://127.0.0.1:8787";
+const PASSWORD = "Staging-Pass-1";
+const JOB = "11111111-1111-4111-8111-111111111111";
+const RUN = String(Date.now()).slice(-2);
+
+const call = (method, path, body, headers = {}) =>
+  fetch(`${BASE}${path}`, {
+    method,
+    headers: { "content-type": "application/json", ...headers },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+const post = (path, body, headers = {}) => call("POST", path, body, headers);
+const get = (path, headers = {}) => call("GET", path, undefined, headers);
+const put = (path, body, headers = {}) => call("PUT", path, body, headers);
+
+let opSeq = 0;
+async function ops() {
+  opSeq += 1;
+  const res = await post("/v1/auth/login", {
+    mobile: "01000000001", password: PASSWORD, device_fingerprint: `device-blockers-ops-${opSeq}`,
+  });
+  assert.equal(res.status, 200, `دخول مدير التشغيل فشل: ${res.status}`);
+  return { authorization: `Bearer ${(await res.json()).token}` };
+}
+
+function cairoNow() {
+  return new Date(Date.now() + 2 * 3600 * 1000);
+}
+const pad = (n) => String(n).padStart(2, "0");
+function hhmm(date) {
+  return `${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}`;
+}
+function hhmmOffset(minutes) {
+  return hhmm(new Date(cairoNow().getTime() + minutes * 60 * 1000));
+}
+const isoUtc = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
+const today = () => cairoNow().toISOString().slice(0, 10);
+
+let caseSeq = 0;
+
+async function makeShift(headers, label, start) {
+  const res = await post("/v1/shifts", { name_ar: `وردية ${label}`, start_time: start, duration_min: 480 }, headers);
+  assert.equal(res.status, 201, `إنشاء الوردية فشل: ${res.status} ${await res.clone().text()}`);
+  return res.json();
+}
+
+/** موقع + وردية (أو أكتر) + موظف + مستخدم. نفس نمط اختبارات البصمة المجرّبة. */
+async function makeWorker(suffix, options = {}) {
+  const headers = await ops();
+  const start = options.start ?? hhmmOffset(-20);
+  const shift = await makeShift(headers, suffix, start);
+  const extra = options.secondShiftStart
+    ? await makeShift(headers, `${suffix}b`, options.secondShiftStart)
+    : null;
+  caseSeq += 1;
+  const lat = 31.05 + caseSeq * 0.05;
+  const lng = 29.75 + caseSeq * 0.05;
+  const siteRes = await post("/v1/sites", { name_ar: `موقع ${suffix}`, lat, lng }, headers);
+  assert.equal(siteRes.status, 201, `إنشاء الموقع فشل: ${siteRes.status} ${await siteRes.clone().text()}`);
+  const site = await siteRes.json();
+  const attached = await put(`/v1/sites/${site.id}/shifts`, {
+    shift_ids: extra ? [shift.id, extra.id] : [shift.id],
+  }, headers);
+  assert.equal(attached.status, 200, `ربط الورديات فشل: ${attached.status}`);
+  const employee = await (await post("/v1/employees", {
+    name_ar: `موظف ${suffix}`,
+    mobile: `0100006${suffix}`,
+    national_id: `2900101666${suffix}`,
+    job_id: JOB,
+    shift_id: shift.id,
+    site_id: site.id,
+    hired_at: "2026-12-01",
+    ...(options.weeklyOffDay ? { weekly_off_day: options.weeklyOffDay } : {}),
+    ...(options.supervisorId ? { supervisor_id: options.supervisorId } : {}),
+  }, headers)).json();
+  assert.ok(employee.id, `الموظف ما اتخلقش: ${JSON.stringify(employee)}`);
+  const userRes = await post("/v1/users", {
+    mobile: `0100005${suffix}`, role_code: "employee", password: PASSWORD, employee_id: employee.id,
+  }, headers);
+  assert.equal(userRes.status, 201, `إنشاء مستخدم الموظف فشل: ${userRes.status} ${await userRes.clone().text()}`);
+  const first = await post("/v1/auth/login", {
+    mobile: `0100005${suffix}`, password: PASSWORD, device_fingerprint: `device-emp-blockers-${suffix}`,
+  });
+  const temp = (await first.json()).token;
+  const final = `Emp-Block-${suffix}!`;
+  await post("/v1/auth/password", { current_password: PASSWORD, new_password: final }, { authorization: `Bearer ${temp}` });
+  const login = await post("/v1/auth/login", {
+    mobile: `0100005${suffix}`, password: final, device_fingerprint: `device-emp-blockers-${suffix}`,
+  });
+  assert.equal(login.status, 200, `دخول الموظف فشل: ${login.status}`);
+  return { token: (await login.json()).token, employee, site, shifts: extra ? [shift, extra] : [shift], lat, lng, start };
+}
+
+async function restDayState(employeeId, date) {
+  const list = await (await get(`/v1/leaves?employee_id=${employeeId}&month=${date.slice(0, 7)}`, await ops())).json();
+  const day = (list.rest_days ?? []).find((row) => row.work_date === date);
+  const substitutes = (list.substitutes ?? []).filter((row) => row.work_date === date);
+  return { day, substitutes, raw: list };
+}
+
+test("مانع ١: تعادل ورديتين مفتوحتين = مراجعة مش حضور", async () => {
+  // وردية الملف بدأت قبل دلوقتي بـ١٥ دقيقة، ووردية تانية على نفس الموقع بتبدأ بعد ١٥ دقيقة:
+  // المسافتين متساويتين والنافذتين مفتوحتين، فالسيرفر لازم يحوّل للمراجعة بدل ما يحسم لوحده.
+  const worker = await makeWorker(`${RUN}71`, {
+    start: hhmmOffset(-15),
+    secondShiftStart: hhmmOffset(15),
+  });
+  // هامش التعادل من الإعدادات: ٣٠ دقيقة (فرق الثواني بين الورديتين جوه الهامش).
+  const tuned = await put("/v1/settings/attendance.nearest_shift_tie_minutes", { value: 30 }, await ops());
+  assert.equal(tuned.status, 200, `ضبط هامش التعادل فشل: ${tuned.status} ${await tuned.clone().text()}`);
+
+  const res = await post("/v1/attendance/check-in", {
+    lat: worker.lat, lng: worker.lng, accuracy_m: 15, captured_at: isoUtc(),
+  }, { authorization: `Bearer ${worker.token}` });
+  assert.equal(res.status, 201, `البصمة فشلت: ${res.status} ${JSON.stringify(await res.clone().json().catch(() => null))}`);
+  const body = await res.json();
+  assert.equal(body.needs_review, true, `تعادل ورديتين لازم مراجعة: ${JSON.stringify(body)}`);
+  assert.match(body.review_reason ?? "", /مش قادر يحسم/, `سبب المراجعة: ${body.review_reason}`);
+  assert.equal(body.counts_as_paid_day, false, "يوم المراجعة مش مدفوع");
+});
+
+test("مانع ٢: بصمة يوم الراحة في المراجعة مالهاش أثر لحد الاعتماد", async () => {
+  const worker = await makeWorker(`${RUN}72`);
+  const emp = { authorization: `Bearer ${worker.token}` };
+  const day = today();
+
+  const created = await post("/v1/leaves", { date: day }, emp);
+  assert.equal(created.status, 201, `طلب الراحة فشل: ${created.status}`);
+  const leave = await created.json();
+  const approvedLeave = await post(`/v1/leaves/${leave.id}/approve`, {}, await ops());
+  assert.equal(approvedLeave.status, 200, `اعتماد الراحة فشل: ${approvedLeave.status}`);
+
+  const before = await restDayState(worker.employee.id, day);
+  assert.equal(before.day?.status, "approved", `الراحة قبل البصمة: ${before.day?.status}`);
+  assert.equal(before.substitutes.length, 0, "مفيش رصيد بديل قبل البصمة");
+
+  // أوفلاين = مراجعة، على يوم الراحة بالظبط.
+  const checkIn = await post("/v1/attendance/check-in", {
+    lat: worker.lat, lng: worker.lng, accuracy_m: 15, captured_at: isoUtc(), offline: true,
+  }, emp);
+  assert.equal(checkIn.status, 201, `البصمة فشلت: ${checkIn.status}`);
+  const attendance = await checkIn.json();
+  assert.equal(attendance.needs_review, true, "أوفلاين = مراجعة");
+
+  const during = await restDayState(worker.employee.id, day);
+  assert.equal(during.day?.status, "approved", `الراحة اتغيرت قبل الاعتماد: ${during.day?.status}`);
+  assert.equal(during.substitutes.length, 0, "مفيش رصيد بديل قبل الاعتماد");
+
+  const approved = await post(`/v1/attendance/${attendance.id}/review/approve`, {}, await ops());
+  assert.equal(approved.status, 200, `اعتماد المراجعة فشل: ${approved.status}`);
+  const after = await restDayState(worker.employee.id, day);
+  assert.equal(after.day?.status, "attended", `بعد الاعتماد: ${after.day?.status}`);
+  assert.equal(after.substitutes.length, 1, `الرصيد البديل بعد الاعتماد: ${after.substitutes.length}`);
+});
+
+test("مانع ٢: رفض بصمة يوم الراحة بيرجّع الراحة ويمنع الرصيد البديل", async () => {
+  const worker = await makeWorker(`${RUN}73`);
+  const emp = { authorization: `Bearer ${worker.token}` };
+  const day = today();
+
+  const leave = await (await post("/v1/leaves", { date: day }, emp)).json();
+  await post(`/v1/leaves/${leave.id}/approve`, {}, await ops());
+
+  const attendance = await (await post("/v1/attendance/check-in", {
+    lat: worker.lat, lng: worker.lng, accuracy_m: 15, captured_at: isoUtc(), offline: true,
+  }, emp)).json();
+
+  const rejected = await post(`/v1/attendance/${attendance.id}/review/reject`, { reason: "بصمة أوفلاين" }, await ops());
+  assert.equal(rejected.status, 200, `الرفض فشل: ${rejected.status}`);
+
+  const state = await restDayState(worker.employee.id, day);
+  assert.equal(state.day?.status, "approved", `الراحة بعد الرفض: ${state.day?.status}`);
+  assert.equal(state.substitutes.length, 0, `رصيد بديل اتعمل بعد الرفض: ${state.substitutes.length}`);
+});
+
+test("مانع ٤: تعديل وقت البصمة بيعيد حساب التأخير", async () => {
+  const worker = await makeWorker(`${RUN}74`, { start: hhmmOffset(-20) });
+  const emp = { authorization: `Bearer ${worker.token}` };
+  const day = today();
+
+  const attendance = await (await post("/v1/attendance/check-in", {
+    lat: worker.lat, lng: worker.lng, accuracy_m: 15, captured_at: isoUtc(), offline: true,
+  }, emp)).json();
+  assert.equal(attendance.needs_review, true, "أوفلاين = مراجعة");
+  const beforeDay = await (await get(`/v1/attendance/day?employee_id=${worker.employee.id}&date=${day}`, await ops())).json();
+  assert.ok(beforeDay.late_minutes > 0, `التأخير قبل التعديل: ${beforeDay.late_minutes}`);
+
+  // ops بيعدّل الوقت ليكون في موعد الوردية بالظبط.
+  const onTime = new Date(`${day}T${worker.shifts[0].start_time}:00+02:00`).toISOString().replace(/\.\d+Z$/, "Z");
+  const edited = await post(`/v1/attendance/${attendance.id}/review/edit`, { check_in_at: onTime, reason: "تعديل الوقت" }, await ops());
+  assert.equal(edited.status, 200, `التعديل فشل: ${edited.status} ${await edited.clone().text()}`);
+
+  const afterDay = await (await get(`/v1/attendance/day?employee_id=${worker.employee.id}&date=${day}`, await ops())).json();
+  assert.equal(afterDay.late_minutes, 0, `التأخير بعد التعديل: ${afterDay.late_minutes}`);
+  assert.equal(afterDay.status, "present", `حالة اليوم بعد التعديل: ${afterDay.status}`);
+  assert.equal(afterDay.review_status, "edited", `حالة المراجعة: ${afterDay.review_status}`);
+  assert.ok(afterDay.original, "القيمة الأصلية لازم تكون محفوظة");
+});
+
+test("مانع ٥: اعتماد المشرف ثم ops بينفّذ نفس المراجعة المباشرة (تعديل + أصل محفوظ)", async () => {
+  // مشرف عام على موظف، من غير مفتاح تجاوز → قراره بيروح طلب.
+  const supervisorWorker = await makeWorker(`${RUN}75`);
+  const target = await makeWorker(`${RUN}76`, { supervisorId: supervisorWorker.employee.id });
+  // الجلسة النشطة واحدة لكل حساب: توكن ops اللي فوق اتلغى بدخول تاني، فبنجيب واحد جديد.
+  const admin = await ops();
+  const userRes = await post("/v1/users", {
+    mobile: `0100008${RUN}75`, role_code: "gs", password: PASSWORD, employee_id: supervisorWorker.employee.id,
+  }, admin);
+  assert.equal(userRes.status, 201, `إنشاء مشرف فشل: ${userRes.status}`);
+  const first = await (await post("/v1/auth/login", {
+    mobile: `0100008${RUN}75`, password: PASSWORD, device_fingerprint: `device-gs-${RUN}75`,
+  })).json();
+  await post("/v1/auth/password", { current_password: PASSWORD, new_password: "Gs-Block-2026!" },
+    { authorization: `Bearer ${first.token}` });
+  const gsLogin = await (await post("/v1/auth/login", {
+    mobile: `0100008${RUN}75`, password: "Gs-Block-2026!", device_fingerprint: `device-gs-${RUN}75`,
+  })).json();
+  assert.ok(gsLogin.token, `دخول المشرف فشل: ${JSON.stringify(gsLogin)}`);
+  const gs = { authorization: `Bearer ${gsLogin.token}` };
+  const gsMe = await get("/v1/me/permissions", gs);
+  assert.equal(gsMe.status, 200, `توكن المشرف مش شغال: ${gsMe.status}`);
+
+  const day = today();
+  const attendance = await (await post("/v1/attendance/check-in", {
+    lat: target.lat, lng: target.lng, accuracy_m: 15, captured_at: isoUtc(), offline: true,
+  }, { authorization: `Bearer ${target.token}` })).json();
+  assert.equal(attendance.needs_review, true, "أوفلاين = مراجعة");
+
+  const onTime = new Date(`${day}T${target.shifts[0].start_time}:00+02:00`).toISOString().replace(/\.\d+Z$/, "Z");
+  const gsEdit = await post(`/v1/attendance/${attendance.id}/review/edit`, { check_in_at: onTime, reason: "تعديل المشرف" }, gs);
+  assert.equal(gsEdit.status, 202, `قرار المشرف لازم ٢٠٢: ${gsEdit.status} ${await gsEdit.clone().text()}`);
+  const pending = await gsEdit.json();
+  assert.equal(pending.status, "pending_approval", `حالة قرار المشرف: ${pending.status}`);
+
+  // قبل الاعتماد: البصمة لسه في المراجعة.
+  const beforeDay = await (await get(`/v1/attendance/day?employee_id=${target.employee.id}&date=${day}`, await ops())).json();
+  assert.equal(beforeDay.review_status, "pending", `قبل الاعتماد: ${beforeDay.review_status}`);
+
+  const approved = await post(`/v1/approvals/${pending.request_ids[0]}/approve`, {}, await ops());
+  assert.equal(approved.status, 200, `اعتماد ops فشل: ${approved.status} ${await approved.clone().text()}`);
+
+  const afterDay = await (await get(`/v1/attendance/day?employee_id=${target.employee.id}&date=${day}`, await ops())).json();
+  assert.equal(afterDay.review_status, "edited", `بعد الاعتماد: ${afterDay.review_status}`);
+  assert.equal(afterDay.late_minutes, 0, `التأخير بعد اعتماد التعديل: ${afterDay.late_minutes}`);
+  assert.equal(afterDay.status, "present", `حالة اليوم بعد الاعتماد: ${afterDay.status}`);
+  assert.ok(afterDay.original, "الأصل محفوظ في مسار الموافقة زي المسار المباشر");
+  assert.equal(afterDay.original.check_in_at, beforeDay.check_in_at, "الأصل هو وقت البصمة قبل التعديل");
+});
+
+test("مانع ٨: اليوم الثابت في الملف يمنع الطلب حتى لو الإعداد اتغيّر", async () => {
+  const worker = await makeWorker(`${RUN}77`, { weeklyOffDay: 5 });
+  const emp = { authorization: `Bearer ${worker.token}` };
+  const headers = await ops();
+
+  const flipped = await put("/v1/settings/leave.require_request_when_fixed", { value: true }, headers);
+  assert.equal(flipped.status, 200, `تغيير الإعداد فشل: ${flipped.status} ${await flipped.clone().text()}`);
+
+  const blocked = await post("/v1/leaves", { date: today() }, emp);
+  assert.equal(blocked.status, 409, `صاحب اليوم الثابت لازم ٤٠٩: ${blocked.status}`);
+});

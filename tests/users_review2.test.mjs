@@ -399,4 +399,11 @@ test("تعبئة بصمة الموبايل: كل حساب بياخد بصمة و
   assert.deepEqual(body.failed, [], `صفوف فشلت: ${JSON.stringify(body.failed)}`);
   assert.ok(body.filled >= 1, `مفيش صفوف اتعبت (${JSON.stringify(body)})`);
   assert.equal(body.remaining_without_hash, 0, "لسه فيه حسابات من غير بصمة");
+
+  // فحص القبول: كل حساب موجود بيتلاقى برقمه بعد التشفير.
+  const verify = await post("/v1/admin/verify-mobile-index", {}, { "x-migrate-token": MIGRATE });
+  assert.equal(verify.status, 200);
+  const result = await verify.json();
+  assert.ok(result.total >= 1, `عدد الحسابات ${result.total}`);
+  assert.equal(result.ok, result.total, `فشل: ${JSON.stringify(result.failed)}`);
 });

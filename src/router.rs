@@ -90,7 +90,7 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
     let allowed: &[&str] = match path.as_str() {
         "/" | "/v1/health" => &["GET"],
         "/v1/admin/migrate" | "/v1/admin/db-check" | "/v1/admin/hash-bench" | "/v1/admin/hash-selftest" | "/v1/admin/crypto-bench"
-        | "/v1/admin/backfill-mobile-index" => &["POST"],
+        | "/v1/admin/backfill-mobile-index" | "/v1/admin/verify-mobile-index" => &["POST"],
         "/v1/bootstrap"
         | "/v1/auth/login"
         | "/v1/auth/logout"
@@ -121,6 +121,9 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         "/v1/admin/crypto-bench" => crate::parts::security::routes::crypto_bench(req, env, cfg).await,
         "/v1/admin/backfill-mobile-index" => {
             crate::parts::security::routes::backfill_mobile_index(&req, env).await
+        }
+        "/v1/admin/verify-mobile-index" => {
+            crate::parts::security::routes::verify_mobile_index(&req, env).await
         }
         "/v1/bootstrap" => crate::parts::security::routes::bootstrap(req, env, cfg).await,
         "/v1/auth/login" => crate::parts::security::routes::login(req, env, cfg).await,

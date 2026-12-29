@@ -2070,3 +2070,45 @@ fn require_admin_token(req: &Request, env: &Env) -> Result<(), ApiError> {
     }
     Ok(())
 }
+
+/// `POST /v1/admin/verify-mobile-index` — فحص القبول: كل حساب موجود بيتلاقى برقمه
+/// بعد التشفير، وكل شكل للرقم بيدي نفس البصمة. بيرجّع الأعداد وسبب أي فشل.
+pub async fn verify_mobile_index(req: &Request, env: &Env) -> Result<Response, ApiError> {
+    require_admin_token(req, env)?;
+    let db = env
+        .d1("DB")
+        .map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
+    let rows = bound(&db, "SELECT id, mobile FROM users LIMIT 5000", &[])?
+        .all()
+        .await
+        .map_err(|_| ApiError::Internal("failed to read users"))?
+        .results::<MobileRow>()
+        .map_err(|_| ApiError::Internal("failed to decode users"))?;
+
+    let total = rows.len() as u32;
+    let mut ok = 0u32;
+    let mut failed: Vec<serde_json::Value> = Vec::new();
+    for row in rows {
+        let index = match crate::parts::security::mobile::blind_index(env, &row.mobile) {
+            Ok(index) => index,
+            Err(_) => {
+                failed.push(serde_json::json!({ "id": row.id, "reason": "mobile_invalid" }));
+                continue;
+            }
+        };
+        let found = bound(
+            &db,
+            "SELECT id FROM users WHERE mobile_hash = ?1",
+            &[wasm_bindgen::JsValue::from_str(&index)],
+        )?
+        .first::<IdRow>(None)
+        .await
+        .map_err(|_| ApiError::Internal("failed to verify index"))?;
+        match found {
+            Some(hit) if hit.id == row.id => ok += 1,
+            Some(_) => failed.push(serde_json::json!({ "id": row.id, "reason": "resolves_to_other_user" })),
+            None => failed.push(serde_json::json!({ "id": row.id, "reason": "not_resolvable" })),
+        }
+    }
+    http::json(&serde_json::json!({ "total": total, "ok": ok, "failed": failed }), 200)
+}

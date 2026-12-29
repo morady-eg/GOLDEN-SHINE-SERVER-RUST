@@ -554,6 +554,10 @@ pub async fn set_group_sites(mut req: Request, env: &Env, group_id: &str) -> Res
     }
 
     // موقع في مجموعة واحدة: أي موقع تابع لمجموعة تانية = 409.
+    #[derive(Deserialize)]
+    struct GroupOfRow {
+        group_id: String,
+    }
     for site in &body.site_ids {
         let other = bound(
             &db,
@@ -563,7 +567,7 @@ pub async fn set_group_sites(mut req: Request, env: &Env, group_id: &str) -> Res
                 wasm_bindgen::JsValue::from_str(group_id),
             ],
         )?
-        .first::<GroupMemberRow>(None)
+        .first::<GroupOfRow>(None)
         .await
         .map_err(|_| ApiError::Internal("failed to read group membership"))?;
         if other.is_some() {

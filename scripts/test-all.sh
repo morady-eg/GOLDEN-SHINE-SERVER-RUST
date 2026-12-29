@@ -54,9 +54,9 @@ wipe_state() {
 }
 
 # بيتأكد إن القاعدة فاضية فعلًا قبل أي مرحلة. لو الجدول لسه مش موجود = فاضية.
-assert_empty_db() { # $1=port (السيرفر لازم يكون شغال)
+assert_empty_db() { # $1=port (السيرفر لازم يكون شغال) $2=config
   local count
-  count=$(npx wrangler d1 execute gs-payroll-local --local --json \
+  count=$(npx wrangler d1 execute gs-payroll-local --local -c "${2:-wrangler.test.toml}" --json \
     --command "SELECT count(*) AS c FROM users" 2>/dev/null \
     | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
   if [ -z "$count" ]; then
@@ -297,11 +297,11 @@ say "٦) اختبار الإنتاج: الهيدر بيتجاهل"
 wipe_state || { note "المسح فشل: مجلد الحالة لسه موجود بعد ٢٠ محاولة"; exit 1; }
 start_server wrangler.prod.toml "$PROD_PORT" /tmp/server-prod.log
 wait_health "$PROD_PORT" 60 /tmp/server-prod.log || { note "سيرفر الإنتاج ما ردّش"; exit 1; }
-assert_empty_db "$PROD_PORT" || { note "قاعدة الإنتاج مش فاضية — وقفت"; exit 1; }
+assert_empty_db "$PROD_PORT" wrangler.prod.toml || { note "قاعدة الإنتاج مش فاضية — وقفت"; exit 1; }
 PROD_BASE_URL="http://127.0.0.1:$PROD_PORT" run_suite "إنتاج" tests/fault_production.test.mjs || true
 
 # جهاز pending واحد اتعمد مرتين في نفس اللحظة: لازم سطر تدقيق واحد بس.
-prodapproved=$(npx wrangler d1 execute gs-payroll-local --local --json \
+prodapproved=$(npx wrangler d1 execute golden-shine-hr-production --local -c wrangler.prod.toml --json \
   --command "SELECT count(*) AS c FROM audit_log WHERE action = 'device.approved'" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
 note "سطور تدقيق الاعتماد في قاعدة الإنتاج: ${prodapproved:-?} (المطلوب 1)"
 [ "${prodapproved:-0}" = "1" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES

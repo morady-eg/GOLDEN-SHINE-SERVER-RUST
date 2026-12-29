@@ -30,7 +30,7 @@ pub(crate) fn bound(db: &worker::D1Database, sql: &str, values: &[wasm_bindgen::
 /// والهيدر ما بيتقراش أصلاً: مش إن القيمة بتتفحص وبتتجاهل، لكن مفيش كود بيقرا الهيدر.
 /// وحتى في بناء الاختبار، أي بيئة اسمها `production` بتتجاهله.
 #[cfg(feature = "fault-injection")]
-fn fault(req: &Request, cfg: &Config, name: &str) -> Result<bool, ApiError> {
+pub(crate) fn fault(req: &Request, cfg: &Config, name: &str) -> Result<bool, ApiError> {
     if cfg.environment == "production" {
         return Ok(false);
     }
@@ -56,7 +56,7 @@ fn fault(req: &Request, cfg: &Config, name: &str) -> Result<bool, ApiError> {
 }
 
 #[cfg(not(feature = "fault-injection"))]
-fn fault(_req: &Request, _cfg: &Config, _name: &str) -> Result<bool, ApiError> {
+pub(crate) fn fault(_req: &Request, _cfg: &Config, _name: &str) -> Result<bool, ApiError> {
     Ok(false)
 }
 

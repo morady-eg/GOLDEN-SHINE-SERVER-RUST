@@ -51,7 +51,7 @@ struct CountRow {
 }
 
 /// `POST /v1/employees` — إنشاء موظف بكود مولَّد على السيرفر.
-pub async fn create_employee(mut req: Request, env: &Env, _cfg: &Config) -> Result<Response, ApiError> {
+pub async fn create_employee(mut req: Request, env: &Env, cfg: &Config) -> Result<Response, ApiError> {
     let actor = require(&req, env, "employees.create").await?;
     let body: CreateBody = req
         .json()
@@ -80,6 +80,9 @@ pub async fn create_employee(mut req: Request, env: &Env, _cfg: &Config) -> Resu
         if !(0..=6).contains(&day) {
             return Err(ApiError::Validation("يوم الراحة لازم يكون من ٠ لـ٦"));
         }
+    }
+    if !valid_date(&body.hired_at) {
+        return Err(ApiError::Validation("تاريخ التعيين غير صحيح"));
     }
 
     let db = env
@@ -133,16 +136,24 @@ pub async fn create_employee(mut req: Request, env: &Env, _cfg: &Config) -> Resu
         return Err(ApiError::Conflict("الموبايل أو الرقم القومي مستخدم بالفعل"));
     }
 
-    // ٥) الكود: توليد وحجز ذري (مستحيل يتكرر مع طلب متزامن).
-    let code = super::code::reserve(&db).await?;
-
-    let employee_id = crate::parts::security::session::uuid_like()?;
+    // ٥) الكود بيتحجز **جوه** نفس معاملة الإنشاء: لو أي خطوة بعديه فشلت، الحجز
+    // بيرجع معاها (مفيش كود محجوز من غير موظف). تعارض الكود = إعادة المحاولة.
     let mobile_encrypted = field_crypto::encrypt(env, &mobile_normalized)?;
     let national_encrypted = field_crypto::encrypt(env, &national)?;
 
-    run_batch_n(
+    let mut code = String::new();
+    let mut employee_id = String::new();
+    let mut created = false;
+    for _ in 0..8 {
+        code = super::code::candidate()?;
+        employee_id = crate::parts::security::session::uuid_like()?;
+        let result = run_batch_n(
         &db,
         vec![
+            (
+                "INSERT INTO employee_code_reservations (code) VALUES (?1)",
+                vec![wasm_bindgen::JsValue::from_str(&code)],
+            ),
             (
                 "INSERT INTO employees (id, code, name_ar, job_id, department, site_id, shift_id,
                                         supervisor_id, weekly_off_day, status, hired_at,
@@ -178,6 +189,10 @@ pub async fn create_employee(mut req: Request, env: &Env, _cfg: &Config) -> Resu
                     wasm_bindgen::JsValue::from_str(&actor.id),
                 ],
             ),
+            if crate::parts::security::routes::fault(&req, cfg, "employee_tx")? {
+                // عطل محقون: الجملة دي بتفشل، فالمعاملة كلها بترجع — والحجز معاها.
+                ("INSERT INTO audit_log (actor_user_id) VALUES (NULL)", Vec::new())
+            } else {
             (
                 "INSERT INTO audit_log (actor_user_id, actor_role, action, entity_type, entity_id, old_value, new_value)
                  SELECT ?1, ?2, 'employee.create', 'employee', ?3, 'none', 'created'
@@ -187,11 +202,22 @@ pub async fn create_employee(mut req: Request, env: &Env, _cfg: &Config) -> Resu
                     wasm_bindgen::JsValue::from_str(&actor.role_code),
                     wasm_bindgen::JsValue::from_str(&employee_id),
                 ],
-            ),
+            )
+            },
         ],
     )
-    .await
-    .map_err(|_| ApiError::Internal("failed to create employee"))?;
+    .await;
+        if result.is_ok() {
+            created = true;
+            break;
+        }
+        if !reservation_taken(&db, &code).await? {
+            return Err(ApiError::Internal("failed to create employee"));
+        }
+    }
+    if !created {
+        return Err(ApiError::Internal("failed to allocate employee code"));
+    }
 
     http::json(
         &CreatedEmployee {
@@ -522,9 +548,9 @@ pub async fn patch_employee(mut req: Request, env: &Env, id: &str) -> Result<Res
             name_ar = coalesce(?1, name_ar),
             job_id = coalesce(?2, job_id),
             department = coalesce(?3, department),
-            site_id = CASE WHEN ?4 IS NULL THEN site_id ELSE ?4 END,
+            site_id = CASE WHEN ?10 = 1 THEN ?4 ELSE site_id END,
             shift_id = coalesce(?5, shift_id),
-            supervisor_id = CASE WHEN ?6 IS NULL THEN supervisor_id ELSE ?6 END,
+            supervisor_id = CASE WHEN ?11 = 1 THEN ?6 ELSE supervisor_id END,
             weekly_off_day = CASE WHEN ?7 IS NULL THEN weekly_off_day ELSE ?7 END,
             hired_at = coalesce(?8, hired_at),
             updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
@@ -542,6 +568,8 @@ pub async fn patch_employee(mut req: Request, env: &Env, id: &str) -> Result<Res
             },
             opt(&body.hired_at),
             wasm_bindgen::JsValue::from_str(&current.id),
+            wasm_bindgen::JsValue::from_f64(if body.site_id.is_some() { 1.0 } else { 0.0 }),
+            wasm_bindgen::JsValue::from_f64(if body.supervisor_id.is_some() { 1.0 } else { 0.0 }),
         ],
     ));
 
@@ -1350,6 +1378,11 @@ pub async fn import_employees(mut req: Request, env: &Env) -> Result<Response, A
                 ok = false;
             }
         }
+        // نفس قواعد الـtrigger: التاريخ الغلط بيتكشف هنا، مش بعد حجز الأكواد.
+        if !valid_date(&row.hired_at) {
+            errors.push(ImportError { row: row_number, field: "hired_at".into(), reason: "تاريخ التعيين غير صحيح".into() });
+            ok = false;
+        }
 
         // التكرار مع الموجود في القاعدة (على البصمة).
         if let (Some(mobile_index), Some(national_index)) = (mobile_index.as_deref(), national_index.as_deref()) {
@@ -1408,17 +1441,31 @@ pub async fn import_employees(mut req: Request, env: &Env) -> Result<Response, A
         );
     }
 
-    // الحجز الأول (كل كود محجوز للأبد)، وبعدين الكتابة في معاملة واحدة.
+    // الحجز والكتابة في **معاملة واحدة**: لو أي صف فشل، كل الحجوزات بترجع معاه.
     let mut statements: Vec<(&str, Vec<wasm_bindgen::JsValue>)> = Vec::new();
     let mut created: Vec<serde_json::Value> = Vec::new();
     let mut codes: Vec<String> = Vec::new();
     for row in &prepared {
-        let code = super::code::reserve(&db).await?;
+        let code = super::code::candidate()?;
         let employee_id = crate::parts::security::session::uuid_like()?;
+        statements.push((
+            "INSERT INTO employee_code_reservations (code) VALUES (?1)",
+            vec![wasm_bindgen::JsValue::from_str(&code)],
+        ));
         let mobile_encrypted = field_crypto::encrypt(env, &row.mobile)?;
         let national_encrypted = field_crypto::encrypt(env, &row.national_id)?;
         codes.push(code.clone());
         created.push(serde_json::json!({ "id": employee_id, "code": code, "name_ar": row.name_ar }));
+        statements.push((
+            "INSERT INTO employee_status_history (id, employee_id, status, effective_at, changed_by_user_id)
+             SELECT ?1, ?2, 'active', ?3, ?4 WHERE EXISTS (SELECT 1 FROM employees WHERE id = ?2)",
+            vec![
+                wasm_bindgen::JsValue::from_str(&crate::parts::security::session::uuid_like()?),
+                wasm_bindgen::JsValue::from_str(&employee_id),
+                wasm_bindgen::JsValue::from_str(&row.hired_at),
+                wasm_bindgen::JsValue::from_str(&actor.id),
+            ],
+        ));
         statements.push((
             "INSERT INTO employees (id, code, name_ar, job_id, department, site_id, shift_id,
                                     supervisor_id, weekly_off_day, status, hired_at,
@@ -1494,4 +1541,37 @@ async fn resolve(db: &worker::D1Database, table: &str, value: &str) -> Result<Op
 struct ResolvedRow {
     id: String,
     department: String,
+}
+
+/// هل الكود محجوز؟ بيحدد لو فشل المعاملة سببه تعارض كود (نعيد المحاولة) أو خطأ حقيقي.
+async fn reservation_taken(db: &worker::D1Database, code: &str) -> Result<bool, ApiError> {
+    let row = bound(
+        db,
+        "SELECT count(*) AS c FROM employee_code_reservations WHERE code = ?1",
+        &[wasm_bindgen::JsValue::from_str(code)],
+    )?
+    .first::<CountRow>(None)
+    .await
+    .map_err(|_| ApiError::Internal("failed to check code reservation"))?;
+    Ok(row.map(|value| value.c).unwrap_or(0) > 0)
+}
+
+/// تحقق من التاريخ بنفس قواعد الـtrigger: `YYYY-MM-DD`، أو تاريخ + وقت كامل.
+pub fn valid_date(text: &str) -> bool {
+    let text = text.trim();
+    let date_part = &text[..text.len().min(10)];
+    let bytes = date_part.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return false;
+    }
+    let year: i32 = match date_part[0..4].parse() { Ok(value) => value, Err(_) => return false };
+    let month: u32 = match date_part[5..7].parse() { Ok(value) => value, Err(_) => return false };
+    let day: u32 = match date_part[8..10].parse() { Ok(value) => value, Err(_) => return false };
+    if !(1900..=2200).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return false;
+    }
+    if text.len() == 10 {
+        return true;
+    }
+    text.len() >= 16 && text.as_bytes()[10] == b'T' && text.as_bytes()[13] == b':'
 }

@@ -79,3 +79,13 @@ test("بند ١٣: إعادة نفس الملف 422 (تكرار مع الموج�
   const body = await res.json();
   assert.ok(body.errors.length >= 6, `عدد الأخطاء ${body.errors.length}`);
 });
+
+test("بند ١٣: تاريخ غلط بيتكشف في الفحص الجاف قبل أي حجز", async () => {
+  const token = await opsToken();
+  const payload = await fixture();
+  const bad = { dry_run: true, rows: [{ ...payload.rows[0], mobile: "01000005099", national_id: "29001011235099", hired_at: "31-12-2026" }] };
+  const res = await post("/v1/employees/import", bad, { authorization: `Bearer ${token}` });
+  assert.equal(res.status, 422, `لازم 422: ${res.status}`);
+  const body = await res.json();
+  assert.ok(body.errors.some((error) => error.field === "hired_at"), `مفيش خطأ تاريخ: ${JSON.stringify(body.errors)}`);
+});

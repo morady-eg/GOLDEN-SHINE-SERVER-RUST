@@ -106,3 +106,35 @@ test("بند ٥: الموظف بيشوف ملفه بس ومن غير مرتب، 
   const other = await get(`/v1/employees/${second.id}`, { authorization: `Bearer ${employeeToken}` });
   assert.equal(other.status, 403, `موظف تاني لازم 403: ${other.status}`);
 });
+
+test("بند ٥: المشرف العام بيشوف تابعيه بس، وغير التابع 403", async () => {
+  const token = await opsToken();
+  const headers = { authorization: `Bearer ${token}` };
+  const supervisor = await (await post("/v1/employees", employeeBody("2010"), headers)).json();
+  const subordinate = await (await post("/v1/employees", employeeBody("2011", { supervisor_id: supervisor.id }), headers)).json();
+  const stranger = await (await post("/v1/employees", employeeBody("2012"), headers)).json();
+
+  await post("/v1/users", {
+    mobile: "01000002010", role_code: "gs", password: PASSWORD, employee_id: supervisor.id,
+  }, headers);
+  const gsLogin = await post("/v1/auth/login", {
+    mobile: "01000002010", password: PASSWORD, device_fingerprint: "device-gs-scope-0001",
+  });
+  assert.equal(gsLogin.status, 200, `دخول gs فشل: ${gsLogin.status}`);
+  const tempToken = (await gsLogin.json()).token;
+  const rotated = await post("/v1/auth/password",
+    { current_password: PASSWORD, new_password: "Gs-Pass-2026!" }, { authorization: `Bearer ${tempToken}` });
+  assert.equal(rotated.status, 200, `تغيير كلمة gs فشل: ${rotated.status}`);
+  const gsToken = (await (await post("/v1/auth/login", {
+    mobile: "01000002010", password: "Gs-Pass-2026!", device_fingerprint: "device-gs-scope-0001",
+  })).json()).token;
+
+  const own = await get(`/v1/employees/${subordinate.id}`, { authorization: `Bearer ${gsToken}` });
+  assert.equal(own.status, 200, `gs لازم يشوف تابعه: ${own.status}`);
+  const ownBody = await own.json();
+  assert.equal(ownBody.mobile, undefined, "gs ممنوع يشوف الموبايل");
+  assert.equal(ownBody.national_id, undefined, "gs ممنوع يشوف الرقم القومي");
+
+  const other = await get(`/v1/employees/${stranger.id}`, { authorization: `Bearer ${gsToken}` });
+  assert.equal(other.status, 403, `غير التابع لازم 403: ${other.status}`);
+});

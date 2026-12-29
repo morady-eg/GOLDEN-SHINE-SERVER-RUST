@@ -117,3 +117,21 @@ test("بند ٨: المرتب بيسري من أول الشهر اللي بعد�
     { basic_piasters: 900000 }, { authorization: `Bearer ${employeeToken}` });
   assert.equal(forbidden.status, 403, `الموظف لازم يترفض: ${forbidden.status}`);
 });
+
+test("بند ٦: PATCH بيقدر يفضّي المشرف والموقع (NULL فعلي)", async () => {
+  const token = await opsToken();
+  const headers = { authorization: `Bearer ${token}` };
+  const supervisor = await makeEmployee(token, "3010");
+  const employee = await makeEmployee(token, "3011", { supervisor_id: supervisor.id, site_id: SITE });
+
+  const before = await (await fetch(`${BASE}/v1/employees/${employee.id}`, { headers })).json();
+  assert.equal(before.supervisor_id, supervisor.id);
+  assert.equal(before.site_id, SITE);
+
+  const cleared = await patch(`/v1/employees/${employee.id}`, { supervisor_id: "", site_id: "" }, headers);
+  assert.equal(cleared.status, 200, `التفريغ فشل: ${cleared.status}`);
+
+  const after = await (await fetch(`${BASE}/v1/employees/${employee.id}`, { headers })).json();
+  assert.equal(after.supervisor_id, null, `المشرف لسه ${after.supervisor_id}`);
+  assert.equal(after.site_id, null, `الموقع لسه ${after.site_id}`);
+});

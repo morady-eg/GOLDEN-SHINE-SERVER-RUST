@@ -361,6 +361,21 @@ run_suite "ملف الموظف" tests/employees_profile.test.mjs || true
 run_suite "تعديل الموظف" tests/employees_edit.test.mjs || true
 run_suite "وسائط وحذف الموظف" tests/employees_media_delete.test.mjs || true
 run_suite "استيراد الموظفين" tests/employees_import.test.mjs || true
+# فشل محقون جوه معاملة الإنشاء: الحجز لازم يرجع معاه (مفيش كود محجوز من غير موظف).
+res_before=$(npx wrangler d1 execute gs-payroll-local --local --json \
+  --command "SELECT count(*) AS c FROM employee_code_reservations" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+fault_code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "authorization: Bearer $(curl -s -X POST -H 'content-type: application/json' -d '{"mobile":"01000000001","password":"Staging-Pass-1","device_fingerprint":"device-ops-0000000000"}' http://127.0.0.1:$PORT/v1/auth/login | grep -oE '"token": ?"[^"]+"' | cut -d'"' -f4)" \
+  -H 'content-type: application/json' -H 'x-fault: employee_tx' \
+  -d '{"name_ar":"موظف عطل","mobile":"01000007777","national_id":"29001011237777","job_id":"11111111-1111-4111-8111-111111111111","shift_id":"33333333-3333-4333-8333-333333333333","hired_at":"2026-12-01"}' \
+  http://127.0.0.1:$PORT/v1/employees)
+res_after=$(npx wrangler d1 execute gs-payroll-local --local --json \
+  --command "SELECT count(*) AS c FROM employee_code_reservations" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+note "إنشاء بعطل محقون رجّع ${fault_code:-?}، والحجوزات قبل ${res_before:-?} وبعد ${res_after:-?} (المطلوب متساويين)"
+[ "${fault_code:-0}" = "500" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- العطل المحقون في الإنشاء ما رجعش 500"; }
+[ "${res_before:-x}" = "${res_after:-y}" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- فيه حجز كود يتيم بعد فشل الإنشاء"; }
+
 codes=$(npx wrangler d1 execute gs-payroll-local --local --json \
   --command "SELECT count(*) AS c FROM (SELECT code FROM employees GROUP BY code HAVING count(*) > 1)" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
 note "أكواد مكررة بين الموظفين: ${codes:-?} (المطلوب 0)"

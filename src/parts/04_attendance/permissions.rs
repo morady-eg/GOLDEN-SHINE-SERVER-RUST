@@ -71,7 +71,7 @@ pub async fn list_permissions(req: &Request, env: &Env) -> Result<Response, ApiE
 struct RoleRow {
     id: String,
     code: String,
-    name_ar: String,
+    label_ar: String,
     rank: i64,
 }
 
@@ -86,7 +86,7 @@ pub async fn list_roles(req: &Request, env: &Env) -> Result<Response, ApiError> 
     let db = db(env)?;
     let roles = bound(
         &db,
-        "SELECT id, code, name_ar, rank FROM roles ORDER BY rank",
+        "SELECT id, code, label_ar, rank FROM roles ORDER BY rank",
         &[],
     )?
     .all()
@@ -110,7 +110,7 @@ pub async fn list_roles(req: &Request, env: &Env) -> Result<Response, ApiError> 
         out.push(serde_json::json!({
             "id": role.id,
             "code": role.code,
-            "name_ar": role.name_ar,
+            "label_ar": role.label_ar,
             "rank": role.rank,
             "permissions": keys.into_iter().map(|row| row.permission_key).collect::<Vec<_>>(),
         }));
@@ -142,7 +142,7 @@ pub async fn set_role_permissions(mut req: Request, env: &Env, code: &str) -> Re
     let db = db(env)?;
     let role = bound(
         &db,
-        "SELECT id, code, name_ar, rank FROM roles WHERE code = ?1",
+        "SELECT id, code, label_ar, rank FROM roles WHERE code = ?1",
         &[wasm_bindgen::JsValue::from_str(code)],
     )?
     .first::<RoleRow>(None)

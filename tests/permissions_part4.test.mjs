@@ -71,7 +71,7 @@ test("بند ١: كتالوج المفاتيح — مدير التشغيل بس"
   const gsView = await get("/v1/permissions", { authorization: `Bearer ${gsToken}` });
   assert.equal(gsView.status, 403, `المشرف مايشوفش الكتالوج — لازم ٤٠٣: ${gsView.status}`);
 
-  const gsEdit = await put("/v1/roles/gs/permissions", { grant: ["reports.attendance"] }, { authorization: `Bearer ${gsToken}` });
+  const gsEdit = await put("/v1/roles/gs/permissions", { grant: ["employees.create"] }, { authorization: `Bearer ${gsToken}` });
   assert.equal(gsEdit.status, 403, `المشرف مايعدّلش — لازم ٤٠٣: ${gsEdit.status}`);
 });
 
@@ -99,17 +99,17 @@ test("بند ١: المنح للدور بيوصل للمشرف فعليًا وا
   const gsHeaders = { authorization: `Bearer ${gsToken}` };
 
   const before = await (await get("/v1/me/permissions", gsHeaders)).json();
-  assert.ok(!before.permissions.includes("reports.attendance"), `قبل المنح: ${before.permissions}`);
+  assert.ok(!before.permissions.includes("employees.create"), `قبل المنح: ${before.permissions}`);
 
-  const granted = await put("/v1/roles/gs/permissions", { grant: ["reports.attendance"] }, ops);
+  const granted = await put("/v1/roles/gs/permissions", { grant: ["employees.create"] }, ops);
   assert.equal(granted.status, 200, `المنح فشل: ${granted.status}`);
   const after = await (await get("/v1/me/permissions", gsHeaders)).json();
-  assert.ok(after.permissions.includes("reports.attendance"), `بعد المنح: ${after.permissions}`);
+  assert.ok(after.permissions.includes("employees.create"), `بعد المنح: ${after.permissions}`);
 
-  const revoked = await put("/v1/roles/gs/permissions", { revoke: ["reports.attendance"] }, ops);
+  const revoked = await put("/v1/roles/gs/permissions", { revoke: ["employees.create"] }, ops);
   assert.equal(revoked.status, 200, `السحب فشل: ${revoked.status}`);
   const restored = await (await get("/v1/me/permissions", gsHeaders)).json();
-  assert.ok(!restored.permissions.includes("reports.attendance"), `بعد السحب: ${restored.permissions}`);
+  assert.ok(!restored.permissions.includes("employees.create"), `بعد السحب: ${restored.permissions}`);
 });
 
 test("بند ١: مفاتيح الجزء ٣ زي ما هي ومحدش غيرها", async () => {

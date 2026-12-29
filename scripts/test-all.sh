@@ -176,6 +176,12 @@ note "حسابات عندها أكتر من جلسة نشطة: ${multi:-?} (ال
 [ "${multi:-1}" = "0" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
 - فيه حساب عنده أكتر من جلسة نشطة"; }
 
+logout_rows=$(npx wrangler d1 execute gs-payroll-local --local --json \
+  --command "SELECT count(*) AS c FROM audit_log WHERE action = 'auth.logout'" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+note "سطور تدقيق الخروج: ${logout_rows:-?} (المطلوب >= 1)"
+[ "${logout_rows:-0}" -ge 1 ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- مفيش أي سطر تدقيق لخروج ناجح"; }
+
 duplog=$(npx wrangler d1 execute gs-payroll-local --local --json \
   --command "SELECT count(*) AS c FROM (SELECT entity_id FROM audit_log WHERE action = 'auth.logout' GROUP BY entity_id HAVING count(*) > 1)" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
 note "جلسات اتسجل لها خروج أكتر من مرة: ${duplog:-?} (المطلوب 0)"

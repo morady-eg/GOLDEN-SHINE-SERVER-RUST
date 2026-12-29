@@ -69,10 +69,12 @@ assert_empty_db() { # $1=port (السيرفر لازم يكون شغال) $2=con
 
 # تأسيس أول حساب بكلمة سر مؤقتة ثم تغييرها (السيرفر بيرفض أي شغل قبل التغيير).
 bootstrap_and_rotate() { # $1=port
-  curl -s -m 60 -o /dev/null -X POST -H "x-bootstrap-token: $BOOTSTRAP_TOKEN" \
+  local code
+  code=$(curl -s -m 60 -o /dev/null -w '%{http_code}' -X POST -H "x-bootstrap-token: $BOOTSTRAP_TOKEN" \
     -H 'content-type: application/json' \
     -d '{"mobile":"01000000001","password":"Temp-Pass-2026!"}' \
-    "http://127.0.0.1:$1/v1/bootstrap"
+    "http://127.0.0.1:$1/v1/bootstrap")
+  [ "$code" = "201" ] || return 0
   local token
   token=$(curl -s -m 60 -X POST -H 'content-type: application/json' \
     -d '{"mobile":"01000000001","password":"Temp-Pass-2026!","device_fingerprint":"device-rotate-cli-0001"}' \

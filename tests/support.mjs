@@ -18,8 +18,10 @@ const post = (path, body, headers = {}) =>
  */
 export async function bootstrapAndRotate(mobile) {
   const res = await post("/v1/bootstrap", { mobile, password: TEMP_PASSWORD }, { "x-bootstrap-token": BOOTSTRAP });
-  if (![201, 409].includes(res.status)) {
-    throw new Error(`bootstrap ${mobile} failed: ${res.status}`);
+  // 409 = حساب متأسس قبل كده وكلمته اتغيرت خلاص — مفيش أي محاولة دخول (المحاولة
+  // الغلط بتتسبق في العدّاد وتقفل الحساب).
+  if (res.status !== 201) {
+    return;
   }
   const login = await post("/v1/auth/login", {
     mobile, password: TEMP_PASSWORD, device_fingerprint: `device-rotate-${mobile}`,

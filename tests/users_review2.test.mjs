@@ -199,3 +199,19 @@ test("إصداران متزامنان لكودين: كود واحد بس بيف�
   }
   assert.equal(results.filter((status) => status === 200).length, 1, `النتايج: ${results}`);
 });
+
+test("حد الـIP المتزامن: ٢٥ محاولة من نفس الـIP، المسموح ≤ ٢٠", async () => {
+  const ip = "203.0.113.7";
+  const attempts = await Promise.all(Array.from({ length: 25 }, (_, index) =>
+    post("/v1/auth/login", {
+      mobile: `0100000${200 + index}`,
+      password: "Wrong-Pass-1",
+      device_fingerprint: `device-ipflood-000000${index}`,
+    }, { "cf-connecting-ip": ip })));
+  const codes = attempts.map((res) => res.status);
+  const allowed = codes.filter((code) => code === 401).length;
+  const limited = codes.filter((code) => code === 429).length;
+  assert.ok(allowed <= 20, `المسموح من نفس الـIP كان ${allowed}`);
+  assert.equal(allowed + limited, 25, `أكواد غير متوقعة: ${codes.filter((c) => c !== 401 && c !== 429)}`);
+  assert.ok(limited >= 5, `المرفوض بسبب حد الـIP كان ${limited}`);
+});

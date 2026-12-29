@@ -463,3 +463,53 @@ test("بند ٢٢: فشل في آخر خطوة القفل مابيسيبش أث�
   const after = await (await get(`/v1/employees/${employee.id}`, headers)).json();
   assert.equal(after.site_id, null, "بعد القفل الناجح الموظف بيبقى بدون موقع");
 });
+
+test("بند ٢٣: التراجع في القفل بيسيب المشرف مربوط ومفيش site.closed", async () => {
+  const headers = { authorization: `Bearer ${await opsToken()}` };
+  const target = await (await post("/v1/sites", site("موقع تراجع ٣٠٣٦"), headers)).json();
+  const supervisor = await (await post("/v1/employees", {
+    name_ar: "مشرف تراجع ٣٠٣٦", mobile: "01000033036", national_id: "29001011233036",
+    job_id: "job-gs", shift_id: SHIFT, hired_at: "2026-12-01",
+  }, headers)).json();
+  const bound = await put(`/v1/sites/${target.id}/supervisor`, { employee_id: supervisor.id }, headers);
+  assert.equal(bound.status, 200, `ربط المشرف فشل: ${bound.status}`);
+
+  const failed = await post(`/v1/sites/${target.id}/close`, { reason: "قفل هيفشل" },
+    { ...headers, "x-fault": "site_close_tx" });
+  assert.equal(failed.status, 500, `القفل المفروض يفشل: ${failed.status}`);
+
+  const detail = await (await get(`/v1/sites/${target.id}`, headers)).json();
+  assert.equal(detail.status, "active", `الموقع لازم يفضل مفتوح: ${detail.status}`);
+  assert.equal(detail.supervisor?.id, supervisor.id, "المشرف لازم يفضل مربوط بعد التراجع");
+
+  const again = await post(`/v1/sites/${target.id}/close`, { reason: "قفل ناجح" }, headers);
+  assert.equal(again.status, 200, `القفل التاني لازم ينجح: ${again.status}`);
+  const after = await (await get(`/v1/sites/${target.id}`, headers)).json();
+  assert.equal(after.supervisor, null, "بعد القفل الناجح المشرف بيتشال");
+});
+
+test("بند ٢٣: استثناءات المجموعة بتوصل صح عبر /effective (أكتر من حقل + الموقع يغلب)", async () => {
+  const headers = { authorization: `Bearer ${await opsToken()}` };
+  const target = await (await post("/v1/sites", site("موقع فعال ٣٠٣٧"), headers)).json();
+  const group = await (await post("/v1/site-groups", { name_ar: "مجموعة فعالة ٣٠٣٧" }, headers)).json();
+  await put(`/v1/site-groups/${group.id}/sites`, { site_ids: [target.id] }, headers);
+
+  await put(`/v1/attendance-rules/overrides/group/${group.id}`, { field: "grace_minutes", value: 8 }, headers);
+  await put(`/v1/attendance-rules/overrides/group/${group.id}`, { field: "window_close_minutes", value: 300 }, headers);
+  await put(`/v1/attendance-rules/overrides/group/${group.id}`, { field: "late_deduction_enabled", value: 1 }, headers);
+
+  const fromGroup = await (await get(`/v1/attendance-rules/effective?site_id=${target.id}`, headers)).json();
+  assert.equal(fromGroup.rules.grace_minutes, 8);
+  assert.equal(fromGroup.rules.window_close_minutes, 300);
+  assert.equal(fromGroup.rules.late_deduction_enabled, 1);
+  assert.equal(fromGroup.sources.grace_minutes, `group:${group.id}`);
+  assert.equal(fromGroup.sources.window_close_minutes, `group:${group.id}`);
+  // حقل مالوش استثناء في المجموعة = العام.
+  assert.equal(fromGroup.sources.rest_days_per_month, "global");
+
+  await put(`/v1/attendance-rules/overrides/site/${target.id}`, { field: "grace_minutes", value: 2 }, headers);
+  const fromSite = await (await get(`/v1/attendance-rules/effective?site_id=${target.id}`, headers)).json();
+  assert.equal(fromSite.rules.grace_minutes, 2, "الموقع يغلب المجموعة");
+  assert.equal(fromSite.sources.grace_minutes, `site:${target.id}`);
+  assert.equal(fromSite.rules.window_close_minutes, 300, "باقي حقول المجموعة زي ما هي");
+});

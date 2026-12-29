@@ -637,7 +637,9 @@ pub async fn close_site(mut req: Request, env: &Env, cfg: &Config, id: &str) -> 
                 ],
             ),
             (
-                "DELETE FROM site_supervisors WHERE site_id = ?1 AND ?2 = ?2",
+                "DELETE FROM site_supervisors
+                  WHERE site_id = ?1
+                    AND EXISTS (SELECT 1 FROM sites WHERE id = ?1 AND close_op_id = ?2)",
                 vec![
                     wasm_bindgen::JsValue::from_str(id),
                     wasm_bindgen::JsValue::from_str(&op_id),
@@ -645,7 +647,8 @@ pub async fn close_site(mut req: Request, env: &Env, cfg: &Config, id: &str) -> 
             ),
             (
                 "UPDATE employees SET site_id = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-                  WHERE site_id = ?1 AND ?2 = ?2",
+                  WHERE site_id = ?1
+                    AND EXISTS (SELECT 1 FROM sites WHERE id = ?1 AND close_op_id = ?2)",
                 vec![
                     wasm_bindgen::JsValue::from_str(id),
                     wasm_bindgen::JsValue::from_str(&op_id),

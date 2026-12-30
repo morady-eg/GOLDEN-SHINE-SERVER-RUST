@@ -71,6 +71,18 @@ EXPECTED = {
         "tables": [],
         "columns": [],
     },
+    # 0063: توسيع كشف المرتب + إعداد سقف الراحة.
+    "0063_payroll_part6": {
+        "tables": [],
+        "columns": [
+            ("payslips", "bonuses_piasters"),
+            ("payslips", "extra_shifts_piasters"),
+            ("payslips", "earned_numerator_piasters"),
+            ("payslips", "earned_denominator"),
+            ("payslips", "deductions_applied_piasters"),
+            ("payslips", "is_final"),
+        ],
+    },
 }
 
 
@@ -240,6 +252,18 @@ def pre_target(conn, target):
             "UPDATE attendance SET late_deduction_piasters = 1 WHERE id = 'a1000000-0000-4000-8000-000000000007'"
         )
         conn.commit()
+    if target.startswith("0063"):
+        # كشف مسودة اتعمل قبل الترحيل: المكافآت والتطبيقات مدموجين في additions،
+        # والمطبّق من الخصم = المطلوب، والكسر مش محفوظ.
+        conn.execute(
+            """INSERT INTO payslips (id, employee_id, month, basic_piasters, daily_rate_piasters,
+                                    paid_days, earned_piasters, late_minutes, late_deduction_piasters,
+                                    deductions_piasters, additions_piasters, gross_piasters, net_piasters)
+               VALUES ('99999999-9999-4999-8999-999999999999', ?, '2026-12', 500000, 16666,
+                       20, 333333, 0, 0, 99, 1234, 333333, 333333)""",
+            (EMPLOYEE,),
+        )
+        conn.commit()
     if target.startswith("0049"):
         pre_target_0049(conn)
 
@@ -296,6 +320,18 @@ def main():
         problems.append(f"عدد الصفوف اتغير: {counts_before} → {counts_after}")
     if row_before != row_after:
         problems.append(f"صف الموظف اتغير: {row_before} → {row_after}")
+    if target.startswith("0063"):
+        row = conn.execute(
+            """SELECT bonuses_piasters, extra_shifts_piasters, earned_numerator_piasters,
+                      earned_denominator, deductions_applied_piasters, is_final
+                 FROM payslips WHERE id = '99999999-9999-4999-8999-999999999999'"""
+        ).fetchone()
+        expected = (1234, 0, 500000 * 20, 30, 99, 0)
+        if row != expected:
+            problems.append(f"كشف المسودة القديم ما اتعمّرش صح: {row} بدل {expected}")
+        cap = conn.execute("SELECT value FROM settings WHERE key = 'payroll.rest_cap_per_month'").fetchone()
+        if not cap or cap[0] != "4":
+            problems.append(f"إعداد سقف الراحة مش موجود أو غلط: {cap}")
     if target.startswith("0062"):
         for row_id, _site, minutes, review, expected, why in LATE_ROWS:
             got = conn.execute(

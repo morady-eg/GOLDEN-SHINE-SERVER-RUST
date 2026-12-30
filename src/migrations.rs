@@ -68,4 +68,5 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: "0060_money_part5", sql: include_str!("../migrations/0060_money_part5.sql") },
     Migration { version: "0061_money_cap_atomic", sql: include_str!("../migrations/0061_money_cap_atomic.sql") },
     Migration { version: "0062_late_backfill_effective", sql: include_str!("../migrations/0062_late_backfill_effective.sql") },
+    Migration { version: "0063_payroll_part6", sql: include_str!("../migrations/0063_payroll_part6.sql") },
 ];

@@ -31,7 +31,7 @@
   `expenses_applied_piasters`، `late_applied_piasters`، `is_final`.
 - `payslip_lines`: `original_amount_piasters` و`applied` (كل سطر يوضح الأصلي والمخصوم فعلًا).
 - إعدادات: `payroll.rest_cap_per_month` (٤، مدى ٠–٨) و`payroll.deduction_order`
-  (`expenses,penalties,late`).
+  (`penalties,expenses,late`).
 - **تعبئة البيانات القديمة:** الكشوف القايمة بتتفك (المكافآت والتطبيقات)، والمطبّق = المطلوب،
   والبسط/المقام بيتحسبوا. الفحص بيمسك ده: بيزرع كشف مسودة قديم قبل الترحيل ويتأكد من القيم،
   **واتأكدت إن الفحص بيفشل** لما شلت جملة التعبئة.

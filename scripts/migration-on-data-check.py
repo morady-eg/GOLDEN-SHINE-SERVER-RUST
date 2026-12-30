@@ -330,7 +330,7 @@ def main():
         if row != expected:
             problems.append(f"كشف المسودة القديم ما اتعمّرش صح: {row} بدل {expected}")
         order = conn.execute("SELECT value FROM settings WHERE key = 'payroll.deduction_order'").fetchone()
-        if not order or order[0] != "expenses,penalties,late":
+        if not order or order[0] != "penalties,expenses,late":
             problems.append(f"إعداد ترتيب الخصم مش موجود أو غلط: {order}")
         applied = conn.execute(
             "SELECT expenses_applied_piasters, penalties_applied_piasters, late_applied_piasters FROM payslips WHERE id = '99999999-9999-4999-8999-999999999999'"

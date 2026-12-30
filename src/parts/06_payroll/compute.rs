@@ -7,7 +7,7 @@
 //! - الإضافات: المكافآت + التطبيقات المعتمدة. الخصومات: مصاريف معتمدة + جزاءات نشطة معتمدة
 //!   + خصم التأخير المخزّن، كل بند في شهر تاريخه (`work_date`) مش تاريخ الموافقة.
 //! - **ترتيب تطبيق الخصم إعداد** (`payroll.deduction_order`) مش ثابت في الكود، والقيمة
-//!   الافتراضية `expenses,penalties,late`. سقف الخصم = المستحق من الأساسي − أرضية الصافي،
+//!   الافتراضية `penalties,expenses,late`. سقف الخصم = المستحق من الأساسي − أرضية الصافي،
 //!   واللي مايلحقش **ما يتخصمش وما يتأجلش** وبيتسجل في الكشف كسطر «غير مخصوم».
 //! - كل ده في **معاملة واحدة** (batch واحد)، وكل رقم بيتقرا من الإعدادات في نفس اللحظة.
 
@@ -15,7 +15,6 @@ use serde::Deserialize;
 use worker::*;
 
 use crate::error::ApiError;
-use crate::parts::attendance::settings::int_setting_checked;
 use crate::parts::security::routes::{bound, run_batch_n};
 
 use crate::parts::money::common::{db as money_db, number, text};
@@ -86,27 +85,79 @@ fn parse_kind(value: &str) -> Option<Kind> {
 }
 
 /// ترتيب الخصم من الإعدادات. ناقص أو فيه صنف مجهول أو مكرر = ٥٠٠ (إعداد شاذ عطل).
-async fn deduction_order(env: &Env) -> Result<Vec<Kind>, ApiError> {
+/// لقطة إعدادات واحدة: كل مفاتيح المرتب بتتقرا في استعلام واحد، فالمنطق كله بيشتغل على
+/// نفس اللقطة (مفيش قراءة أول مفتاح وبعده تغيير الإعداد قبل التاني).
+pub struct Snapshot {
+    pub month_days: i64,
+    pub paid_cap: i64,
+    pub rest_cap: i64,
+    pub floor: i64,
+    pub order: Vec<Kind>,
+}
+
+async fn settings_snapshot(env: &Env) -> Result<Snapshot, ApiError> {
     #[derive(Deserialize)]
     struct Row {
+        key: String,
         value: String,
         value_type: String,
+        min_value: Option<String>,
+        max_value: Option<String>,
     }
     let db = money_db(env)?;
-    let row = bound(
+    let rows = bound(
         &db,
-        "SELECT value, value_type FROM settings WHERE key = 'payroll.deduction_order'",
+        "SELECT key, value, value_type, min_value, max_value FROM settings
+          WHERE key IN ('payroll.month_days','payroll.paid_days_cap',
+                        'payroll.rest_cap_per_month','payroll.net_floor_piasters',
+                        'payroll.deduction_order')",
         &[],
     )?
-    .first::<Row>(None)
+    .all()
     .await
-    .map_err(|_| ApiError::Internal("failed to read the deduction order"))?
-    .ok_or(ApiError::Internal("payroll.deduction_order is missing from the database"))?;
-    if row.value_type != "text" {
+    .map_err(|_| ApiError::Internal("failed to read the payroll settings"))?
+    .results::<Row>()
+    .map_err(|_| ApiError::Internal("failed to read the payroll settings"))?;
+
+    let int_of = |key: &str| -> Result<i64, ApiError> {
+        let row = rows
+            .iter()
+            .find(|row| row.key == key)
+            .ok_or(ApiError::Internal("a payroll setting is missing from the database"))?;
+        if row.value_type != "int" {
+            return Err(ApiError::Internal("a payroll setting has the wrong type"));
+        }
+        let value = row
+            .value
+            .parse::<i64>()
+            .map_err(|_| ApiError::Internal("a payroll setting is not a number"))?;
+        let min = row
+            .min_value
+            .as_deref()
+            .ok_or(ApiError::Internal("a payroll setting is missing its minimum"))?
+            .parse::<i64>()
+            .map_err(|_| ApiError::Internal("a payroll setting minimum is not a number"))?;
+        let max = row
+            .max_value
+            .as_deref()
+            .ok_or(ApiError::Internal("a payroll setting is missing its maximum"))?
+            .parse::<i64>()
+            .map_err(|_| ApiError::Internal("a payroll setting maximum is not a number"))?;
+        if value < min || value > max {
+            return Err(ApiError::Internal("a payroll setting is outside its bounds"));
+        }
+        Ok(value)
+    };
+
+    let order_row = rows
+        .iter()
+        .find(|row| row.key == "payroll.deduction_order")
+        .ok_or(ApiError::Internal("payroll.deduction_order is missing from the database"))?;
+    if order_row.value_type != "text" {
         return Err(ApiError::Internal("payroll.deduction_order has the wrong type"));
     }
     let mut order = Vec::new();
-    for part in row.value.split(',') {
+    for part in order_row.value.split(',') {
         let kind = parse_kind(part)
             .ok_or(ApiError::Internal("payroll.deduction_order has an unknown kind"))?;
         if order.contains(&kind) {
@@ -119,7 +170,14 @@ async fn deduction_order(env: &Env) -> Result<Vec<Kind>, ApiError> {
             return Err(ApiError::Internal("payroll.deduction_order misses a kind"));
         }
     }
-    Ok(order)
+
+    Ok(Snapshot {
+        month_days: int_of("payroll.month_days")?,
+        paid_cap: int_of("payroll.paid_days_cap")?,
+        rest_cap: int_of("payroll.rest_cap_per_month")?,
+        floor: int_of("payroll.net_floor_piasters")?,
+        order,
+    })
 }
 
 /// آخر يوم في الشهر (فبراير والسنين الكبيسة).
@@ -161,14 +219,13 @@ struct CountRow {
 pub async fn compute_month(env: &Env, month: &str) -> Result<i64, ApiError> {
     let (first, last) = month_bounds(month)?;
     let db = money_db(env)?;
-    let month_days = int_setting_checked(env, "payroll.month_days").await?;
-    let paid_cap = int_setting_checked(env, "payroll.paid_days_cap").await?;
-    let rest_cap = int_setting_checked(env, "payroll.rest_cap_per_month").await?;
-    let floor = int_setting_checked(env, "payroll.net_floor_piasters").await?;
+    let snapshot = settings_snapshot(env).await?;
+    let (month_days, paid_cap, rest_cap) = (snapshot.month_days, snapshot.paid_cap, snapshot.rest_cap);
+    let floor = snapshot.floor;
+    let order = snapshot.order.clone();
     if month_days <= 0 {
         return Err(ApiError::Internal("payroll.month_days must be positive"));
     }
-    let order = deduction_order(env).await?;
 
     let mut owned: Vec<(String, Vec<wasm_bindgen::JsValue>)> = Vec::new();
 
@@ -194,6 +251,7 @@ pub async fn compute_month(env: &Env, month: &str) -> Result<i64, ApiError> {
             number(rest_cap),
             text(month),
             text(month),
+            number(floor),
         ],
     ));
 
@@ -203,7 +261,7 @@ pub async fn compute_month(env: &Env, month: &str) -> Result<i64, ApiError> {
     for kind in order.iter() {
         // كل تعبير بيتحسب من قيم الصف القديمة، فمساحة كل صنف بتتخصم من **تعبيرات**
         // الأصناف اللي قبله مش من أعمدتها (الأعمدة دي بتتكتب في نفس الجملة).
-        let mut room = String::from("MAX(0, MIN(earned_piasters, basic_piasters) - ?1)");
+        let mut room = String::from("MAX(0, MIN(earned_piasters, basic_piasters) - net_floor_piasters)");
         for previous in &applied_expressions {
             room = format!("MAX(0, {room} - {previous})");
         }
@@ -218,10 +276,20 @@ pub async fn compute_month(env: &Env, month: &str) -> Result<i64, ApiError> {
     ));
     owned.push((
         format!(
-            "UPDATE payslips SET {} WHERE month = ?2 AND is_final = 0",
+            "UPDATE payslips SET {} WHERE month = ?1 AND is_final = 0",
             sets.join(", ")
         ),
-        vec![number(floor), text(month)],
+        vec![text(month)],
+    ));
+
+    // ٣ب) رصيد اليوم البديل اللي اتخصم في الشهر ده بيتستهلك (used) — ما يتخصمش مرتين.
+    owned.push((
+        "UPDATE rest_day_substitutes SET status = 'used',
+                used_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+          WHERE status = 'available' AND month = ?1
+            AND employee_id IN (SELECT employee_id FROM payslips WHERE month = ?1 AND is_final = 0)"
+            .to_string(),
+        vec![text(month)],
     ));
 
     // ٤) سطور الأيام: حضور، راحة، وتقريب.
@@ -305,38 +373,61 @@ const PAYSLIPS_INSERT: &str = concat!(
                            late_minutes, late_deduction_piasters, deductions_piasters,
                            additions_piasters, bonuses_piasters, extra_shifts_piasters,
                            expenses_piasters, penalties_piasters, gross_piasters, net_piasters,
-                           notes_json, computed_at, is_final)
+                           recorded_rest_days, net_floor_piasters, notes_json, computed_at, is_final)
      WITH base AS (
        SELECT e.id AS employee_id,
               (SELECT s.basic_piasters FROM employee_salaries s
                 WHERE s.employee_id = e.id AND s.effective_from <= ?3
                 ORDER BY s.effective_from DESC LIMIT 1) AS basic,
               MAX(date(?2), date(e.hired_at)) AS r_start,
-              MIN(MIN(date(?3), COALESCE(date(e.left_at), date(?3))),
-                  COALESCE((SELECT MIN(date(h.effective_at)) FROM employee_status_history h
-                             WHERE h.employee_id = e.id AND h.status = 'suspended'), date(?3))) AS r_end
+              MIN(date(?3), COALESCE(date(e.left_at), date(?3))) AS r_end
          FROM employees e
+     ), blocked AS (
+       -- أيام الإيقاف: من تاريخ `suspended` لحد اليوم اللي قبل أول `active` بعده (أو آخر المدى).
+       -- يوم الإيقاف نفسه داخل الفترة فما بيتحسبش مدفوع، والمدى بيرجع يبدأ من يوم العودة.
+       SELECT b.*,
+              COALESCE((SELECT SUM(MAX(0,
+                  CAST(julianday(MIN(COALESCE(date(
+                        (SELECT MIN(date(h2.effective_at)) FROM employee_status_history h2
+                          WHERE h2.employee_id = b.employee_id AND h2.status = 'active'
+                            AND h2.effective_at > h.effective_at), '-1 day'), b.r_end), b.r_end))
+                       AS INTEGER)
+                - CAST(julianday(MAX(b.r_start, date(h.effective_at))) AS INTEGER) + 1))
+                 FROM employee_status_history h
+                WHERE h.employee_id = b.employee_id AND h.status = 'suspended'), 0) AS suspended_days
+         FROM base b
      ), counted AS (
        SELECT b.*,
-              MAX(0, CAST(julianday(b.r_end) - julianday(b.r_start) AS INTEGER) + 1) AS range_days,
+              MAX(0, CAST(julianday(b.r_end) - julianday(b.r_start) AS INTEGER) + 1
+                     - b.suspended_days) AS range_days,
               (SELECT count(*) FROM attendance a
                 WHERE a.employee_id = b.employee_id
                   AND a.work_date BETWEEN b.r_start AND b.r_end
                   AND a.status IN ('present','late')
-                  AND a.review_status IN ('auto','approved','edited')) AS attended
-         FROM base b
+                  AND a.review_status IN ('auto','approved','edited')) AS attended,
+              -- أيام الراحة **المسجلة فعلاً** (معتمدة أو اتحضرت) اللي عدّت، + رصيد البديل
+              -- المتاح في الشهر. الأيام الفاضية لوحدها مش راحة: الغياب يفضل غير مدفوع.
+              (SELECT count(*) FROM rest_days r
+                WHERE r.employee_id = b.employee_id
+                  AND r.status IN ('approved','attended')
+                  AND r.work_date BETWEEN b.r_start AND b.r_end
+                  AND r.work_date <= date('now')) AS recorded_rest,
+              (SELECT count(*) FROM rest_day_substitutes s
+                WHERE s.employee_id = b.employee_id AND s.month = ?7 AND s.status = 'available')
+                AS substitute_rest
+         FROM blocked b
      ), capped AS (
        SELECT c.*,
-              MAX(0, c.range_days - c.attended) AS empty_days,
               MAX(0, MIN(CAST(?6 AS INTEGER), CAST(c.range_days / 7 AS INTEGER))) AS rest_cap
          FROM counted c
      ), days AS (
        SELECT c.*,
-              MAX(0, MIN(c.rest_cap, c.empty_days)) AS rest_days,
-              MAX(0, MIN(CAST(?5 AS INTEGER), c.attended + MAX(0, MIN(c.rest_cap, c.empty_days)))) AS paid_days
+              MAX(0, MIN(c.rest_cap, c.recorded_rest + c.substitute_rest)) AS rest_days,
+              MAX(0, MIN(CAST(?5 AS INTEGER), c.attended + MAX(0, MIN(c.rest_cap, c.recorded_rest + c.substitute_rest)))) AS paid_days
          FROM capped c
      ), money AS (
        SELECT d.*,
+         (COALESCE(d.basic, 0) * d.paid_days * 2 + CAST(?4 AS INTEGER)) / (2 * CAST(?4 AS INTEGER)) AS earned,
          COALESCE((SELECT SUM(x.amount_piasters) FROM bonuses x
                     WHERE x.employee_id = d.employee_id AND x.status = 'active'
                       AND substr(x.work_date, 1, 7) = ?7), 0) AS bonuses,
@@ -365,7 +456,7 @@ const PAYSLIPS_INSERT: &str = concat!(
             COALESCE(m.basic, 0) / CAST(?4 AS INTEGER),
             m.paid_days,
             m.rest_days,
-            (COALESCE(m.basic, 0) * m.paid_days * 2 + CAST(?4 AS INTEGER)) / (2 * CAST(?4 AS INTEGER)),
+            m.earned,
             COALESCE(m.basic, 0) * m.paid_days,
             CAST(?4 AS INTEGER),
             m.late_minutes,
@@ -376,7 +467,10 @@ const PAYSLIPS_INSERT: &str = concat!(
             m.extras,
             m.expenses,
             m.penalties,
-            0, 0,
+            m.earned + m.bonuses + m.extras,
+            0,
+            m.rest_days,
+            CAST(?9 AS INTEGER),
             json_object('paid_days', m.paid_days, 'rest_days', m.rest_days,
                         'range_start', m.r_start, 'range_end', m.r_end, 'month_days', CAST(?4 AS INTEGER),
                         'attended_days', m.attended, 'range_days', m.range_days,

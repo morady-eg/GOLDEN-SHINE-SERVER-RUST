@@ -52,7 +52,7 @@ snapshot موافقة الراحة ومنع تكرار الموافقات ومن
 
 ## الفرق بين الكود والدليل
 
-مخرجات `git diff --stat adfdc27..<كوميت الدليل>` = الملفين دول بس (الاتنين توثيق):
+مخرجات `git diff --stat 78ad5c3..<كوميت الدليل>` = الملفين دول بس (الاتنين توثيق):
 
 ```
  docs/review/test-all-log.txt | 29 ++++++++++++++---------------
@@ -61,4 +61,4 @@ snapshot موافقة الراحة ومنع تكرار الموافقات ومن
 ```
 
 يعني كوميت الدليل توثيق خالص: مفيش أي تغيير في `src/`، `tests/`، `migrations/`، أو `scripts/test-all.sh`
-(`git diff --stat adfdc27..part4-evidence -- src tests migrations scripts` بيرجّع فاضي).
+(`git diff --stat 78ad5c3..part4-evidence -- src tests migrations scripts` بيرجّع فاضي).

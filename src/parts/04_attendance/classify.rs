@@ -641,6 +641,12 @@ pub async fn review(mut req: Request, env: &Env, id: &str, action: &str) -> Resu
         );
     }
 
+    // نقطة وقفة للاختبار الحتمي: بتخلي الطلبين يقروا الصف `pending` قبل ما أي واحد يكتب.
+    // بتشتغل بهيدر `x-fault: review_pause` في بناء الاختبار بس (وفي الإنتاج بتتجاهل تمامًا).
+    let cfg = crate::config::Config::from_env(env);
+    if crate::parts::security::routes::fault(&req, &cfg, "review_pause")? {
+        worker::Delay::from(std::time::Duration::from_millis(400)).await;
+    }
     let decision = ReviewDecision {
         action,
         reason: body.reason.as_deref(),

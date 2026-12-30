@@ -519,3 +519,39 @@ test("مراجعة الإغلاق ٣ — قرار تاني من نفس المس�
   const finalDay = await (await get(`/v1/attendance/day?employee_id=${worker.employee.id}&date=${day}`, await ops())).json();
   assert.equal(finalDay.review_status, "approved", `حالة البصمة: ${finalDay.review_status}`);
 });
+
+test("مراجعة الإغلاق ٥ — سباق حتمي: الطلبان بيقروا pending قبل أي كتابة، والحارس هو اللي بيحسم", async () => {
+  const worker = await makeWorker(`${RUN}51`);
+  const emp = { authorization: `Bearer ${worker.token}` };
+  const day = today();
+
+  const leave = await (await post("/v1/leaves", { date: day }, emp)).json();
+  await post(`/v1/leaves/${leave.id}/approve`, {}, await ops());
+
+  const attendance = await (await post("/v1/attendance/check-in", {
+    lat: worker.lat, lng: worker.lng, accuracy_m: 15, captured_at: isoUtc(), offline: true,
+  }, emp)).json();
+  assert.equal(attendance.needs_review, true, "أوفلاين = مراجعة");
+
+  // نقطة وقفة محقونة بعد قراءة الصف وقبل أي أمر كتابة: الطلبان بيقروا `pending` معًا،
+  // فالحسم بيحصل في SQL (حارس changes() = 0) مش في فحص الحالة اللي قبل التنفيذ.
+  const paused = async () => ({ ...(await ops()), "x-fault": "review_pause" });
+  const [approveRes, rejectRes] = await Promise.all([
+    post(`/v1/attendance/${attendance.id}/review/approve`, {}, await paused()),
+    post(`/v1/attendance/${attendance.id}/review/reject`, { reason: "سباق حتمي" }, await paused()),
+  ]);
+  const codes = [approveRes.status, rejectRes.status].sort();
+  assert.deepEqual(codes, [200, 409], `سباق حتمي: ${codes} — ${await approveRes.clone().text()} / ${await rejectRes.clone().text()}`);
+
+  // الحالة النهائية متسقة مع الفائز، ومفيش أثر جزئي من الخاسر.
+  const finalDay = await (await get(`/v1/attendance/day?employee_id=${worker.employee.id}&date=${day}`, await ops())).json();
+  const rest = await restDayState(worker.employee.id, day);
+  if (finalDay.review_status === "approved") {
+    assert.equal(rest.day?.status, "attended", "الفائز اعتماد: الراحة attended");
+    assert.equal(rest.substitutes.length, 1, "الفائز اعتماد: رصيد بديل واحد");
+  } else {
+    assert.equal(finalDay.review_status, "rejected", `حالة غير متوقعة: ${finalDay.review_status}`);
+    assert.equal(rest.day?.status, "approved", "الفائز رفض: الراحة زي ما كانت");
+    assert.equal(rest.substitutes.length, 0, "الفائز رفض: مفيش رصيد بديل");
+  }
+});

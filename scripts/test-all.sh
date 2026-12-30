@@ -667,6 +667,7 @@ mkdir -p docs/review
   echo
   echo "- **SHA الكود المختبر:** \`$local_head\`"
   echo "- **وقت التشغيل:** $(date -Iseconds)"
+  echo "- **النتيجة:** نجح **$PASS** / فشل **$FAIL** — نفس أرقام صف الإجمالي في الجدول تحت."
   echo "- **أمر التشغيل:** \`bash scripts/test-all.sh\`"
   echo "- الشجرة: نضيفة وقت التشغيل."
   echo "- \`main\` على GitHub = \`${remote_head:-غير متاح}\`، والـHEAD المحلي = \`$local_head\`."

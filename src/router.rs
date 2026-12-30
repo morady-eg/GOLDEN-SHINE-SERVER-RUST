@@ -331,7 +331,7 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         | "/v1/auth/devices"
         | "/v1/users"
         | "/v1/employees" => &["POST"],
-        "/v1/me/permissions" | "/v1/me/notifications" => &["GET"],
+        "/v1/me/permissions" | "/v1/me/notifications" | "/v1/me/notifications/summary" => &["GET"],
         "/v1/me/push-tokens" => &["POST", "DELETE"],
         _ if notification_read(&path).is_some() => &["POST"],
         "/v1/employees/import" => &["POST"],
@@ -408,6 +408,7 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         "/v1/auth/password" => crate::parts::security::routes::change_password(req, env, cfg).await,
         "/v1/me/permissions" => crate::parts::security::routes::my_permissions(&req, env).await,
         "/v1/me/notifications" => crate::parts::notifications::feed::list(&req, env).await,
+        "/v1/me/notifications/summary" => crate::parts::notifications::feed::summary(&req, env).await,
         "/v1/me/push-tokens" => match method {
             "POST" => crate::parts::notifications::tokens::register(req, env).await,
             _ => crate::parts::notifications::tokens::deactivate(req, env).await,

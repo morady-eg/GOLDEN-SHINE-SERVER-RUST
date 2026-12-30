@@ -225,7 +225,7 @@ test("الفشل المتكرر: ٣ محاولات وبعدها dead", async () 
 test("القراءة والاختفاء: read_at بيتسجل، والإعداد بيحكم الظهور", async () => {
   const headers = await opsSession();
   await runJobs();
-  const items = (await (await get("/v1/me/notifications", headers)).json()).items;
+  const items = await (await get("/v1/me/notifications", headers)).json();
   assert.ok(items.length > 0, "مفيش إشعارات بعد تشغيل المهام");
   const id = items[0].id;
   const marked = await post(`/v1/me/notifications/${id}/read`, {}, headers);
@@ -234,11 +234,13 @@ test("القراءة والاختفاء: read_at بيتسجل، والإعداد
     "read_at ما اتسجلش");
   // hide = 0: المقروء يختفي فورًا من القايمة.
   const after = await (await get("/v1/me/notifications", headers)).json();
-  assert.ok(!after.items.some((item) => item.id === id), "المقروء لسه ظاهر مع hide = 0");
+  assert.ok(!after.some((item) => item.id === id), "المقروء لسه ظاهر مع hide = 0");
   // hide = 60: يفضل ظاهر.
   sql(`UPDATE settings SET value = '60' WHERE key = 'notifications.hide_after_read_minutes'`);
   const visible = await (await get("/v1/me/notifications", headers)).json();
-  assert.ok(visible.items.some((item) => item.id === id), "المقروء اختفى مع hide = 60");
+  assert.ok(visible.some((item) => item.id === id), "المقروء اختفى مع hide = 60");
+  const summary = await (await get("/v1/me/notifications/summary", headers)).json();
+  assert.ok(typeof summary.unread_count === "number", `ملخص غير المقروء ناقص: ${JSON.stringify(summary)}`);
   sql(`UPDATE settings SET value = '0' WHERE key = 'notifications.hide_after_read_minutes'`);
 });
 
@@ -254,7 +256,7 @@ test("مفيش توكن للجهاز: الإشعار بيتسجل no_device وي
   assert.ok(item, `مفيش تنبيه شهر اتسجل: ${sql(`SELECT count(*) AS c FROM notifications`)}`);
   assert.equal(item.status, "no_device", `لازم no_device: ${JSON.stringify(item)}`);
   const list = await (await get("/v1/me/notifications", headers)).json();
-  assert.ok(list.items.some((row) => row.kind === "month_ready_to_close"), "الإشعار مش في القايمة");
+  assert.ok(list.some((row) => row.kind === "month_ready_to_close"), "الإشعار مش في القايمة");
 });
 
 test("إعداد ناقص = ٥٠٠ (مفيش قيمة مخبّية في الكود)", async () => {

@@ -57,6 +57,18 @@ pub async fn list(req: &Request, env: &Env) -> Result<Response, ApiError> {
     let items = rows
         .results::<NotificationView>()
         .map_err(|_| ApiError::Internal("failed to decode notifications"))?;
+    // نفس شكل الرد القديم (مصفوفة) — الإضافة في مسار منفصل، عشان ما نكسرش التطبيق.
+    http::json(&items, 200)
+}
+
+/// `GET /v1/me/notifications/summary` — عدد غير المقروء وإعداد الاختفاء.
+pub async fn summary(req: &Request, env: &Env) -> Result<Response, ApiError> {
+    let token = bearer(req).ok_or(ApiError::Unauthorized)?;
+    let actor = current_user(env, &token).await?.ok_or(ApiError::Unauthorized)?;
+    let hide = hide_after_minutes(env).await?;
+    let db = env
+        .d1("DB")
+        .map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
     #[derive(serde::Deserialize)]
     struct CountRow {
         c: i64,
@@ -72,11 +84,7 @@ pub async fn list(req: &Request, env: &Env) -> Result<Response, ApiError> {
     .map(|row| row.c)
     .unwrap_or(0);
     http::json(
-        &serde_json::json!({
-            "items": items,
-            "unread_count": unread,
-            "hide_after_read_minutes": hide,
-        }),
+        &serde_json::json!({ "unread_count": unread, "hide_after_read_minutes": hide }),
         200,
     )
 }

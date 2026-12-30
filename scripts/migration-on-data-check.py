@@ -133,9 +133,8 @@ def effective_group_rules(conn, site_id):
     return {field: value for field, value in rows}
 
 
-def pre_target(conn, target):
-    """بيانات متعمدة قبل الترحيل الهدف (لاختبار حالات البيانات القديمة)."""
-    if target.startswith("0049"):
+def pre_target_0049(conn):
+    if True:
         # موقع في مجموعتين: الترحيل لازم ينضّف ويحتفظ بمجموعة واحدة.
         conn.execute(
             "INSERT INTO sites (id, name_ar, lat, lng, radius_m) VALUES ('66666666-6666-4666-8666-666666666666', 'موقع ٢', 31.3, 29.8, 150)"
@@ -166,6 +165,76 @@ def pre_target(conn, target):
                 (group, field, value, updated),
             )
         conn.commit()
+
+
+SITE_A = "22222222-2222-4222-8222-222222222222"
+SITE_B = "a0000000-0000-4000-8000-00000000000b"
+SITE_C = "a0000000-0000-4000-8000-00000000000c"
+SITE_D = "a0000000-0000-4000-8000-00000000000d"
+GROUP_G = "b0000000-0000-4000-8000-00000000000a"
+EMPLOYEE = "44444444-4444-4444-8444-444444444444"
+SHIFT = "33333333-3333-4333-8333-333333333333"
+
+# الصفوف اللي بيحسبها `0062` ونتيجة كل صف متوقعة، والقيمة الغلط اللي `0061` كان بيسيبها.
+# كل صف بيتحسب بقواعده الفعلية: شرائح (لو فيه شريحة بتمسك الدقايق) ثم معدل الموقع ثم
+# استثناء المجموعة ثم العام.
+LATE_ROWS = [
+    # (id, site, late_minutes, review_status, expected_after_0062, why)
+    ("a1000000-0000-4000-8000-000000000001", SITE_A, 10, "auto", 2000,
+     "شريحة ١٥ دقيقة (٢٠٠٠) بتغلب معدل الموقع ٩٠٠"),
+    ("a1000000-0000-4000-8000-000000000002", SITE_A, 45, "auto", 45 * 900,
+     "برّه الشرائح: معدل استثناء الموقع ٩٠٠"),
+    ("a1000000-0000-4000-8000-000000000003", SITE_B, 45, "approved", 45 * 700,
+     "برّه الشرائح: مفيش استثناء موقع، فاستثناء المجموعة ٧٠٠"),
+    ("a1000000-0000-4000-8000-000000000004", SITE_C, 45, "edited", 45 * 500,
+     "برّه الشرائح: مفيش استثناء موقع ولا مجموعة، فالعام ٥٠٠"),
+    ("a1000000-0000-4000-8000-000000000005", SITE_D, 45, "auto", 0,
+     "استثناء الموقع قافل الخصم (enabled = 0)"),
+    ("a1000000-0000-4000-8000-000000000006", SITE_A, 45, "pending", 45 * 500,
+     "مراجعة لسه مش محسومة: `0062` ما بيلمسهاش، فبتفضل بقيمتها القديمة"),
+]
+
+
+def pre_target(conn, target):
+    """بيانات متعمدة قبل الترحيل الهدف (لاختبار حالات البيانات القديمة)."""
+    if target.startswith("0062"):
+        conn.execute(
+            """UPDATE attendance_rules
+                  SET late_deduction_enabled = 1, late_minute_rate_piasters = 500,
+                      late_deduction_tiers_json = '[{"up_to_minutes":15,"amount_piasters":2000},{"up_to_minutes":30,"amount_piasters":5000}]'
+                WHERE id = 'global'"""
+        )
+        for site_id, name in ((SITE_B, "موقع ب"), (SITE_C, "موقع ج"), (SITE_D, "موقع د")):
+            conn.execute(
+                "INSERT INTO sites (id, name_ar, lat, lng, radius_m) VALUES (?, ?, 31.2, 29.9, 150)",
+                (site_id, name),
+            )
+        conn.execute("INSERT INTO site_groups (id, name_ar) VALUES (?, 'مجموعة الاختبار')", (GROUP_G,))
+        conn.execute("INSERT INTO site_group_members (group_id, site_id) VALUES (?, ?)", (GROUP_G, SITE_B))
+        overrides = [
+            ("site", SITE_A, "late_minute_rate_piasters", 900, "2026-12-01T00:00:00.000Z"),
+            ("group", GROUP_G, "late_minute_rate_piasters", 700, "2026-12-01T00:00:00.000Z"),
+            ("site", SITE_D, "late_deduction_enabled", 0, "2026-12-01T00:00:00.000Z"),
+        ]
+        for scope_type, scope_id, field, value, updated in overrides:
+            conn.execute(
+                """INSERT INTO rule_overrides (scope_type, scope_id, field, value_int, updated_at)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (scope_type, scope_id, field, value, updated),
+            )
+        for index, (row_id, site_id, minutes, review, _expected, _why) in enumerate(LATE_ROWS):
+            conn.execute(
+                """INSERT INTO attendance (id, employee_id, site_id, shift_id, work_date, check_in_at,
+                                           captured_at, lat, lng, accuracy_m, status, late_minutes,
+                                           review_status, late_deduction_piasters)
+                   VALUES (?, ?, ?, ?, ?, '2026-12-01T08:20:00.000Z', '2026-12-01T08:20:00.000Z',
+                           31.2, 29.9, 10, 'late', ?, ?, ?)""",
+                (row_id, EMPLOYEE, site_id, SHIFT, f"2026-12-{index + 1:02d}", minutes, review,
+                 minutes * 500),
+            )
+        conn.commit()
+    if target.startswith("0049"):
+        pre_target_0049(conn)
 
 
 def main():
@@ -220,6 +289,22 @@ def main():
         problems.append(f"عدد الصفوف اتغير: {counts_before} → {counts_after}")
     if row_before != row_after:
         problems.append(f"صف الموظف اتغير: {row_before} → {row_after}")
+    if target.startswith("0062"):
+        for row_id, _site, minutes, review, expected, why in LATE_ROWS:
+            got = conn.execute(
+                "SELECT late_deduction_piasters FROM attendance WHERE id = ?", (row_id,)
+            ).fetchone()
+            if not got or got[0] != expected:
+                problems.append(
+                    f"الصف {row_id} ({minutes} دقيقة، مراجعة {review}): خصم {got[0] if got else None} بدل {expected} — {why}"
+                )
+        clamped = conn.execute(
+            "SELECT min_value, max_value FROM settings WHERE key = 'expenses.daily_limit'"
+        ).fetchone()
+        if clamped != ("1", "1"):
+            problems.append(f"حد المصاريف اليومي مش مقفول على ١: {clamped}")
+        if "cancel_decision_reason" not in [r[1] for r in conn.execute("PRAGMA table_info(penalties)")]:
+            problems.append("عمود penalties.cancel_decision_reason مش موجود")
     if target.startswith("0049"):
         duplicates = conn.execute(
             "SELECT count(*) FROM (SELECT site_id FROM site_group_members GROUP BY site_id HAVING count(*) > 1)"

@@ -54,6 +54,20 @@ wipe_state() {
 }
 
 # بيتأكد إن القاعدة فاضية فعلًا قبل أي مرحلة. لو الجدول لسه مش موجود = فاضية.
+# قراءة رقم واحد من القاعدة مع إعادة محاولة: نداء wrangler d1 ساعات بيرجع فاضي
+# (قفل مؤقت) فالفحص كان بيسقط بسبب الشبكة مش بسبب البيانات. ٣ محاولات وبعدها فاضي.
+d1_count() { # $1=SQL
+  local value=""
+  for _try in 1 2 3 4; do
+    value=$(npx wrangler d1 execute gs-payroll-local --local --json --command "$1" 2>/dev/null \
+      | grep -oE '"c": ?-?[0-9]+' | grep -oE '[-0-9]+' | head -1)
+    [ -n "$value" ] && { printf '%s' "$value"; return 0; }
+    sleep 2
+  done
+  printf '%s' ""
+  return 1
+}
+
 assert_empty_db() { # $1=port (السيرفر لازم يكون شغال) $2=config
   local count
   count=$(npx wrangler d1 execute gs-payroll-local --local -c "${2:-wrangler.test.toml}" --json \
@@ -510,14 +524,10 @@ note "موظفين من غير ربط حجز (employee_id): ${no_link:-?} (ال�
 - فيه موظف من غير ربط حجز بالـemployee_id"; }
 
 # close_op_id: مقفول = فيه علامة، ومفتوح = مفيهوش، ومفيش site.closed لموقع لسه مفتوح.
-closed_no_op=$(npx wrangler d1 execute gs-payroll-local --local --json \
-  --command "SELECT count(*) AS c FROM sites WHERE status = 'closed' AND close_op_id IS NULL" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
-open_with_op=$(npx wrangler d1 execute gs-payroll-local --local --json \
-  --command "SELECT count(*) AS c FROM sites WHERE status = 'active' AND close_op_id IS NOT NULL" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
-closed_without_audit=$(npx wrangler d1 execute gs-payroll-local --local --json \
-  --command "SELECT count(*) AS c FROM sites s WHERE s.status = 'closed' AND NOT EXISTS (SELECT 1 FROM audit_log a WHERE a.action = 'site.closed' AND a.entity_id = s.id)" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
-audit_on_open=$(npx wrangler d1 execute gs-payroll-local --local --json \
-  --command "SELECT count(*) AS c FROM audit_log a WHERE a.action = 'site.closed' AND EXISTS (SELECT 1 FROM sites s WHERE s.id = a.entity_id AND s.status = 'active')" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+closed_no_op=$(d1_count "SELECT count(*) AS c FROM sites WHERE status = 'closed' AND close_op_id IS NULL")
+open_with_op=$(d1_count "SELECT count(*) AS c FROM sites WHERE status = 'active' AND close_op_id IS NOT NULL")
+closed_without_audit=$(d1_count "SELECT count(*) AS c FROM sites s WHERE s.status = 'closed' AND NOT EXISTS (SELECT 1 FROM audit_log a WHERE a.action = 'site.closed' AND a.entity_id = s.id)")
+audit_on_open=$(d1_count "SELECT count(*) AS c FROM audit_log a WHERE a.action = 'site.closed' AND EXISTS (SELECT 1 FROM sites s WHERE s.id = a.entity_id AND s.status = 'active')")
 note "مواقع مقفولة بلا close_op_id: ${closed_no_op:-?} (0)، مفتوحة بعلامة: ${open_with_op:-?} (0)، مقفولة بلا تدقيق: ${closed_without_audit:-?} (0)، تدقيق قفل لموقع مفتوح: ${audit_on_open:-?} (0)"
 [ "${closed_no_op:-1}" = "0" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
 - موقع مقفول بلا close_op_id"; }
@@ -529,8 +539,7 @@ note "مواقع مقفولة بلا close_op_id: ${closed_no_op:-?} (0)، مف�
 - سطر site.closed لموقع لسه مفتوح (تراجع سايب أثر)"; }
 
 # سطر قفل واحد بالظبط لكل موقع (مفيش site.closed مكرر).
-dup_close=$(npx wrangler d1 execute gs-payroll-local --local --json \
-  --command "SELECT count(*) AS c FROM (SELECT entity_id FROM audit_log WHERE action = 'site.closed' GROUP BY entity_id HAVING count(*) > 1)" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+dup_close=$(d1_count "SELECT count(*) AS c FROM (SELECT entity_id FROM audit_log WHERE action = 'site.closed' GROUP BY entity_id HAVING count(*) > 1)")
 note "مواقع ليها أكتر من سطر site.closed: ${dup_close:-?} (المطلوب 0)"
 [ "${dup_close:-1}" = "0" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
 - فيه موقع ليه أكتر من سطر تدقيق site.closed"; }

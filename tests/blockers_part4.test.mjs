@@ -118,9 +118,13 @@ async function restDayState(employeeId, date) {
 test("مانع ١: تعادل ورديتين مفتوحتين = مراجعة مش حضور", async () => {
   // وردية الملف بدأت قبل دلوقتي بـ١٥ دقيقة، ووردية تانية على نفس الموقع بتبدأ بعد ١٥ دقيقة:
   // المسافتين متساويتين والنافذتين مفتوحتين، فالسيرفر لازم يحوّل للمراجعة بدل ما يحسم لوحده.
+  // التعادل لازم يتحسب من **نفس** اللحظة اللي البصمة هتتحسب بيها: لو الورديتين اتحسبوا من
+  // ساعة الحائط وقت الإنشاء والبصمة جت بعد ثواني، المسافتين بيختلفوا بدقيقة والسيرفر بيحسم —
+  // فالاختبار كان بيفشل حسب ثانية التشغيل. بنثبّت `base` واحد ونبعت `captured_at = base`.
+  const base = new Date();
   const worker = await makeWorker(`${RUN}71`, {
-    start: hhmmOffset(-15),
-    secondShiftStart: hhmmOffset(15),
+    start: hhmm(new Date(base.getTime() + 2 * 3600 * 1000 - 15 * 60 * 1000)),
+    secondShiftStart: hhmm(new Date(base.getTime() + 2 * 3600 * 1000 + 15 * 60 * 1000)),
   });
   // هامش التعادل من الإعدادات: ٣٠ دقيقة (فرق الثواني بين الورديتين جوه الهامش).
   // الاختبار مستقل عن ترتيب التشغيل: لو إعداد سابق خلاه ٣٠ بالفعل، السيرفر بيرجّع ٤٢٢
@@ -134,7 +138,8 @@ test("مانع ١: تعادل ورديتين مفتوحتين = مراجعة م�
   assert.equal(Number(tie?.value), 30, `هامش التعادل لازم يكون ٣٠: ${JSON.stringify(tie)}`);
 
   const res = await post("/v1/attendance/check-in", {
-    lat: worker.lat, lng: worker.lng, accuracy_m: 15, captured_at: isoUtc(),
+    lat: worker.lat, lng: worker.lng, accuracy_m: 15,
+    captured_at: base.toISOString().replace(/\.\d+Z$/, "Z"),
   }, { authorization: `Bearer ${worker.token}` });
   assert.equal(res.status, 201, `البصمة فشلت: ${res.status} ${JSON.stringify(await res.clone().json().catch(() => null))}`);
   const body = await res.json();

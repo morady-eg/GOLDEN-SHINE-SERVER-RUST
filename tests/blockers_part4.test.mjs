@@ -410,7 +410,7 @@ test("مانع ٢: فشل محقون في معاملة الاعتماد مابي
   assert.equal(finalRest.substitutes.length, 1, `الرصيد البديل بعد الاعتماد: ${finalRest.substitutes.length}`);
 });
 
-test("مراجعة الإغلاق ٢ — مانع ١: قرارين متعارضين على نفس البصمة = واحد بس بينفذ", async () => {
+test("سباق غير حتمي (توثيقي — مش دليل الحسم): اعتماد ورفض متزامنين على نفس البصمة", async () => {
   const worker = await makeWorker(`${RUN}97`);
   const emp = { authorization: `Bearer ${worker.token}` };
   const day = today();
@@ -423,6 +423,9 @@ test("مراجعة الإغلاق ٢ — مانع ١: قرارين متعارض�
   }, emp)).json();
   assert.equal(attendance.needs_review, true, "أوفلاين = مراجعة");
 
+  // ملاحظة: الاختبار ده بيثبت إن النتيجة النهائية متسقة، بس **مش** بيثبت إن الطلبين
+  // قروا `pending` قبل أي تنفيذ. الدليل الحتمي على الحسم في اختبار
+  // «مراجعة الإغلاق ٣ — قرار تاني من نفس المستخدم على بصمة محسومة».
   const headers = await ops();
   const [approveRes, rejectRes] = await Promise.all([
     post(`/v1/attendance/${attendance.id}/review/approve`, {}, headers),

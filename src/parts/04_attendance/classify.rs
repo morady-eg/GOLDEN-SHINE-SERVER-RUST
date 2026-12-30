@@ -726,6 +726,12 @@ pub async fn apply_review(
                     wasm_bindgen::JsValue::from_str(&row.id),
                 ],
             ));
+            // حارس مباشرة بعد تحديث البصمة: `changes()` = عدد الصفوف اللي الجملة اللي قبله
+            // عدّلتها. صفر صفوف (قرار تاني، ولو من نفس المستخدم) = المعاملة كلها ترجع.
+            statements.push((
+                "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+                Vec::new(),
+            ));
             statements.push(audit(actor, "attendance.rejected", &row.id, "pending".into(), "absent".into()));
         }
         "edit" => {
@@ -760,6 +766,12 @@ pub async fn apply_review(
                     wasm_bindgen::JsValue::from_f64(late as f64),
                 ],
             ));
+            // حارس مباشرة بعد تحديث البصمة: `changes()` = عدد الصفوف اللي الجملة اللي قبله
+            // عدّلتها. صفر صفوف (قرار تاني، ولو من نفس المستخدم) = المعاملة كلها ترجع.
+            statements.push((
+                "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+                Vec::new(),
+            ));
             statements.push(audit(actor, "attendance.edited", &row.id, row.check_in_at.clone(), check_in));
             grant_rest_day(db, env, row, &mut statements).await?;
         }
@@ -777,17 +789,16 @@ pub async fn apply_review(
                     wasm_bindgen::JsValue::from_str(&row.id),
                 ],
             ));
+            // حارس مباشرة بعد تحديث البصمة: `changes()` = عدد الصفوف اللي الجملة اللي قبله
+            // عدّلتها. صفر صفوف (قرار تاني، ولو من نفس المستخدم) = المعاملة كلها ترجع.
+            statements.push((
+                "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+                Vec::new(),
+            ));
             statements.push(audit(actor, "attendance.approved", &row.id, "pending".into(), "approved".into()));
             grant_rest_day(db, env, row, &mut statements).await?;
         }
     }
-    // حارس على **التحديث نفسه**، مش على حالة الصف: `changes()` = عدد الصفوف اللي الجملة
-    // اللي قبله عدّلتها. قرار تاني (حتى من نفس المستخدم) بيلاقي الصف مش `pending` فالتحديث
-    // بيعدّل صفر صفوف، والحارس بيفشل المعاملة كلها — مفيش راحة ولا رصيد بديل ولا تدقيق جزئي.
-    statements.push((
-        "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
-        Vec::new(),
-    ));
     Ok(statements)
 }
 

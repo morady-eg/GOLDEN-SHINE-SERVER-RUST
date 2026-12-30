@@ -43,8 +43,68 @@ pub const STATUS_FAILED: &str = "failed";
 pub const STATUS_NO_DEVICE: &str = "no_device";
 pub const STATUS_QUEUED: &str = "queued";
 
+/// حاجز الاختبار قبل الحجز (بيتفعّل بهيدرز `x-fault`/`x-barrier` في بناء الاختبار بس).
+pub async fn barrier_before_claim(
+    env: &Env,
+    db: &D1Database,
+    req: Option<&Request>,
+) -> Result<(), ApiError> {
+    #[cfg(feature = "fault-injection")]
+    if let Some(request) = req {
+        crate::parts::security::routes::barrier(request, env, db, "push_before_claim").await?;
+    }
+    #[cfg(not(feature = "fault-injection"))]
+    let _ = (env, db, req);
+    Ok(())
+}
+
+/// بيحجز الإرسال لمالك واحد. بيرجّع مفتاح الملكية، أو `None` لو حد تاني حاجزه.
+///
+/// كل مسارات الإرسال (اعتماد مصروف، ماسح `queued`/`failed`، أي حدث) بتمر من هنا — فمفيش
+/// مسار بيبعت من غير حجز.
+pub async fn claim(db: &D1Database, id: &str) -> Result<Option<String>, ApiError> {
+    #[derive(serde::Deserialize)]
+    struct LeaseRow {
+        sending_lease: Option<String>,
+    }
+    let rows = bound(
+        db,
+        "UPDATE notifications
+            SET sending_until = strftime('%Y-%m-%dT%H:%M:%fZ','now','+2 minutes'),
+                sending_lease = lower(hex(randomblob(8)))
+          WHERE id = ?1
+            AND status IN ('queued','failed')
+            AND (sending_until IS NULL
+                 OR sending_until <= strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+         RETURNING sending_lease",
+        &[wasm_bindgen::JsValue::from_str(id)],
+    )?
+    .all()
+    .await
+    .map_err(|_| ApiError::Internal("failed to claim notification"))?;
+    Ok(rows
+        .results::<LeaseRow>()
+        .map_err(|_| ApiError::Internal("failed to decode notification lease"))?
+        .into_iter()
+        .next()
+        .and_then(|row| row.sending_lease))
+}
+
 /// بيدفع إشعار واحد لكل أجهزة صاحبه، وبيحدّث حالته. بيرجّع الحالة النهائية.
-pub async fn deliver(env: &Env, db: &D1Database, item: &Notification) -> Result<String, ApiError> {
+///
+/// `lease` مفتاح الملكية اللي الحجز أدّاه؛ كل تحديث حالة بيشترط مطابقته.
+pub async fn deliver(
+    env: &Env,
+    db: &D1Database,
+    item: &Notification,
+    lease: &str,
+    req: Option<&Request>,
+) -> Result<String, ApiError> {
+    // حاجز الاختبار: بعد الحجز وقبل الإرسال — بيثبت إن مالك الحجز هو اللي بيحمي الحالة.
+    #[cfg(feature = "fault-injection")]
+    if let Some(request) = req {
+        crate::parts::security::routes::barrier(request, env, db, "push_after_claim").await?;
+    }
     let tokens = bound(
         db,
         "SELECT token FROM push_tokens WHERE user_id = ?1 AND active = 1",
@@ -56,7 +116,7 @@ pub async fn deliver(env: &Env, db: &D1Database, item: &Notification) -> Result<
     .results::<TokenRow>()
     .map_err(|_| ApiError::Internal("failed to decode push tokens"))?;
     if tokens.is_empty() {
-        set_status(db, &item.id, STATUS_NO_DEVICE, None).await?;
+        set_status(db, &item.id, lease, STATUS_NO_DEVICE, None).await?;
         return Ok(STATUS_NO_DEVICE.to_string());
     }
     // السر في الإنتاج؛ والـvar مسار اختبار (مفتاح فيه `test` عشان مفيش اتصال شبكة في الاختبار).
@@ -71,7 +131,7 @@ pub async fn deliver(env: &Env, db: &D1Database, item: &Notification) -> Result<
         Ok(text) => match serde_json::from_str::<ServiceAccount>(&text) {
             Ok(account) => account,
             Err(_) => {
-                set_status(db, &item.id, STATUS_FAILED, Some("FCM_SERVICE_ACCOUNT غير صالح")).await?;
+                set_status(db, &item.id, lease, STATUS_FAILED, Some("FCM_SERVICE_ACCOUNT غير صالح")).await?;
                 return Ok(STATUS_FAILED.to_string());
             }
         },
@@ -87,13 +147,14 @@ pub async fn deliver(env: &Env, db: &D1Database, item: &Notification) -> Result<
         }
     }
     let status = if sent > 0 { STATUS_SENT } else { STATUS_FAILED };
-    set_status(db, &item.id, status, if sent > 0 { None } else { last_error.as_deref() }).await?;
+    set_status(db, &item.id, lease, status, if sent > 0 { None } else { last_error.as_deref() }).await?;
     Ok(status.to_string())
 }
 
 async fn set_status(
     db: &D1Database,
     id: &str,
+    lease: &str,
     status: &str,
     error: Option<&str>,
 ) -> Result<(), ApiError> {
@@ -103,7 +164,7 @@ async fn set_status(
             "UPDATE notifications
                 SET status = ?2, attempts = attempts + 1, last_error = ?3, sending_until = NULL,
                     sent_at = CASE WHEN ?2 = 'sent' THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE sent_at END
-              WHERE id = ?1",
+              WHERE id = ?1 AND sending_lease = ?4",
             vec![
                 wasm_bindgen::JsValue::from_str(id),
                 wasm_bindgen::JsValue::from_str(status),
@@ -111,6 +172,7 @@ async fn set_status(
                     Some(value) => wasm_bindgen::JsValue::from_str(value),
                     None => wasm_bindgen::JsValue::NULL,
                 },
+                wasm_bindgen::JsValue::from_str(lease),
             ],
         )],
     )

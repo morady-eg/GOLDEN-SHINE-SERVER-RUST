@@ -186,6 +186,9 @@
 المهمة اللي بيمنع عامل قديم من الكتابة بعد إعادة الحجز)، وعمود `notifications.sending_until` (حجز
 إرسال ذري لإعادة دفع `queued`/`failed`).
 
+**`0068`** — الجزء ٨ (جولة المراجعة ٣): عمود `notifications.sending_lease` — مفتاح ملكية حجز
+الإرسال، وكل تحديث حالة بيشترطه.
+
 **`jobs`** (من `0001`) هي اللي بتشيل المهمتين: `dedupe_key` فريد، `status` (`pending`/`running`/`done`/`failed`/`dead`)، `attempts` لحد `max_attempts` = ٣ وبعدها `dead`.
 
 ## أسرار الـWorker (مش في القاعدة ولا في الريبو)

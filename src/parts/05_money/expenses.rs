@@ -459,7 +459,7 @@ pub async fn approve(req: Request, env: &Env, id: &str) -> Result<Response, ApiE
         .map_err(|_| ApiError::Conflict("تم الوصول للحد الأقصى"))?;
     // الجزء ٨: دفع الإشعار اللي اتسجل في نفس المعاملة (التذكير نفسه اتجدول جوه المعاملة).
     // فشل الدفع ما يفشلش الاعتماد — الإشعار مسجل في القايمة، وماسح `queued` بيعيده بعدين.
-    let _ = crate::parts::notifications::cron::after_expense(env, &db, id, true, &row.employee_id).await;
+    let _ = crate::parts::notifications::cron::after_expense(env, &db, id, true, &row.employee_id, Some(&req)).await;
 
     http::json(
         &serde_json::json!({
@@ -539,7 +539,7 @@ pub async fn reject(mut req: Request, env: &Env, id: &str) -> Result<Response, A
         .await
         .map_err(|_| ApiError::Conflict("الطلب اتحسم في نفس اللحظة"))?;
     // الجزء ٨: دفع إشعار الرفض (مسجل في نفس المعاملة).
-    let _ = crate::parts::notifications::cron::after_expense(env, &db, id, false, &row.employee_id).await;
+    let _ = crate::parts::notifications::cron::after_expense(env, &db, id, false, &row.employee_id, Some(&req)).await;
 
     http::json(&serde_json::json!({ "id": id, "status": "rejected", "reason": reason }), 200)
 }

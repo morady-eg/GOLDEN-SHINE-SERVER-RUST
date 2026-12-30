@@ -481,3 +481,74 @@ test("إشعار failed بيتعاد في الدورة اللي بعدها", asy
   const row = rows(sql(`SELECT status FROM notifications WHERE id = 'note-p8-failed-${RUN}'`))[0];
   assert.equal(row.status, "sent", `الإشعار الفاشل ما اتعادش: ${JSON.stringify(row)}`);
 });
+
+test("اعتماد مصروف بالتزامن مع دورة cron ⇒ إرسال واحد", async () => {
+  const headers = await opsSession();
+  sql(`DELETE FROM notifications`);
+  const employee = await makeEmployee(headers, 61);
+  const user = await makeEmployeeUser(headers, employee.id, "61");
+  sql(`INSERT INTO push_tokens (id, user_id, token, platform, active)
+       VALUES ('tok-p8d-${RUN}', '${user.id}', 'fcm-conc-${RUN}-abcdefghijklmn', 'android', 1)`);
+  sql(`INSERT INTO employee_salaries (id, employee_id, basic_piasters, extra_shift_price_piasters, effective_from)
+       VALUES ('sal-p8d-${RUN}', '${employee.id}', 300000, 15000, '2026-11-01')`);
+  sql(`INSERT INTO expenses (id, employee_id, amount_piasters, description, work_date, status, reference)
+       VALUES ('exp-p8d-${RUN}', '${employee.id}', 12000, 'مصاريف', '2026-11-05', 'pending', 'EXP-P8D-${RUN}')`);
+  sql(`CREATE TABLE IF NOT EXISTS _test_barrier (key TEXT NOT NULL, tag TEXT PRIMARY KEY, at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))`);
+
+  const key = `conc-${RUN}-${Date.now()}`;
+  const paused = (tag) => ({
+    "x-fault": "push_before_claim", "x-barrier": key, "x-barrier-tag": tag, "x-barrier-count": "2",
+  });
+  // اعتماد المصروف ودورة cron في نفس اللحظة، والاتنين بيوقفوا قبل الحجز.
+  const [approve, cron] = await Promise.all([
+    post(`/v1/expenses/exp-p8d-${RUN}/approve`, {}, { ...headers, ...paused(`a-${key}`) }),
+    post("/v1/admin/run-jobs", undefined, { "x-migrate-token": MIGRATE, ...paused(`b-${key}`) }),
+  ]);
+  assert.equal(approve.status, 200, `الاعتماد فشل: ${approve.status} ${await approve.clone().text()}`);
+  assert.equal(cron.status, 200, `الدورة فشلت: ${cron.status} ${await cron.clone().text()}`);
+  assert.equal(one(sql(`SELECT count(*) AS c FROM _test_barrier WHERE key = '${key}'`)), 2,
+    "الطلبين ما وصلوش الحاجز");
+  const row = rows(sql(`SELECT status, attempts FROM notifications
+                        WHERE dedupe_key = 'expense_approved:exp-p8d-${RUN}'`))[0];
+  assert.equal(row.attempts, 1, `الإشعار اتبعت أكتر من مرة: ${JSON.stringify(row)}`);
+  assert.equal(row.status, "sent", `الإشعار ما اتبعتش: ${JSON.stringify(row)}`);
+});
+
+test("عامل إرسال قديم بعد إعادة الحجز ما بيغيّرش الحالة ولا بيمسح حجز عامل تاني", async () => {
+  const headers = await opsSession();
+  const employee = await makeEmployee(headers, 62);
+  const user = await makeEmployeeUser(headers, employee.id, "62");
+  sql(`INSERT INTO push_tokens (id, user_id, token, platform, active)
+       VALUES ('tok-p8e-${RUN}', '${user.id}', 'fcm-stale-${RUN}-abcdefghijkl', 'android', 1)`);
+  sql(`INSERT INTO notifications (id, user_id, employee_id, kind, title_ar, body_ar, data_json, dedupe_key, status)
+       VALUES ('note-p8-stale-${RUN}', '${user.id}', '${employee.id}', 'checkin_reminder',
+               'تذكير', 'نص', '{}', 'stale-seed-${RUN}', 'queued')`);
+  sql(`CREATE TABLE IF NOT EXISTS _test_barrier (key TEXT NOT NULL, tag TEXT PRIMARY KEY, at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))`);
+
+  const key = `stale-${RUN}-${Date.now()}`;
+  // العامل القديم: بيحجز ويوقف بعد الحجز وقبل الإرسال.
+  const oldWorker = post("/v1/admin/run-jobs", undefined, {
+    "x-migrate-token": MIGRATE, "x-fault": "push_after_claim", "x-barrier": key,
+    "x-barrier-tag": `old-${key}`, "x-barrier-count": "1", "x-barrier-go": "1",
+  });
+  for (let i = 0; i < 120 && one(sql(`SELECT count(*) AS c FROM _test_barrier WHERE key = '${key}'`)) < 1; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.equal(one(sql(`SELECT count(*) AS c FROM _test_barrier WHERE key = '${key}'`)), 1, "العامل القديم ما حجزش");
+  // حجزه انتهى، وعامل تاني بياخد الإشعار ويبعته.
+  sql(`UPDATE notifications SET sending_until = strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 minute')
+       WHERE id = 'note-p8-stale-${RUN}'`);
+  const newWorker = await runJobs();
+  assert.equal(newWorker.status, 200, `العامل الجديد فشل: ${newWorker.status}`);
+  const afterNew = rows(sql(`SELECT status, attempts, sending_lease FROM notifications WHERE id = 'note-p8-stale-${RUN}'`))[0];
+  assert.equal(afterNew.status, "sent", `العامل الجديد ما بعتش: ${JSON.stringify(afterNew)}`);
+  assert.equal(afterNew.attempts, 1, `الإرسال اتكرر: ${JSON.stringify(afterNew)}`);
+  // العامل القديم بيرجع: كتابته لازم تترفض لأن الحجز مش حجزه.
+  sql(`INSERT INTO _test_barrier (key, tag) VALUES ('${key}', 'go:${key}')`);
+  const oldResult = await oldWorker;
+  assert.equal(oldResult.status, 200, `العامل القديم رجع بخطأ: ${oldResult.status}`);
+  const afterOld = rows(sql(`SELECT status, attempts, sending_lease FROM notifications WHERE id = 'note-p8-stale-${RUN}'`))[0];
+  assert.equal(afterOld.attempts, 1, `العامل القديم عدّل المحاولات: ${JSON.stringify(afterOld)}`);
+  assert.equal(afterOld.status, "sent", `العامل القديم غيّر الحالة: ${JSON.stringify(afterOld)}`);
+  assert.equal(afterOld.sending_lease, afterNew.sending_lease, `العامل القديم غيّر ملكية الحجز: ${JSON.stringify(afterOld)}`);
+});

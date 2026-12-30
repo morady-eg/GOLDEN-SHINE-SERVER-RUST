@@ -46,9 +46,9 @@ pub async fn run(env: &Env, force: bool, req: Option<&Request>) -> Result<(), Ap
             Err(error) => jobs::finish_err(&db, &job, &error.to_string()).await?,
         }
     }
-    checkin_scan(env, &db).await?;
-    month_ready_scan(env, &db).await?;
-    queued_retry(env, &db).await?;
+    checkin_scan(env, &db, req).await?;
+    month_ready_scan(env, &db, req).await?;
+    queued_retry(env, &db, req).await?;
     Ok(())
 }
 
@@ -101,10 +101,9 @@ async fn touch_slot(db: &D1Database) -> Result<(), ApiError> {
     .map_err(|_| ApiError::Internal("failed to record cron run"))
 }
 
-/// إشعارات فضلت `queued` (مفيش مفتاح FCM وقت تسجيلها، أو فشل الإرسال): بيعيد محاولة الدفع.
-///
-/// ده اللي بيخلي الإشعار اللي اتسجل قبل ما المفتاح يتوفر يوصل بعدين — بدل ما يفضل `queued` للأبد.
-async fn queued_retry(env: &Env, db: &D1Database) -> Result<(), ApiError> {
+/// إشعارات فضلت `queued`/`failed`: بيعيد محاولة الدفع. الحجز الذري جوه `push::claim` هو اللي
+/// بيمنع الإرسال المزدوج — الدالة دي بس بتختار المرشحين.
+async fn queued_retry(env: &Env, db: &D1Database, req: Option<&Request>) -> Result<(), ApiError> {
     #[derive(Deserialize)]
     struct QueuedRow {
         id: String,
@@ -113,25 +112,18 @@ async fn queued_retry(env: &Env, db: &D1Database) -> Result<(), ApiError> {
         body_ar: String,
         data_json: String,
     }
-    // حجز ذري: الصف بيتقفل قبل الإرسال، فطلبان متزامنان ما يبعتوش نفس الإشعار مرتين.
-    // وبنعيد كمان اللي `failed` (محاولة محدودة) بدل ما يفضل فاشل للأبد.
     let rows = bound(
         db,
-        "UPDATE notifications
-            SET sending_until = strftime('%Y-%m-%dT%H:%M:%fZ','now','+2 minutes')
-          WHERE id IN (SELECT id FROM notifications
-                        WHERE status IN ('queued','failed') AND attempts < 5
-                          AND (sending_until IS NULL
-                               OR sending_until <= strftime('%Y-%m-%dT%H:%M:%fZ','now'))
-                        ORDER BY created_at LIMIT 50)
-         RETURNING id, user_id, title_ar, body_ar, data_json",
+        "SELECT id, user_id, title_ar, body_ar, data_json FROM notifications
+          WHERE status IN ('queued','failed') AND attempts < 5
+          ORDER BY created_at LIMIT 50",
         &[],
     )?
     .all()
     .await
-    .map_err(|_| ApiError::Internal("failed to read queued notifications"))?
+    .map_err(|_| ApiError::Internal("failed to read retryable notifications"))?
     .results::<QueuedRow>()
-    .map_err(|_| ApiError::Internal("failed to decode queued notifications"))?;
+    .map_err(|_| ApiError::Internal("failed to decode retryable notifications"))?;
     for row in rows {
         let item = push::Notification {
             id: row.id,
@@ -140,8 +132,11 @@ async fn queued_retry(env: &Env, db: &D1Database) -> Result<(), ApiError> {
             body_ar: row.body_ar,
             data_json: row.data_json,
         };
-        // الفشل هنا مش بيفشل الدورة: الإشعار بيفضل queued وبيتعاد في الدورة اللي بعدها.
-        let _ = push::deliver(env, db, &item).await;
+        // الفشل هنا مش بيفشل الدورة: الصف بيفضل بحالته وبيتعاد في الدورة اللي بعدها.
+        push::barrier_before_claim(env, db, req).await?;
+        if let Ok(Some(lease)) = push::claim(db, &item.id).await {
+            let _ = push::deliver(env, db, &item, &lease, req).await;
+        }
     }
     Ok(())
 }
@@ -169,6 +164,7 @@ async fn receipt_reminder(env: &Env, db: &D1Database, job: &jobs::Job) -> Result
             data_json: &format!("{{\"expense_id\":\"{}\",\"screen\":\"expenses\"}}", payload.expense_id),
             dedupe_key: &format!("expense_receipt_reminder:{}", payload.expense_id),
         },
+        None,
     )
     .await?;
     Ok(())
@@ -185,7 +181,7 @@ struct DueRow {
 
 /// تذكير البصم: مرة واحدة لكل (موظف + تاريخ + وردية)، بعد بداية الوردية + فترة السماح،
 /// وبس لو ما بصمش ومالوش راحة معتمدة النهاردة.
-async fn checkin_scan(env: &Env, db: &D1Database) -> Result<(), ApiError> {
+async fn checkin_scan(env: &Env, db: &D1Database, req: Option<&Request>) -> Result<(), ApiError> {
     let grace = int_setting_checked(env, "jobs.checkin_grace_minutes").await?;
     let now_seconds = (Date::now().as_millis() / 1000) as i64;
     let local = cairo::format_local(cairo::utc_to_local(now_seconds));
@@ -231,6 +227,7 @@ async fn checkin_scan(env: &Env, db: &D1Database) -> Result<(), ApiError> {
                 // مرة واحدة لكل (موظف + تاريخ + وردية).
                 dedupe_key: &format!("checkin_reminder:{}:{}:{}", row.employee_id, today, row.shift_id),
             },
+            req,
         )
         .await?;
     }
@@ -239,7 +236,7 @@ async fn checkin_scan(env: &Env, db: &D1Database) -> Result<(), ApiError> {
 
 /// «الشهر جاهز للقفل»: لأصحاب `payroll.lock`، من أول يوم في الشهر اللي بعده، مرة كل يوم
 /// لحد ما يتقفل (المفتاح فيه الشهر والمستخدم واليوم).
-async fn month_ready_scan(env: &Env, db: &D1Database) -> Result<(), ApiError> {
+async fn month_ready_scan(env: &Env, db: &D1Database, req: Option<&Request>) -> Result<(), ApiError> {
     let now_seconds = (Date::now().as_millis() / 1000) as i64;
     let local = cairo::format_local(cairo::utc_to_local(now_seconds));
     let today = local[..10].to_string();
@@ -297,6 +294,7 @@ async fn month_ready_scan(env: &Env, db: &D1Database) -> Result<(), ApiError> {
                 data_json: &format!("{{\"month\":\"{month}\",\"screen\":\"payroll\"}}"),
                 dedupe_key: &format!("month_ready_to_close:{}:{}:{}", month, holder.user_id, today),
             },
+            req,
         )
         .await?;
     }
@@ -391,11 +389,12 @@ pub async fn expense_event(
     employee_id: &str,
     expense_id: &str,
     amount_piasters: i64,
+    req: Option<&Request>,
 ) -> Result<(), ApiError> {
     if approved {
-        events::expense_approved(env, db, user_id, employee_id, expense_id, amount_piasters).await?;
+        events::expense_approved(env, db, user_id, employee_id, expense_id, amount_piasters, req).await?;
     } else {
-        events::expense_rejected(env, db, user_id, employee_id, expense_id).await?;
+        events::expense_rejected(env, db, user_id, employee_id, expense_id, req).await?;
     }
     Ok(())
 }
@@ -408,6 +407,7 @@ pub async fn after_expense(
     expense_id: &str,
     approved: bool,
     employee_id: &str,
+    req: Option<&Request>,
 ) -> Result<(), ApiError> {
     let key = if approved {
         format!("expense_approved:{expense_id}")
@@ -415,7 +415,11 @@ pub async fn after_expense(
         format!("expense_rejected:{expense_id}")
     };
     if let Some(item) = notification_by_key(db, &key).await? {
-        let _ = push::deliver(env, db, &item).await;
+        // حجز ذري زي أي مسار إرسال تاني: اعتماد مصروف متزامن مع دورة cron ما يبعتش مرتين.
+        push::barrier_before_claim(env, db, req).await?;
+        if let Ok(Some(lease)) = push::claim(db, &item.id).await {
+            let _ = push::deliver(env, db, &item, &lease, req).await;
+        }
     }
     Ok(())
 }

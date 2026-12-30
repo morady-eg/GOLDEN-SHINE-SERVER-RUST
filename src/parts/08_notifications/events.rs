@@ -29,7 +29,12 @@ struct InsertedRow {
 /// بيسجل الإشعار بمفتاحه الفريد. بيرجّع `true` لو اتسجل جديد، و`false` لو نفس المفتاح موجود.
 ///
 /// الدفع بيتم مرة واحدة بس عند أول تسجيل — التكرار ما بيبعتش إشعار تاني.
-pub async fn create(env: &Env, db: &D1Database, draft: Draft<'_>) -> Result<bool, ApiError> {
+pub async fn create(
+    env: &Env,
+    db: &D1Database,
+    draft: Draft<'_>,
+    req: Option<&Request>,
+) -> Result<bool, ApiError> {
     let rows = bound(
         db,
         "INSERT OR IGNORE INTO notifications
@@ -65,8 +70,11 @@ pub async fn create(env: &Env, db: &D1Database, draft: Draft<'_>) -> Result<bool
         body_ar: row.body_ar,
         data_json: row.data_json,
     };
-    // فشل الدفع ما يفشلش تسجيل الإشعار: الصف بيفضل في القايمة بحالته.
-    let _ = push::deliver(env, db, &item).await;
+    // نفس مسار الإرسال الموحّد: حجز ذري، وبعدين دفع. فشل الدفع ما يفشلش تسجيل الإشعار.
+    push::barrier_before_claim(env, db, req).await?;
+    if let Ok(Some(lease)) = push::claim(db, &item.id).await {
+        let _ = push::deliver(env, db, &item, &lease, req).await;
+    }
     Ok(true)
 }
 
@@ -78,6 +86,7 @@ pub async fn expense_approved(
     employee_id: &str,
     expense_id: &str,
     amount_piasters: i64,
+    req: Option<&Request>,
 ) -> Result<bool, ApiError> {
     create(
         env,
@@ -91,6 +100,7 @@ pub async fn expense_approved(
             data_json: &format!("{{\"expense_id\":\"{expense_id}\",\"screen\":\"expenses\"}}"),
             dedupe_key: &format!("expense_approved:{expense_id}"),
         },
+        req,
     )
     .await
 }
@@ -102,6 +112,7 @@ pub async fn expense_rejected(
     user_id: &str,
     employee_id: &str,
     expense_id: &str,
+    req: Option<&Request>,
 ) -> Result<bool, ApiError> {
     create(
         env,
@@ -115,6 +126,7 @@ pub async fn expense_rejected(
             data_json: &format!("{{\"expense_id\":\"{expense_id}\",\"screen\":\"expenses\"}}"),
             dedupe_key: &format!("expense_rejected:{expense_id}"),
         },
+        req,
     )
     .await
 }

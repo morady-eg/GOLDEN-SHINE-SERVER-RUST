@@ -692,8 +692,24 @@ mkdir -p docs/review
   printf '%s' "$GROUP_ROWS"
   echo "| **الإجمالي** | **$PASS** | **$FAIL** |"
   echo
+  echo "## سجل التشغيلين"
+  echo
+  echo "كل تشغيل بيتسجل هنا تلقائيًا في \`docs/review/test-runs.jsonl\` (SHA كامل + العدادات)،"
+  echo "والجدول ده مولّد من نفس الملف — مفيش رقم مكتوب بالنص."
+  echo
+  echo "| التشغيل | SHA الكود المختبر (كامل) | نجح | فشل |"
+  echo "|---|---|---|---|"
+  if [ -f docs/review/test-runs.jsonl ]; then
+    awk -F'|' -v sha="$local_head" 'NF >= 3 && $1 == sha' docs/review/test-runs.jsonl \
+      | nl -w1 -s'|' | while IFS='|' read -r index row_sha pass fail; do
+      echo "| $index | \`$row_sha\` | $pass | $fail |"
+    done
+  fi
+  echo
   echo "فحص إضافي: \`x-fault\` في wasm الإنتاج = $COUNT (المطلوب 0)، وعدد المستخدمين بعد التأسيس المتزامن = ${users_count:-?} (المطلوب 1)."
 } > docs/review/test-report.md
-note "اتكتب تقرير التشغيل في docs/review/test-report.md"
+# سجل التشغيلين: صف واحد لكل تشغيل، والأرقام من العدادات نفسها.
+printf '%s|%s|%s\n' "$local_head" "$PASS" "$FAIL" >> docs/review/test-runs.jsonl
+note "اتكتب تقرير التشغيل في docs/review/test-report.md وسجل التشغيلين في docs/review/test-runs.jsonl"
 [ "$FAIL" = "0" ] && { note "النتيجة: كل الاختبارات ناجحة"; exit 0; }
 exit 1

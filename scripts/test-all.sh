@@ -139,10 +139,9 @@ if [ -n "${TEST_ALL_LINES:-}" ]; then
     sed -n "1,${helpers_end}p" "$0" | sed "s|^cd \"\$(dirname \"\$0\")/..\"$|cd $root|"
     echo
     sed -n "${TEST_ALL_LINES}p" "$0"
-    # ملخص الشريحة: العدادات بتضيع مع العملية، فبنتأكد إن كل شريحة بتقول نتيجتها.
-    echo
-    echo "## ملخص الشريحة ${TEST_ALL_LINES}: نجح=\$PASS فشل=\$FAIL \${FAILED_NAMES:+| الفاشلون:\$FAILED_NAMES}"
-    [ "\$FAIL" = "0" ]
+    # ملخص الشريحة: العدادات بتضيع مع العملية، فبنتأكد إن كل شريحة بتقول نتيجتها،
+    # وخروجها بغير صفر لو فيها فشل (printf بيولّد السطرين للشريحة نفسها).
+    printf '\necho "## ملخص الشريحة %s: نجح=$PASS فشل=$FAIL ${FAILED_NAMES:+| الفاشلون:$FAILED_NAMES}"\n[ "$FAIL" = "0" ]\n' "${TEST_ALL_LINES}"
   } > "$chunk"
   ( unset TEST_ALL_LINES; bash "$chunk" )
   rc=$?

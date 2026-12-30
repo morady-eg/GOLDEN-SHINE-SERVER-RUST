@@ -108,7 +108,7 @@ async function makeSupervisor(index, employeeId) {
   const headers = await ops();
   const supervisor = await (await post("/v1/employees", {
     name_ar: `مشرف مالية ${index}-${RUN}`,
-    mobile: `0100002${tail4(index)}`,
+    mobile: `0100011${tail4(index)}`,
     national_id: `29001015${tail6(index)}`,
     job_id: "job-gs",
     shift_id: SHIFT,
@@ -117,17 +117,17 @@ async function makeSupervisor(index, employeeId) {
   assert.ok(supervisor.id, `المشرف ما اتخلقش: ${JSON.stringify(supervisor)}`);
   await patch(`/v1/employees/${employeeId}`, { supervisor_id: supervisor.id }, headers);
   await post("/v1/users", {
-    mobile: `0100002${tail4(index)}`, role_code: "gs", password: PASSWORD, employee_id: supervisor.id,
+    mobile: `0100011${tail4(index)}`, role_code: "gs", password: PASSWORD, employee_id: supervisor.id,
   }, headers);
   const first = await post("/v1/auth/login", {
-    mobile: `0100002${tail4(index)}`, password: PASSWORD, device_fingerprint: `device-gs-money-${tail4(index)}`,
+    mobile: `0100011${tail4(index)}`, password: PASSWORD, device_fingerprint: `device-gs-money-${tail4(index)}`,
   });
   const temp = (await first.json()).token;
   const final = `Gs-Money-${tail4(index)}!`;
   await post("/v1/auth/password", { current_password: PASSWORD, new_password: final },
     { authorization: `Bearer ${temp}` });
   const login = await post("/v1/auth/login", {
-    mobile: `0100002${tail4(index)}`, password: final, device_fingerprint: `device-gs-money-${tail4(index)}`,
+    mobile: `0100011${tail4(index)}`, password: final, device_fingerprint: `device-gs-money-${tail4(index)}`,
   });
   return { token: (await login.json()).token, employee: supervisor };
 }

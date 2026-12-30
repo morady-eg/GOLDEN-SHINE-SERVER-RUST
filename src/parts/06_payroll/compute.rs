@@ -450,7 +450,12 @@ const PAYSLIPS_INSERT: &str = concat!(
                                  ORDER BY h.effective_at DESC LIMIT 1), 'active') <> 'suspended')
                 AS recorded_rest,
               (SELECT count(*) FROM rest_day_substitutes s
-                WHERE s.employee_id = b.employee_id AND s.month = ?1 AND s.status = 'available')
+                WHERE s.employee_id = b.employee_id AND s.month = ?1 AND s.status = 'available'
+                  -- نفس فلتر الإيقاف: رصيد بيوم جوّه فترة إيقاف مش مدفوع.
+                  AND COALESCE((SELECT h.status FROM employee_status_history h
+                                 WHERE h.employee_id = s.employee_id
+                                   AND date(h.effective_at) <= s.work_date
+                                 ORDER BY h.effective_at DESC LIMIT 1), 'active') <> 'suspended')
                 AS substitute_rest
          FROM blocked b
      ), capped AS (

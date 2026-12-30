@@ -540,3 +540,44 @@ test("الإيقاف: حضور جوّه الإيقاف ما يتحسبش، ود�
                          AND l.work_date = '2026-12-07'`);
   assert.equal(one(inside), 0, `مفيش سطر حضور جوّه الإيقاف: ${inside}`);
 });
+
+test("رصيد البديل والراحة المسجلة جوّه الإيقاف ما يتحسبوش (دورتين إيقاف/عودة)", async () => {
+  await opsSession();
+  const headers = await ops();
+  const worker = await makeEmployee(113, 300000);
+  const id = worker.id;
+  sql(`UPDATE employees SET hired_at = '2026-12-01' WHERE id = '${id}'`);
+  seedAttendance(id, "2026-12", 5); // ١..٥
+  seedAttendance(id, "2026-12", 6, { startDay: 25 }); // ٢٥..٣٠
+  sql(`INSERT INTO employee_status_history (id, employee_id, status, effective_at) VALUES
+        ('sh-${RUN}-t1', '${id}', 'suspended', '2026-12-06T00:00:00.000Z'),
+        ('sh-${RUN}-t2', '${id}', 'active', '2026-12-11T00:00:00.000Z'),
+        ('sh-${RUN}-t3', '${id}', 'suspended', '2026-12-20T00:00:00.000Z'),
+        ('sh-${RUN}-t4', '${id}', 'active', '2026-12-25T00:00:00.000Z')`);
+  // راحتين معتمدتين جوّه الإيقاف (٧ و٢١) — مش مدفوعتين.
+  sql(`INSERT INTO rest_days (id, employee_id, work_date, status, source) VALUES
+        ('rd-${RUN}-x1', '${id}', '2026-12-07', 'approved', 'request'),
+        ('rd-${RUN}-x2', '${id}', '2026-12-21', 'approved', 'request')`);
+  // رصيد بديل: ٢ جوّه الإيقاف (٨ و٢٢) وواحد في فترة مدفوعة (١٥).
+  sql(`INSERT INTO rest_days (id, employee_id, work_date, status, source) VALUES
+        ('rd-${RUN}-y1', '${id}', '2026-12-08', 'cancelled', 'ops'),
+        ('rd-${RUN}-y2', '${id}', '2026-12-22', 'cancelled', 'ops'),
+        ('rd-${RUN}-y3', '${id}', '2026-12-15', 'cancelled', 'ops')`);
+  sql(`INSERT INTO rest_day_substitutes (id, employee_id, rest_day_id, work_date, month, status) VALUES
+        ('sub-${RUN}-x1', '${id}', 'rd-${RUN}-y1', '2026-12-08', '2026-12', 'available'),
+        ('sub-${RUN}-x2', '${id}', 'rd-${RUN}-y2', '2026-12-22', '2026-12', 'available'),
+        ('sub-${RUN}-x3', '${id}', 'rd-${RUN}-y3', '2026-12-15', '2026-12', 'available')`);
+
+  const computed = await post("/v1/payroll/months/2026-12/compute", {}, headers);
+  assert.equal(computed.status, 200, `الحساب فشل: ${computed.status}`);
+  const row = payslip("2026-12", id);
+  assert.equal(one(row, "rest_days"), 1, `راحة واحدة بس (البديل اللي في فترة مدفوعة): ${row}`);
+  assert.equal(one(row, "paid_days"), 12, `مدفوع ١٢ = ١١ حضور + ١ بديل: ${row}`);
+  assert.equal(one(row, "earned_piasters"), 120000, `المستحق ١٢٠٠ جنيه: ${row}`);
+  const used = sql(`SELECT count(*) AS c FROM rest_day_substitutes
+                     WHERE employee_id = '${id}' AND month = '2026-12' AND status = 'used'`);
+  const left = sql(`SELECT count(*) AS c FROM rest_day_substitutes
+                     WHERE employee_id = '${id}' AND month = '2026-12' AND status = 'available'`);
+  assert.equal(one(used), 1, `اتستهلك واحد بس: ${used}`);
+  assert.equal(one(left), 2, `رصيد الإيقاف فضل متاح: ${left}`);
+});

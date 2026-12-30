@@ -56,6 +56,15 @@ UPDATE payslips SET
   earned_piasters = (basic_piasters * paid_days * 2 + earned_denominator) / (2 * earned_denominator)
 WHERE is_final = 0 AND earned_denominator > 0 AND basic_piasters > 0 AND paid_days > 0;
 
+-- الإجمالي والصافي بيتعاد حسابهم من القيم الجديدة (المستحق بالكسر الجديد + الإضافات المفصولة
+-- − المطبّق). من غير كده الكشوف القديمة تفضل بـgross صفر وnet قديم.
+-- ملاحظة موثقة: سطور الكشوف القديمة مش كاملة (مفيش سطور أيام)، فمجموع السطور مش بيساوي الصافي
+-- فيها؛ اللي بيتأكد منه الفحص هو إجمالي والصافي، ومجموع سطور الإضافات = المكافآت + التطبيقات.
+UPDATE payslips SET
+  gross_piasters = earned_piasters + bonuses_piasters + extra_shifts_piasters,
+  net_piasters = MAX(0, earned_piasters + bonuses_piasters + extra_shifts_piasters - deductions_applied_piasters)
+WHERE is_final = 0;
+
 -- أرضية الصافي في مكان واحد: العمود ده بيتقرا منه الحساب، وقيمته من الإعداد.
 ALTER TABLE payslips ADD COLUMN net_floor_piasters INTEGER NOT NULL DEFAULT 0;
 UPDATE payslips SET net_floor_piasters = COALESCE((SELECT CAST(value AS INTEGER) FROM settings

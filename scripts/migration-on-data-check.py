@@ -278,6 +278,24 @@ def pre_target(conn, target):
                    VALUES (?, '99999999-9999-4999-8999-999999999999', ?, 'سطر قديم', ?, 'addition')""",
                 (line_id, kind, amount),
             )
+        # كشف تالت: مكافأة ٧٠٠ وتطبيق ٣٠٠ مع بعض ⇒ لازم يفضلوا ٧٠٠ و٣٠٠.
+        conn.execute(
+            """INSERT INTO payslips (id, employee_id, month, basic_piasters, daily_rate_piasters,
+                                    paid_days, earned_piasters, late_minutes, late_deduction_piasters,
+                                    deductions_piasters, additions_piasters, gross_piasters, net_piasters)
+               VALUES ('99999999-9999-4999-8999-999999999997', ?, '2026-10', 400000, 13333,
+                       30, 400000, 0, 0, 0, 1000, 401000, 401000)""",
+            (EMPLOYEE,),
+        )
+        for line_id, kind, amount in (
+            ("aaaaaaaa-0000-4000-8000-000000000003", "bonus", 700),
+            ("aaaaaaaa-0000-4000-8000-000000000004", "extra_shift", 300),
+        ):
+            conn.execute(
+                """INSERT INTO payslip_lines (id, payslip_id, kind, description, amount_piasters, direction)
+                   VALUES (?, '99999999-9999-4999-8999-999999999997', ?, 'سطر قديم', ?, 'addition')""",
+                (line_id, kind, amount),
+            )
         # كشف تاني من غير أي سطور: الإضافات المدموجة كلها مكافآت، والتطبيقات صفر.
         conn.execute(
             """INSERT INTO payslips (id, employee_id, month, basic_piasters, daily_rate_piasters,
@@ -361,6 +379,42 @@ def main():
         ).fetchone()
         if bare != (800, 0):
             problems.append(f"كشف من غير سطور: لازم (800, 0) مش {bare}")
+        # الكشف اللي فيه الصنفين مع بعض: كل واحد بياخد سطوره.
+        both = conn.execute(
+            """SELECT bonuses_piasters, extra_shifts_piasters FROM payslips
+                WHERE id = '99999999-9999-4999-8999-999999999997'"""
+        ).fetchone()
+        if both != (700, 300):
+            problems.append(f"كشف فيه مكافأة وتطبيق: لازم (700, 300) مش {both}")
+
+        # الإجمالي والصافي بيتعاد حسابهم من القيم الجديدة.
+        for slip_id, why in (
+            ("99999999-9999-4999-8999-999999999999", "الكشف الأول"),
+            ("99999999-9999-4999-8999-999999999998", "الكشف من غير سطور"),
+            ("99999999-9999-4999-8999-999999999997", "كشف المكافأة والتطبيق"),
+        ):
+            earned, bonuses, extra, applied, gross, net = conn.execute(
+                """SELECT earned_piasters, bonuses_piasters, extra_shifts_piasters,
+                          deductions_applied_piasters, gross_piasters, net_piasters
+                     FROM payslips WHERE id = ?""",
+                (slip_id,),
+            ).fetchone()
+            want_gross = earned + bonuses + extra
+            want_net = max(0, want_gross - applied)
+            if gross != want_gross or net != want_net:
+                problems.append(
+                    f"{why}: الإجمالي/الصافي مش متسقين — {gross}/{net} بدل {want_gross}/{want_net}"
+                )
+            # سطور الإضافات لازم تساوي المكافآت + التطبيقات.
+            line_count, lines = conn.execute(
+                """SELECT count(*), COALESCE(SUM(amount_piasters), 0) FROM payslip_lines
+                    WHERE payslip_id = ? AND direction = 'addition'""",
+                (slip_id,),
+            ).fetchone()
+            # الكشف اللي مالهوش سطور إضافات: مفيش سطور تتطابق معاه، وده متوقع.
+            if line_count and lines != bonuses + extra:
+                problems.append(f"{why}: سطور الإضافات {lines} ≠ المكافآت + التطبيقات {bonuses + extra}")
+
         # المبلغ الأصلي للسطور القديمة بيتعبّى من المبلغ.
         originals = conn.execute(
             """SELECT count(*) FROM payslip_lines

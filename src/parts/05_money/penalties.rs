@@ -217,17 +217,18 @@ pub struct PenaltyRow {
     pub cancel_requested_by_user_id: Option<String>,
     pub cancel_requested_at: Option<String>,
     pub cancel_request_reason: Option<String>,
+    pub cancel_decision_reason: Option<String>,
 }
 
 const COLUMNS: &str = "p.id, p.employee_id, NULL AS employee_name, p.catalog_id, p.amount_piasters,
      p.work_date, p.reason, p.status, p.ops_approval_status, p.reference, p.created_by_user_id,
      p.created_at, p.cancel_reason, p.cancel_requested_by_user_id, p.cancel_requested_at,
-     p.cancel_request_reason";
+     p.cancel_request_reason, p.cancel_decision_reason";
 
 const LIST_COLUMNS: &str = "p.id, p.employee_id, m.name_ar AS employee_name, p.catalog_id, p.amount_piasters,
      p.work_date, p.reason, p.status, p.ops_approval_status, p.reference, p.created_by_user_id,
      p.created_at, p.cancel_reason, p.cancel_requested_by_user_id, p.cancel_requested_at,
-     p.cancel_request_reason";
+     p.cancel_request_reason, p.cancel_decision_reason";
 
 async fn load(db: &worker::D1Database, id: &str) -> Result<PenaltyRow, ApiError> {
     bound(
@@ -662,7 +663,7 @@ pub async fn decide_cancel_request(mut req: Request, env: &Env, id: &str) -> Res
                     SET status = 'cancelled', cancelled_by_user_id = ?1,
                         cancelled_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'), cancel_reason = ?2,
                         cancel_requested_at = NULL, cancel_requested_by_user_id = NULL,
-                        cancel_request_reason = NULL
+                        cancel_request_reason = NULL, cancel_decision_reason = ?2
                   WHERE id = ?3 AND status = 'active' AND cancel_requested_at IS NOT NULL",
                 vec![text(&actor.id), text(&reason), text(id)],
             ),
@@ -671,7 +672,14 @@ pub async fn decide_cancel_request(mut req: Request, env: &Env, id: &str) -> Res
                 Vec::new(),
             ),
             step_statement("penalty", id, "cancelled", "cancelled", Some(&actor), Some(&reason))?,
-            audit(&actor, "penalty.cancel_request_approved", "penalty", id, "active", "cancelled"),
+            audit(
+                &actor,
+                "penalty.cancel_request_approved",
+                "penalty",
+                id,
+                "active",
+                &format!("cancelled: {reason}"),
+            ),
         ];
         if let Some(user) = employee_user_id(&db, &row.employee_id).await? {
             statements.push(notify_user(
@@ -690,15 +698,22 @@ pub async fn decide_cancel_request(mut req: Request, env: &Env, id: &str) -> Res
             (
                 "UPDATE penalties
                     SET cancel_requested_at = NULL, cancel_requested_by_user_id = NULL,
-                        cancel_request_reason = NULL
+                        cancel_request_reason = NULL, cancel_decision_reason = ?2
                   WHERE id = ?1 AND status = 'active' AND cancel_requested_at IS NOT NULL",
-                vec![text(id)],
+                vec![text(id), text(&reason)],
             ),
             (
                 "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
                 Vec::new(),
             ),
-            audit(&actor, "penalty.cancel_request_rejected", "penalty", id, "requested", "rejected"),
+            audit(
+                &actor,
+                "penalty.cancel_request_rejected",
+                "penalty",
+                id,
+                "requested",
+                &format!("rejected: {reason}"),
+            ),
         ];
         if let Some(requester) = row.cancel_requested_by_user_id.as_deref() {
             statements.push(notify_user(

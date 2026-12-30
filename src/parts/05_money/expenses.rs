@@ -136,21 +136,36 @@ pub async fn create(mut req: Request, env: &Env) -> Result<Response, ApiError> {
     let id = crate::parts::security::session::uuid_like()?;
     let reference = reference("EXP")?;
     let mut statements: Vec<Statement> = vec![(
-        "INSERT INTO expenses (id, employee_id, amount_piasters, description, work_date, status,
-                               requested_by_user_id, reference)
-         SELECT ?1, ?2, ?3, 'مصاريف', ?4, 'pending', ?5, ?6
-          WHERE (SELECT count(*) FROM expenses
-                  WHERE employee_id = ?2 AND work_date = ?4
-                    AND status IN ('pending','first_approved','approved')) < ?7",
-        vec![
-            text(&id),
-            text(&employee_id),
-            number(body.amount_piasters),
-            text(&date),
-            text(&actor.id),
-            text(&reference),
-            number(daily_limit),
-        ],
+        concat!(
+            "INSERT INTO expenses (id, employee_id, amount_piasters, description, work_date, status,
+                                   requested_by_user_id, reference)
+             SELECT ?1, ?2, ?3, 'مصاريف', ?4, 'pending', ?5, ?6
+              WHERE (SELECT count(*) FROM expenses
+                      WHERE employee_id = ?2 AND work_date = ?4
+                        AND status IN ('pending','first_approved','approved')) < ?7
+                AND ",
+            crate::cap_sql_request!(8)
+        ),
+        {
+            let mut values: Vec<wasm_bindgen::JsValue> = vec![
+                text(&id),
+                text(&employee_id),
+                number(body.amount_piasters),
+                text(&date),
+                text(&actor.id),
+                text(&reference),
+                number(daily_limit),
+            ];
+            values.extend(cap::cap_values(
+                body.amount_piasters,
+                &employee_id,
+                &month,
+                None,
+                None,
+                &date,
+            ));
+            values
+        },
     )];
     // حارس مباشرة بعد الإدخال الشرطي: صفر صفوف = الحد اليومي اتعدى، والمعاملة كلها ترجع.
     statements.push((
@@ -244,11 +259,27 @@ pub async fn edit(mut req: Request, env: &Env, id: &str) -> Result<Response, Api
     let window = int_setting_checked(env, "expenses.edit_window_minutes").await?;
     let statements: Vec<Statement> = vec![
         (
-            "UPDATE expenses
-                SET amount_piasters = ?1
-              WHERE id = ?2 AND status = 'pending'
-                AND (strftime('%s','now') - strftime('%s', created_at)) < ?3",
-            vec![number(body.amount_piasters), text(id), number(window * 60)],
+            concat!(
+                "UPDATE expenses
+                    SET amount_piasters = ?1
+                  WHERE id = ?2 AND status = 'pending'
+                    AND (strftime('%s','now') - strftime('%s', created_at)) < ?3
+                    AND ",
+                crate::cap_sql_request!(4)
+            ),
+            {
+                let mut values: Vec<wasm_bindgen::JsValue> =
+                    vec![number(body.amount_piasters), text(id), number(window * 60)];
+                values.extend(cap::cap_values(
+                    body.amount_piasters,
+                    &row.employee_id,
+                    &month,
+                    Some(id),
+                    None,
+                    &row.work_date,
+                ));
+                values
+            },
         ),
         (
             "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",

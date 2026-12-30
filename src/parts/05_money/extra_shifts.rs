@@ -224,6 +224,17 @@ pub async fn create(mut req: Request, env: &Env) -> Result<Response, ApiError> {
             data,
             &format!("extra_shift_requested:{id}:"),
         )?);
+        if let Some(user) = employee_user_id(&db, &body.employee_id).await? {
+            statements.push(notify_user(
+                &user,
+                Some(&body.employee_id),
+                "extra_shift_requested",
+                "اتسجل لك تطبيق",
+                "اتسجل لك تطبيق ومستني اعتماد مدير التشغيل",
+                serde_json::json!({ "extra_shift_id": id }),
+                &format!("extra_shift_employee_pending:{id}"),
+            )?);
+        }
     }
     run_batch_n(&db, statements)
         .await
@@ -268,7 +279,8 @@ pub async fn approve(req: Request, env: &Env, id: &str) -> Result<Response, ApiE
         if row.status != "pending" {
             return Err(ApiError::Conflict("التطبيق مستني اعتماد مدير التشغيل"));
         }
-        let statements: Vec<Statement> = vec![
+        ensure_month_open(&db, &row.work_date).await?;
+        let mut statements: Vec<Statement> = vec![
             (
                 "UPDATE extra_shifts
                     SET status = 'first_approved', first_approved_by_user_id = ?1,
@@ -292,6 +304,17 @@ pub async fn approve(req: Request, env: &Env, id: &str) -> Result<Response, ApiE
                 &format!("extra_shift_first:{id}:"),
             )?,
         ];
+        if let Some(user) = employee_user_id(&db, &row.employee_id).await? {
+            statements.push(notify_user(
+                &user,
+                Some(&row.employee_id),
+                "extra_shift_requested",
+                "تطبيقك اتوافق عليه",
+                "تطبيقك مستني اعتماد مدير التشغيل",
+                serde_json::json!({ "extra_shift_id": id }),
+                &format!("extra_shift_employee_first:{id}"),
+            )?);
+        }
         run_batch_n(&db, statements)
             .await
             .map_err(|_| ApiError::Conflict("التطبيق اتحسم في نفس اللحظة"))?;

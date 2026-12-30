@@ -608,3 +608,91 @@ test("الإشعارات: ops والمشرف بيوصلهم إشعار، مش ا
   const opsKindsAfter = (Array.isArray(opsAfter) ? opsAfter : []).map((row) => row.kind);
   assert.ok(opsKindsAfter.includes("extra_shift_requested"), `إشعار تطبيق لـops لازم يوصل: ${opsKindsAfter.join(",")}`);
 });
+
+test("السقف وقت الطلب: المصروف المعلّق بيتحسب في طلب تاني (جزاء)", async () => {
+  await opsSession();
+  const worker = await makeEmployee(191);
+  await setSalary(worker.employee.id, 300000); // المتاح ٢٥٠٠ جنيه
+  const emp = { authorization: `Bearer ${worker.token}` };
+  const headers = await ops();
+  const item = await makeCatalogItem(`جزاء معلّق سقف ${RUN}191`, 10); // ١٠٠٠ جنيه
+
+  const expense = await post("/v1/expenses", { amount_piasters: 200000 }, emp);
+  assert.equal(expense.status, 201, `طلب المصاريف فشل: ${expense.status}`);
+
+  // المصروف لسه معلّق، ومع ذلك بيتحسب: ٢٠٠٠ + ١٠٠٠ > ٢٥٠٠.
+  const penalty = await post("/v1/penalties",
+    { employee_id: worker.employee.id, catalog_id: item.id, reason: "سقف" }, headers);
+  assert.equal(penalty.status, 422, `المعلّق لازم يتحسب وقت الطلب: ${penalty.status}`);
+  assert.equal((await penalty.json()).error.message, "تم الوصول للحد الأقصى");
+});
+
+test("السقف: طلبين مصاريف متزامنين لنفس الموظف — واحد بس بيتسجل", async () => {
+  await opsSession();
+  const worker = await makeEmployee(201);
+  await setSalary(worker.employee.id, 300000);
+  const emp = { authorization: `Bearer ${worker.token}` };
+
+  const results = await Promise.all([
+    post("/v1/expenses", { amount_piasters: 200000 }, emp),
+    post("/v1/expenses", { amount_piasters: 200000 }, emp),
+  ]);
+  const statuses = results.map((res) => res.status).sort();
+  // الخاسر إما حارس اليوم (٤٠٩) أو حارس السقف (٤٢٢) — المهم إن واحد بس بيتسجل.
+  assert.equal(statuses.filter((code) => code === 201).length, 1, `واحد بس لازم ينجح: ${statuses.join(",")}`);
+  assert.ok([409, 422].includes(statuses[1]), `الخاسر لازم يترفض: ${statuses.join(",")}`);
+  const stored = sql(`SELECT count(*) AS c FROM expenses WHERE employee_id = '${worker.employee.id}'
+                        AND status IN ('pending','first_approved','approved')`);
+  assert.match(stored, /"c":\s*1/, "طلب واحد بس في القاعدة");
+});
+
+test("طلب إلغاء الجزاء: سبب القرار بيتحفظ في القاعدة والتدقيق", async () => {
+  await opsSession();
+  const worker = await makeEmployee(211);
+  await setSalary(worker.employee.id, 600000);
+  const supervisor = await makeSupervisor(212, worker.employee.id);
+  const gs = { authorization: `Bearer ${supervisor.token}` };
+  const headers = await ops();
+  const item = await makeCatalogItem(`جزاء سبب ${RUN}211`, 1);
+
+  const signed = await (await post("/v1/penalties",
+    { employee_id: worker.employee.id, catalog_id: item.id, reason: "جزاء" }, gs)).json();
+  await post(`/v1/penalties/${signed.id}/approve`, {}, headers);
+  await post(`/v1/penalties/${signed.id}/cancel`, { reason: "اتسجل بالغلط" }, gs);
+
+  const rejected = await post(`/v1/penalties/${signed.id}/cancel-request`,
+    { decision: "reject", reason: "الجزاء مستحق" }, headers);
+  assert.equal(rejected.status, 200, `رفض الطلب فشل: ${rejected.status}`);
+
+  const rows = await (await get("/v1/penalties", headers)).json();
+  const row = rows.penalties.find((entry) => entry.id === signed.id);
+  assert.equal(row.cancel_decision_reason, "الجزاء مستحق", "سبب الرفض لازم يتحفظ");
+
+  const auditRow = sql(`SELECT new_value FROM audit_log
+                          WHERE action = 'penalty.cancel_request_rejected' AND entity_id = '${signed.id}'
+                          ORDER BY id DESC LIMIT 1`);
+  assert.match(auditRow, /الجزاء مستحق/, "التدقيق لازم يسجل السبب مش الانتقال بس");
+});
+
+test("التطبيقات: الموظف بيوصله إشعار التسجيل المعلّق والاعتماد", async () => {
+  await opsSession();
+  const worker = await makeEmployee(221);
+  await setSalary(worker.employee.id, 600000, 20000);
+  const site = await makeSite(`موقع إشعار ٢ ${RUN}221`);
+  const supervisor = await makeSupervisor(222, worker.employee.id);
+  const gs = { authorization: `Bearer ${supervisor.token}` };
+  const emp = { authorization: `Bearer ${worker.token}` };
+  const headers = await ops();
+
+  const created = await (await post("/v1/extra-shifts",
+    { employee_id: worker.employee.id, site_id: site.id }, gs)).json();
+  const pendingInbox = await (await get("/v1/me/notifications", emp)).json();
+  const pendingKinds = (Array.isArray(pendingInbox) ? pendingInbox : []).map((row) => row.kind);
+  assert.ok(pendingKinds.includes("extra_shift_requested"), `إشعار التسجيل المعلّق لازم يوصل: ${pendingKinds.join(",")}`);
+
+  const approved = await post(`/v1/extra-shifts/${created.id}/approve`, {}, headers);
+  assert.equal(approved.status, 200, `اعتماد ops فشل: ${approved.status}`);
+  const inbox = await (await get("/v1/me/notifications", emp)).json();
+  const kinds = (Array.isArray(inbox) ? inbox : []).map((row) => row.kind);
+  assert.ok(kinds.includes("extra_shift_approved"), `إشعار الاعتماد لازم يوصل: ${kinds.join(",")}`);
+});

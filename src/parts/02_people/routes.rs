@@ -952,7 +952,7 @@ pub async fn set_salary(mut req: Request, env: &Env, id: &str) -> Result<Respons
     .map_err(|_| ApiError::Internal("failed to read salary history"))?
     .is_some();
     let effective_from = if has_salary {
-        next_month_first_day()
+        next_month_first_day()?
     } else {
         current_month_first_day()?
     };
@@ -1009,11 +1009,16 @@ fn current_month_first_day() -> Result<String, ApiError> {
     Ok(format!("{}-01", &today[0..7]))
 }
 
-/// أول يوم في الشهر اللي بعد الشهر الحالي (UTC) — بصيغة YYYY-MM-DD.
-fn next_month_first_day() -> String {
-    let now = crate::parts::security::session::now_iso();
-    let year: i32 = now.get(0..4).and_then(|part| part.parse().ok()).unwrap_or(2026);
-    let month: i32 = now.get(5..7).and_then(|part| part.parse().ok()).unwrap_or(1);
+/// أول يوم في الشهر اللي بعد الشهر الحالي **بتوقيت القاهرة** — بصيغة YYYY-MM-DD.
+fn next_month_first_day() -> Result<String, ApiError> {
+    let today = crate::parts::attendance::leaves::today_cairo()?;
+    Ok(next_month_first_day_for(&today))
+}
+
+/// أول يوم في الشهر اللي بعد تاريخ محلي (`YYYY-MM-DD`) — دالة نقية عشان تتختبر.
+fn next_month_first_day_for(local_date: &str) -> String {
+    let year: i32 = local_date.get(0..4).and_then(|part| part.parse().ok()).unwrap_or(2026);
+    let month: i32 = local_date.get(5..7).and_then(|part| part.parse().ok()).unwrap_or(1);
     let (year, month) = if month == 12 { (year + 1, 1) } else { (year, month + 1) };
     format!("{year:04}-{month:02}-01")
 }
@@ -1817,4 +1822,41 @@ pub fn valid_date(text: &str) -> bool {
         return false;
     }
     bytes.len() == 16 || matches!(bytes[16], b':' | b'.' | b'Z' | b'+' | b'-')
+}
+
+#[cfg(test)]
+mod salary_month_tests {
+    use super::*;
+
+    /// تاريخ القاهرة من وقت UTC صريح (نفس مسار `today_cairo` بس بوقت ثابت).
+    fn cairo_date(utc: &str) -> String {
+        let seconds = crate::parts::time::rules::parse_utc(utc).expect("وقت صالح");
+        crate::parts::time::cairo::format_local(crate::parts::time::cairo::utc_to_local(seconds))
+            [..10]
+            .to_string()
+    }
+
+    /// آخر ساعة في ديسمبر UTC = أول يوم في يناير بتوقيت القاهرة (شتوي +٢).
+    #[test]
+    fn بداية_الشهر_بتوقيت_القاهرة_في_الشتا() {
+        assert_eq!(cairo_date("2026-12-31T22:30:00Z"), "2027-01-01");
+        // UTC لسه ديسمبر، فالحساب بتوقيت UTC كان هيطلع شهر مختلف.
+        assert_eq!(next_month_first_day_for(&cairo_date("2026-12-31T22:30:00Z")), "2027-02-01");
+        assert_eq!(next_month_first_day_for("2026-12-31"), "2027-01-01");
+    }
+
+    /// نفس الحد في الصيف (التوقيت الصيفي +٣): مش ساعتين ثابتين.
+    #[test]
+    fn بداية_الشهر_بتوقيت_القاهرة_في_الصيف() {
+        assert_eq!(cairo_date("2026-07-31T21:30:00Z"), "2026-08-01");
+        assert_eq!(next_month_first_day_for(&cairo_date("2026-07-31T21:30:00Z")), "2026-09-01");
+        // وفي الشتا نفس الساعة UTC بتكون لسه ٣١ يوليو.
+        assert_eq!(cairo_date("2026-12-31T21:30:00Z"), "2026-12-31");
+    }
+
+    #[test]
+    fn تحويل_السنة() {
+        assert_eq!(next_month_first_day_for("2026-12-15"), "2027-01-01");
+        assert_eq!(next_month_first_day_for("2026-01-31"), "2026-02-01");
+    }
 }

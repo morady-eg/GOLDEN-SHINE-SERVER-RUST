@@ -28,6 +28,7 @@ use super::common::{maybe, number, text};
 #[macro_export]
 macro_rules! cap_sql {
     (1) => { $crate::cap_sql!(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11) };
+    (2) => { $crate::cap_sql!(2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12) };
     (3) => { $crate::cap_sql!(3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13) };
     (4) => { $crate::cap_sql!(4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14) };
     (11) => { $crate::cap_sql!(11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21) };
@@ -37,6 +38,41 @@ macro_rules! cap_sql {
         concat!(
             "(?", $amount, " + COALESCE((SELECT SUM(e.amount_piasters) FROM expenses e",
             " WHERE e.employee_id = ?", $emp1, " AND e.status = 'approved'",
+            " AND substr(e.work_date, 1, 7) = ?", $month1,
+            " AND (?", $excl_exp, " IS NULL OR e.id <> ?", $excl_exp, ")), 0)",
+            " + COALESCE((SELECT SUM(p.amount_piasters) FROM penalties p",
+            " WHERE p.employee_id = ?", $emp2, " AND p.status = 'active'",
+            " AND p.ops_approval_status IN ('not_required','approved')",
+            " AND substr(p.work_date, 1, 7) = ?", $month2,
+            " AND (?", $excl_pen, " IS NULL OR p.id <> ?", $excl_pen, ")), 0)",
+            " + COALESCE((SELECT SUM(a.late_deduction_piasters) FROM attendance a",
+            " WHERE a.employee_id = ?", $emp3, " AND substr(a.work_date, 1, 7) = ?", $month3,
+            " AND a.status = 'late' AND a.review_status IN ('auto','approved','edited')), 0)",
+            ") <= (COALESCE((SELECT basic_piasters FROM employee_salaries",
+            " WHERE employee_id = ?", $emp4, " AND effective_from <= ?", $date,
+            " ORDER BY effective_from DESC LIMIT 1), 0)",
+            " - COALESCE((SELECT CAST(value AS INTEGER) FROM settings",
+            " WHERE key = 'payroll.net_floor_piasters'), 0))"
+        )
+    };
+}
+
+/// شرط السقف **وقت الطلب**: بيحسب كمان المصاريف المعلّقة والموافقة الأولى، عشان الطلب
+/// اللي هيعدّي المتاح يترفض فورًا بدل ما يتقبل ويتعلق وبعدين يترفض عند الاعتماد.
+#[macro_export]
+macro_rules! cap_sql_request {
+    (1) => { $crate::cap_sql_request!(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11) };
+    (2) => { $crate::cap_sql_request!(2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12) };
+    (3) => { $crate::cap_sql_request!(3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13) };
+    (4) => { $crate::cap_sql_request!(4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14) };
+    (8) => { $crate::cap_sql_request!(8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18) };
+    ($amount:literal, $emp1:literal, $month1:literal, $excl_exp:literal,
+     $emp2:literal, $month2:literal, $excl_pen:literal,
+     $emp3:literal, $month3:literal, $emp4:literal, $date:literal) => {
+        concat!(
+            "(?", $amount, " + COALESCE((SELECT SUM(e.amount_piasters) FROM expenses e",
+            " WHERE e.employee_id = ?", $emp1,
+            " AND e.status IN ('pending','first_approved','approved')",
             " AND substr(e.work_date, 1, 7) = ?", $month1,
             " AND (?", $excl_exp, " IS NULL OR e.id <> ?", $excl_exp, ")), 0)",
             " + COALESCE((SELECT SUM(p.amount_piasters) FROM penalties p",
@@ -97,7 +133,7 @@ pub async fn cap_allows(
     exclude_penalty: Option<&str>,
     on_date: &str,
 ) -> Result<bool, ApiError> {
-    let sql = format!("SELECT CASE WHEN {} THEN 1 ELSE 0 END AS ok", crate::cap_sql!(1));
+    let sql = format!("SELECT CASE WHEN {} THEN 1 ELSE 0 END AS ok", crate::cap_sql_request!(1));
     let values = cap_values(amount_piasters, employee_id, month, exclude_expense, exclude_penalty, on_date);
     let row = bound(db, &sql, &values)?
         .first::<OkRow>(None)

@@ -427,7 +427,6 @@ run_suite "إعدادات الجزء ٤" tests/settings_part4.test.mjs || true
 run_suite "راحة أسبوعية (الجزء ٤)" tests/leaves_part4.test.mjs || true
 run_suite "بصمة وتصنيف (الجزء ٤)" tests/attendance_part4.test.mjs || true
 run_suite "مصفوفة GPS (الجزء ٤)" tests/gps_matrix_part4.test.mjs || true
-run_suite "الحركات المالية (الجزء ٥)" tests/money_part5.test.mjs || true
 # الجزء ٥: كل حركة ليها سطر موافقة واحد على الأقل، وكل مبلغ مرجعي فريد، والشهر المقفول بيترفض.
 money_refs=$(npx wrangler d1 execute gs-payroll-local --local --json \
   --command "SELECT count(*) AS c FROM (SELECT reference FROM (SELECT reference FROM expenses WHERE reference IS NOT NULL UNION ALL SELECT reference FROM extra_shifts WHERE reference IS NOT NULL UNION ALL SELECT reference FROM penalties WHERE reference IS NOT NULL UNION ALL SELECT reference FROM bonuses WHERE reference IS NOT NULL) GROUP BY reference HAVING count(*) > 1)" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
@@ -567,6 +566,20 @@ done
 note "أكواد محجوزة: ${reserved:-?} (المطلوب >= 4)"
 [ "${reserved:-0}" -ge 4 ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
 - الحجز الدائم مش شغال"; }
+kill_all; wait_gone || true
+
+# الجزء ٥ على قاعدة نضيفة خاصة بيه: بيعمل bootstrap بنفسه، وفصله بيقصّر الشريحة اللي قبله
+# (كانت بتعدي سقف مدة التنفيذ عندي) وبيخلي الاختبار مش معتمد على بقايا بيانات غيره.
+say "٤و) الحركات المالية (الجزء ٥) على قاعدة فاضية"
+wipe_state || { note "المسح فشل"; exit 1; }
+start_server wrangler.test.toml "$PORT" /tmp/server-money.log
+wait_health "$PORT" 60 /tmp/server-money.log || { note "السيرفر ما ردّش"; exit 1; }
+curl -s -m 60 -o /dev/null -X POST -H "x-migrate-token: $MIGRATE_TOKEN" \
+  -H 'content-type: application/json' -d '{}' "http://127.0.0.1:$PORT/v1/admin/migrate"
+npx wrangler d1 execute gs-payroll-local --local --command \
+  "CREATE TABLE IF NOT EXISTS _test_barrier (key TEXT NOT NULL, tag TEXT PRIMARY KEY, at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))" >/tmp/money-barrier.log 2>&1 \
+  || note "جدول الحاجز ما اتعملش (الاختبار بيعمله بنفسه)"
+run_suite "الحركات المالية (الجزء ٥)" tests/money_part5.test.mjs || true
 kill_all; wait_gone || true
 
 say "٥) بناء الإنتاج (بدون ميزة حقن الأعطال) وإثبات إن الهيدر مش موجود في الملف"

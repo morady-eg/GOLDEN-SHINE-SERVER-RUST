@@ -10,6 +10,12 @@ import { bootstrapAndRotate } from "./support.mjs";
 
 import { sql } from "./local-sql.mjs";
 const one = (out, key = "c") => Number((out.match(new RegExp(`"${key}":\\s*(-?\\d+)`)) || [])[1] ?? -1);
+/** نتيجة استعلام واحدة ككائن (بدل regex) — بنستخدمها لما نحتاج نصوص مش أرقام. */
+const readState = (raw) => {
+  const parsed = JSON.parse(raw);
+  const block = Array.isArray(parsed) ? parsed[0] : parsed;
+  return block.results[0];
+};
 
 const BASE = process.env.BASE_URL ?? "http://127.0.0.1:8787";
 const PASSWORD = "Staging-Pass-1";
@@ -578,11 +584,6 @@ test("رصيد البديل والراحة المسجلة جوّه الإيقا�
         WHERE employee_id = '${id}' AND month = '2026-12' AND status = 'available') AS avail,
       (SELECT count(*) FROM rest_day_substitutes
         WHERE employee_id = '${id}' AND month = '2026-12' AND status = 'used') AS used_count`);
-  const readState = (raw) => {
-    const parsed = JSON.parse(raw);
-    const block = Array.isArray(parsed) ? parsed[0] : parsed;
-    return block.results[0];
-  };
   const after = readState(state());
   assert.equal(after.used, `sub-${RUN}-x3`, `اللي اتهلك لازم يكون رصيد ١٥/١٢: ${JSON.stringify(after)}`);
   assert.equal(after.used_count, 1, `اتستهلك واحد بس: ${JSON.stringify(after)}`);
@@ -603,4 +604,59 @@ test("رصيد البديل والراحة المسجلة جوّه الإيقا�
       `إعادة ${round}: هوية الرصيد المستهلك اتغيرت: ${JSON.stringify(againState)}`);
     assert.equal(againState.used_count, 1, `إعادة ${round}: واحد مستهلك بس: ${JSON.stringify(againState)}`);
   }
+});
+
+test("إيقاف موجود قبل الحساب: رصيد البديل ما بيتستهلكش ويومه ما بيتحسبش", async () => {
+  await opsSession();
+  const headers = await ops();
+  const worker = await makeEmployee(114, 300000);
+  const id = worker.id;
+  sql(`UPDATE employees SET hired_at = '2026-12-01' WHERE id = '${id}'`);
+  seedAttendance(id, "2026-12", 30);
+  // رصيد بديل يومه ١٨/١٢، والإيقاف ١٧–٢٠ موجود **قبل** الحساب (الضمانة الحقيقية:
+  // الحراسة جوه جملة الاستهلاك + الفلتر في العدّ بيقروا الحالة السارية وقت التنفيذ).
+  sql(`INSERT INTO rest_days (id, employee_id, work_date, status, source)
+       VALUES ('rd-${RUN}-z1', '${id}', '2026-12-18', 'cancelled', 'ops')`);
+  sql(`INSERT INTO rest_day_substitutes (id, employee_id, rest_day_id, work_date, month, status)
+       VALUES ('sub-${RUN}-z1', '${id}', 'rd-${RUN}-z1', '2026-12-18', '2026-12', 'available')`);
+  sql(`INSERT INTO employee_status_history (id, employee_id, status, effective_at) VALUES
+        ('sh-${RUN}-z1', '${id}', 'suspended', '2026-12-17T00:00:00.000Z'),
+        ('sh-${RUN}-z2', '${id}', 'active', '2026-12-21T00:00:00.000Z')`);
+
+  const res = await post("/v1/payroll/months/2026-12/compute", {}, headers);
+  assert.equal(res.status, 200, `الحساب فشل: ${res.status}`);
+  const sub = readState(sql(`SELECT status, used_by_payslip_id FROM rest_day_substitutes
+                              WHERE id = 'sub-${RUN}-z1'`));
+  assert.equal(sub.status, "available", `الرصيد ما اتستهلكش (يومه جوّه إيقاف): ${JSON.stringify(sub)}`);
+  assert.equal(sub.used_by_payslip_id, null, "ومفيش كشف مربوط بيه");
+  const row = sql(`SELECT rest_days, substitute_rest_days, paid_days
+                     FROM payslips WHERE month = '2026-12' AND employee_id = '${id}'`);
+  assert.equal(one(row, "substitute_rest_days"), 0, `مفيش رصيد بديل محتسب: ${row}`);
+  assert.equal(one(row, "rest_days"), 0, `مفيش راحة محتسبة: ${row}`);
+  assert.equal(one(row, "paid_days"), 26, `المدفوع = أيام الحضور بره الإيقاف (٢٦): ${row}`);
+});
+
+test("تأخير في يوم إيقاف: صفر خصم وصفر سطر تأخير", async () => {
+  await opsSession();
+  const headers = await ops();
+  const worker = await makeEmployee(115, 300000);
+  const id = worker.id;
+  sql(`UPDATE employees SET hired_at = '2026-12-01' WHERE id = '${id}'`);
+  seedAttendance(id, "2026-12", 30);
+  // يوم ١٢/١٢ متأخر ٣٠ دقيقة بخصم ٥٠٠٠، وهو جوّه إيقاف ١٠–١٤.
+  sql(`UPDATE attendance SET status = 'late', late_minutes = 30, late_deduction_piasters = 5000
+        WHERE employee_id = '${id}' AND work_date = '2026-12-12'`);
+  sql(`INSERT INTO employee_status_history (id, employee_id, status, effective_at) VALUES
+        ('sh-${RUN}-w1', '${id}', 'suspended', '2026-12-10T00:00:00.000Z'),
+        ('sh-${RUN}-w2', '${id}', 'active', '2026-12-15T00:00:00.000Z')`);
+
+  const computed = await post("/v1/payroll/months/2026-12/compute", {}, headers);
+  assert.equal(computed.status, 200, `الحساب فشل: ${computed.status}`);
+  const row = sql(`SELECT late_deduction_piasters, late_minutes, late_applied_piasters, net_piasters
+                     FROM payslips WHERE month = '2026-12' AND employee_id = '${id}'`);
+  assert.equal(one(row, "late_deduction_piasters"), 0, `مفيش خصم تأخير: ${row}`);
+  assert.equal(one(row, "late_minutes"), 0, `مفيش دقايق تأخير محتسبة: ${row}`);
+  const lateLines = sql(`SELECT count(*) AS c FROM payslip_lines l JOIN payslips p ON p.id = l.payslip_id
+                          WHERE p.month = '2026-12' AND p.employee_id = '${id}' AND l.kind = 'late'`);
+  assert.equal(one(lateLines), 0, `مفيش سطر تأخير: ${lateLines}`);
 });

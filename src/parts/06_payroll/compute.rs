@@ -397,7 +397,15 @@ pub async fn compute_month(env: &Env, month: &str) -> Result<i64, ApiError> {
                                            WHERE p.employee_id = ?2 AND p.month = ?1 AND p.is_final = 0)
               WHERE id = ?3 AND status = 'available' AND month = ?1
                 AND ?4 <= COALESCE((SELECT p.substitute_rest_days FROM payslips p
-                                     WHERE p.employee_id = ?2 AND p.month = ?1 AND p.is_final = 0), 0)"
+                                     WHERE p.employee_id = ?2 AND p.month = ?1 AND p.is_final = 0), 0)
+                -- نفس فلتر الإيقاف جوه الجملة، ومقروء من القاعدة **وقت التنفيذ** مش من لقطة
+                -- القراءة: لو الإيقاف اتضاف بين القراءة والتنفيذ، الرصيد ما يتستهلكش.
+                AND COALESCE((SELECT h.status FROM employee_status_history h
+                               WHERE h.employee_id = ?2
+                                 AND date(h.effective_at) <= (SELECT s2.work_date
+                                                                FROM rest_day_substitutes s2
+                                                               WHERE s2.id = ?3)
+                               ORDER BY h.effective_at DESC LIMIT 1), 'active') <> 'suspended'"
                 .to_string(),
             vec![text(month), text(employee_id), text(sub_id), number(*rn)],
         ));
@@ -414,8 +422,13 @@ pub async fn compute_month(env: &Env, month: &str) -> Result<i64, ApiError> {
 
     // ٦) الخصومات: سطر بالمطبّق فعلًا + سطر «غير مخصوم» بالفرق.
     for kind in &order {
-        owned.push((deduction_lines(*kind, false), vec![text(month)]));
-        owned.push((deduction_lines(*kind, true), vec![text(month)]));
+        let values = if matches!(kind, Kind::Late) {
+            vec![text(month), text(&susp_json)]
+        } else {
+            vec![text(month)]
+        };
+        owned.push((deduction_lines(*kind, false), values.clone()));
+        owned.push((deduction_lines(*kind, true), values));
     }
 
     let statements: Vec<(&str, Vec<wasm_bindgen::JsValue>)> =
@@ -571,14 +584,23 @@ const PAYSLIPS_INSERT: &str = concat!(
                     WHERE x.employee_id = d.employee_id AND x.status = 'active'
                       AND x.ops_approval_status IN ('not_required','approved')
                       AND substr(x.work_date, 1, 7) = ?1), 0) AS penalties,
+         -- يوم الإيقاف ما يتحملش خصم تأخير: اليوم نفسه غير مدفوع، فالخصم عليه عقوبة بلا مقابل.
          COALESCE((SELECT SUM(x.late_deduction_piasters) FROM attendance x
                     WHERE x.employee_id = d.employee_id AND x.status = 'late'
                       AND x.review_status IN ('auto','approved','edited')
-                      AND substr(x.work_date, 1, 7) = ?1), 0) AS late_deduction,
+                      AND substr(x.work_date, 1, 7) = ?1
+                      AND NOT EXISTS (SELECT 1 FROM json_each(?4) j
+                                       WHERE json_extract(j.value, '$[0]') = x.employee_id
+                                         AND x.work_date BETWEEN json_extract(j.value, '$[1]')
+                                                             AND json_extract(j.value, '$[2]'))), 0) AS late_deduction,
          COALESCE((SELECT SUM(x.late_minutes) FROM attendance x
                     WHERE x.employee_id = d.employee_id AND x.status = 'late'
                       AND x.review_status IN ('auto','approved','edited')
-                      AND substr(x.work_date, 1, 7) = ?1), 0) AS late_minutes
+                      AND substr(x.work_date, 1, 7) = ?1
+                      AND NOT EXISTS (SELECT 1 FROM json_each(?4) j
+                                       WHERE json_extract(j.value, '$[0]') = x.employee_id
+                                         AND x.work_date BETWEEN json_extract(j.value, '$[1]')
+                                                             AND json_extract(j.value, '$[2]'))), 0) AS late_minutes
        FROM paid d
      )
      SELECT lower(hex(randomblob(16))), m.employee_id, ?1,
@@ -686,7 +708,21 @@ const EXTRA_LINES: &str = concat!(
 
 /// سطور صنف خصم: المطبّق فعلًا، أو «غير مخصوم» بالفرق (بمبلغ صفر عشان مجموع السطور = الصافي).
 fn deduction_lines(kind: Kind, unapplied: bool) -> String {
-    let (table, filter, amount, date, label) = kind.source();
+    let (table, base_filter, amount, date, label) = kind.source();
+    // سطر خصم التأخير بيستبعد أيام الإيقاف زي المجموع بالظبط.
+    let susp_filter = |alias: &str| {
+        if matches!(kind, Kind::Late) {
+            format!(
+                " AND NOT EXISTS (SELECT 1 FROM json_each(?2) j
+                                   WHERE json_extract(j.value, '$[0]') = {alias}.employee_id
+                                     AND {alias}.work_date BETWEEN json_extract(j.value, '$[1]')
+                                                                AND json_extract(j.value, '$[2]'))"
+            )
+        } else {
+            String::new()
+        }
+    };
+    let filter = format!("{base_filter}{}", susp_filter("x"));
     let pool = kind.pool_column();
     let kind_key = match kind {
         Kind::Expenses => "expense",
@@ -699,7 +735,7 @@ fn deduction_lines(kind: Kind, unapplied: bool) -> String {
             WHERE y.employee_id = x.employee_id AND {filter_y}
               AND substr({date_y}, 1, 7) = ?1
               AND ({date_y} < {date} OR ({date_y} = {date} AND y.id < x.id))), 0)))",
-        filter_y = filter.replace("x.", "y."),
+        filter_y = format!("{}{}", base_filter.replace("x.", "y."), susp_filter("y")),
         date_y = date.replace("x.", "y."),
     );
     if unapplied {
@@ -739,3 +775,4 @@ fn deduction_lines(kind: Kind, unapplied: bool) -> String {
         )
     }
 }
+

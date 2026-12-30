@@ -10,7 +10,7 @@ command = "worker-build --release"
 
 # تسخين دوري: أول هاش بعد سكون بياخد ~١١ مللي، فوق حد الخطة المجانية (١٠).
 [triggers]
-crons = ["* * * * *"]
+crons = ["*/5 * * * *"]
 
 [observability]
 enabled = true

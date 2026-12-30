@@ -196,7 +196,7 @@ struct MonthRow {
 }
 
 #[derive(Deserialize)]
-struct BlockerRow {
+pub(crate) struct BlockerRow {
     kind: String,
     name: Option<String>,
 }
@@ -224,7 +224,7 @@ async fn month_status(db: &worker::D1Database, month: &str) -> Result<String, Ap
 }
 
 /// قائمة المعلقات اللي بتمنع القفل (الأسماء والأنواع).
-async fn blockers(
+pub(crate) async fn blockers(
     db: &worker::D1Database,
     month: &str,
 ) -> Result<Vec<BlockerRow>, ApiError> {

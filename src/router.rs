@@ -152,6 +152,16 @@ fn rest_day_cancel(path: &str) -> Option<String> {
 
 
 /// `/v1/expenses/<id>` — معرّف المصروف.
+/// `/v1/me/notifications/<id>/read` — معرّف الإشعار.
+fn notification_read(path: &str) -> Option<String> {
+    let rest = path.strip_prefix("/v1/me/notifications/")?;
+    let id = rest.strip_suffix("/read")?;
+    if id.is_empty() || id.contains('/') {
+        return None;
+    }
+    Some(id.to_string())
+}
+
 fn money_id(path: &str, prefix: &str) -> Option<String> {
     let rest = path.strip_prefix(prefix)?;
     if rest.is_empty() || rest.contains('/') {
@@ -310,7 +320,8 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         "/" | "/v1/health" => &["GET"],
         "/v1/admin/migrate" | "/v1/admin/db-check" | "/v1/admin/hash-bench" | "/v1/admin/hash-selftest" | "/v1/admin/crypto-bench"
         | "/v1/admin/backfill-mobile-index" | "/v1/admin/verify-mobile-index"
-        | "/v1/admin/backfill-employee-pii" => &["POST"],
+        | "/v1/admin/backfill-employee-pii"
+        | "/v1/admin/run-jobs" => &["POST"],
         "/v1/bootstrap"
         | "/v1/auth/login"
         | "/v1/auth/logout"
@@ -321,6 +332,8 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         | "/v1/users"
         | "/v1/employees" => &["POST"],
         "/v1/me/permissions" | "/v1/me/notifications" => &["GET"],
+        "/v1/me/push-tokens" => &["POST", "DELETE"],
+        _ if notification_read(&path).is_some() => &["POST"],
         "/v1/employees/import" => &["POST"],
         _ if employee_id(&path).is_some() => &["GET", "PATCH", "DELETE"],
         _ if employee_action(&path).map(|(action, _)| action) == Some("photo") => &["PUT"],
@@ -385,6 +398,7 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         "/v1/admin/backfill-employee-pii" => {
             crate::parts::security::routes::backfill_employee_pii(&req, env).await
         }
+        "/v1/admin/run-jobs" => crate::parts::notifications::cron::run_now(&req, env, cfg).await,
         "/v1/admin/verify-mobile-index" => {
             crate::parts::security::routes::verify_mobile_index(&req, env).await
         }
@@ -393,7 +407,15 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         "/v1/auth/logout" => crate::parts::security::routes::logout(&req, env, cfg).await,
         "/v1/auth/password" => crate::parts::security::routes::change_password(req, env, cfg).await,
         "/v1/me/permissions" => crate::parts::security::routes::my_permissions(&req, env).await,
-        "/v1/me/notifications" => crate::parts::security::routes::my_notifications(req, env).await,
+        "/v1/me/notifications" => crate::parts::notifications::feed::list(&req, env).await,
+        "/v1/me/push-tokens" => match method {
+            "POST" => crate::parts::notifications::tokens::register(req, env).await,
+            _ => crate::parts::notifications::tokens::deactivate(req, env).await,
+        },
+        _ if notification_read(&path).is_some() => {
+            let id = notification_read(&path).unwrap_or_default();
+            crate::parts::notifications::feed::mark_read(&req, env, &id).await
+        }
         "/v1/auth/reset" => crate::parts::security::routes::reset_password(req, env, cfg).await,
         "/v1/auth/reset/confirm" => crate::parts::security::routes::reset_password_confirm(req, env, cfg).await,
         "/v1/auth/devices" => crate::parts::security::routes::register_device(req, env, cfg).await,

@@ -20,3 +20,6 @@ pub mod money;
 
 #[path = "06_payroll/mod.rs"]
 pub mod payroll;
+
+#[path = "08_notifications/mod.rs"]
+pub mod notifications;

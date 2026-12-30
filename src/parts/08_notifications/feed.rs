@@ -54,9 +54,16 @@ pub async fn list(req: &Request, env: &Env) -> Result<Response, ApiError> {
     .all()
     .await
     .map_err(|_| ApiError::Internal("failed to read notifications"))?;
-    let items = rows
+    let mut items = rows
         .results::<NotificationView>()
         .map_err(|_| ApiError::Internal("failed to decode notifications"))?;
+    // كود إعادة التعيين متشفر في `data_json` — بيتفك هنا زي ما كان في الجزء ١.
+    for item in items.iter_mut() {
+        if item.kind == "reset_code" {
+            item.data = crate::parts::security::field_crypto::decrypt(env, &item.data)
+                .unwrap_or_else(|_| "{}".to_string());
+        }
+    }
     // نفس شكل الرد القديم (مصفوفة) — الإضافة في مسار منفصل، عشان ما نكسرش التطبيق.
     http::json(&items, 200)
 }

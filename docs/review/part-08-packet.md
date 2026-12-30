@@ -5,7 +5,7 @@
 | البند | القيمة |
 |---|---|
 | الكود المختبر | الكوميت اللي التشغيلين اتعملوا عليه (مذكور بالـSHA الكامل في رسالة التسليم وفي `docs/review/test-report.md`) |
-| `EVIDENCE_TAG` | `part8-evidence-2` |
+| `EVIDENCE_TAG` | `part8-evidence-4` |
 | الفرق في `src/` و`tests/` و`migrations/` و`scripts/` بين الكود المختبر والـ`HEAD` | فاضي (الكوميت اللي فوقه مستندات التشغيل بس) |
 | الفرع | `part8-notifications` من `f5dd494` |
 

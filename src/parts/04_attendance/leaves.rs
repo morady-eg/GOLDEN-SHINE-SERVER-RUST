@@ -267,6 +267,8 @@ pub async fn create_leave(mut req: Request, env: &Env) -> Result<Response, ApiEr
     if employee.weekly_off_day.is_some() {
         return Err(ApiError::Conflict("يوم راحتك ثابت في ملفك — مفيش طلب"));
     }
+    // الشهر المقفول ما يتطلبش فيه راحة (الجزء ٧).
+    crate::parts::money::common::ensure_month_open(&db, &date).await?;
     check_window(env, &date).await?;
     check_limits(env, &db, &employee_id, &date, None).await?;
     check_no_rest_day(&db, &employee_id, &date).await?;
@@ -550,6 +552,8 @@ async fn decide_leave(
     let body: DecisionBody = req.json().await.unwrap_or(DecisionBody { reason: None });
     let db = db(env)?;
     let row = load_request(&db, id).await?;
+    // قرار على طلب تاريخه جوّه شهر مقفول = مرفوض (الجزء ٧).
+    crate::parts::money::common::ensure_month_open(&db, &row.effective_from).await?;
     if row.status != "pending" {
         return Err(ApiError::Conflict("الطلب اتحسم قبل كده"));
     }

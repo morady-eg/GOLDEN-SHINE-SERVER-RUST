@@ -401,6 +401,9 @@ pub async fn check_in(mut req: Request, env: &Env) -> Result<Response, ApiError>
         0
     };
 
+    // ٤ب) الشهر المقفول ما يتسجلش فيه بصمة (الجزء ٧).
+    crate::parts::money::common::ensure_month_open(&db, &choice.work_date).await?;
+
     // ٥) يوم راحة معتمد؟ البصمة فيه = حضور مدفوع + راحة حضرها + رصيد بديل.
     let rest_day = bound(
         &db,
@@ -612,6 +615,8 @@ pub async fn review(mut req: Request, env: &Env, id: &str, action: &str) -> Resu
     });
     let db = db(env)?;
     let row = load_attendance(&db, id).await?;
+    // الشهر المقفول ما يتعدلش فيه قرار مراجعة (الجزء ٧).
+    crate::parts::money::common::ensure_month_open(&db, &row.work_date).await?;
     if row.review_status != "pending" {
         return Err(ApiError::Conflict("البصمة دي مش في المراجعة"));
     }

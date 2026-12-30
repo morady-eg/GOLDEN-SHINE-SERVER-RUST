@@ -195,3 +195,80 @@ test("إعادة الفتح: بسبب إلزامي، بتفك التجميد، �
   const recompute = await post(`/v1/payroll/months/${MONTH}/compute`, {}, headers);
   assert.equal(recompute.status, 200, `إعادة الحساب بعد الفتح مسموحة: ${recompute.status}`);
 });
+
+test("حارس الشهر المقفول: كل كتابة بترجع ٤٠٩ بعد القفل وبتعدي قبله", async () => {
+  await opsSession();
+  const headers = await ops();
+  const worker = await makeEmployee(31, 300000);
+  sql(`UPDATE employee_salaries SET effective_from = '${MONTH}-01' WHERE employee_id = '${worker.id}'`);
+  seedAttendance(worker.id, MONTH, 3);
+  // موظف تاني بيبصم في الشهر: بنستخدمه لاختبار البصمة والقرارات.
+  const other = await makeEmployee(32, 300000);
+  sql(`UPDATE employee_salaries SET effective_from = '${MONTH}-01' WHERE employee_id = '${other.id}'`);
+  seedAttendance(other.id, MONTH, 3);
+
+  // ── قبل القفل: كل الكتابات بتعدي.
+  const penaltyBefore = await post("/v1/penalties", {
+    employee_id: worker.id, catalog_id: await catalogId(headers, "before"),
+    amount_piasters: 1000, work_date: `${MONTH}-04`, reason: "قبل القفل",
+  }, headers);
+  assert.ok([200, 201].includes(penaltyBefore.status), `جزاء قبل القفل لازم يعدي: ${penaltyBefore.status}`);
+
+  const salaryBefore = await post(`/v1/employees/${worker.id}/salary`,
+    { basic_piasters: 310000, extra_shift_price_piasters: 15000 }, headers);
+  assert.equal(salaryBefore.status, 201, `مرتب قبل القفل لازم يعدي: ${salaryBefore.status}`);
+
+  // ── القفل (نضيف بصمة في المراجعة للموظف التاني، ونشيلها بعدين).
+  sql(`UPDATE attendance SET review_status = 'pending'
+        WHERE employee_id = '${other.id}' AND work_date = '${MONTH}-02'`);
+  const pre = await (await get(`/v1/payroll/months/${MONTH}/readiness`, headers)).json();
+  const blocked = await post(`/v1/payroll/months/${MONTH}/close`, {}, headers);
+  assert.equal(blocked.status, 409, `القفل لازم يترفض وفيه بصمة في المراجعة: ${blocked.status} ${JSON.stringify(pre)}`);
+  sql(`UPDATE attendance SET review_status = 'auto' WHERE employee_id = '${other.id}'`);
+  const closed = await post(`/v1/payroll/months/${MONTH}/close`, {}, headers);
+  assert.equal(closed.status, 200, `القفل فشل: ${closed.status} ${await closed.clone().text()}`);
+
+  // ── بعد القفل: كل نوع كتابة ٤٠٩.
+  const penaltyAfter = await post("/v1/penalties", {
+    employee_id: worker.id, catalog_id: await catalogId(headers, "after"),
+    amount_piasters: 1000, work_date: `${MONTH}-05`, reason: "بعد القفل",
+  }, headers);
+  assert.equal(penaltyAfter.status, 409, `جزاء بعد القفل: ${penaltyAfter.status}`);
+
+  const bonusAfter = await post("/v1/bonuses", {
+    employee_id: worker.id, amount_piasters: 5000, reason: "بعد القفل", work_date: `${MONTH}-05`,
+  }, headers);
+  assert.equal(bonusAfter.status, 409, `مكافأة بعد القفل: ${bonusAfter.status}`);
+
+  const siteRes = await post("/v1/sites", { name_ar: `موقع قفل ${RUN}`, lat: 31.2, lng: 29.9, radius_m: 150 }, headers);
+  const siteId = siteRes.status === 409
+    ? readState(sql(`SELECT id FROM sites WHERE name_ar = 'موقع قفل ${RUN}'`)).id
+    : (await siteRes.json()).id;
+  assert.ok(siteId, `الموقع ما اتخلقش: ${siteRes.status}`);
+  const shiftAfter = await post("/v1/extra-shifts", {
+    employee_id: worker.id, site_id: siteId, work_date: `${MONTH}-06`, price_piasters: 15000,
+  }, headers);
+  assert.equal(shiftAfter.status, 409, `وردية إضافية بعد القفل: ${shiftAfter.status}`);
+
+  const expenseAfter = await post("/v1/expenses", {
+    employee_id: worker.id, amount_piasters: 5000, description: "بعد القفل", work_date: `${MONTH}-07`,
+  }, headers);
+  assert.ok([403, 409].includes(expenseAfter.status), `مصروف بعد القفل: ${expenseAfter.status}`);
+
+  // بصمة في الشهر المقفول: الـAPI بيرفض البصمة القديمة أصلًا («قراءة الموقع قديمة» ٤٢٢)
+  // قبل ما توصل لحارس الشهر، فالحارس في `classify` دفاع في العمق مش مسار قابل للاختبار من
+  // الـAPI. اللي بيتأكد هنا: قرار المراجعة على بصمة جوّه الشهر المقفول.
+  // قرار مراجعة على بصمة جوّه الشهر المقفول.
+  sql(`UPDATE attendance SET review_status = 'pending'
+        WHERE employee_id = '${other.id}' AND work_date = '${MONTH}-03'`);
+  const review = await post(`/v1/attendance/${readState(sql(`SELECT id FROM attendance
+      WHERE employee_id = '${other.id}' AND work_date = '${MONTH}-03'`)).id}/review/approve`, {}, headers);
+  assert.equal(review.status, 409, `قرار مراجعة في شهر مقفول لازم ٤٠٩: ${review.status}`);
+});
+
+async function catalogId(headers, tag) {
+  const catalog = await (await post("/v1/penalty-catalog",
+    { name_ar: `بند حارس ${tag}-${RUN}`, days: 1 }, headers)).json();
+  assert.ok(catalog.id, `بند الجزاء ما اتخلقش: ${JSON.stringify(catalog)}`);
+  return catalog.id;
+}

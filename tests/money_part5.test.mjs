@@ -705,6 +705,9 @@ test("السقف: إنشاء مصروف وتوقيع جزاء في نفس الل
   const headers = await ops();
   const item = await makeCatalogItem(`جزاء تزامن ${RUN}231`, 10); // ١٠٠٠ جنيه
 
+  // أرضية الصافي بتتغير في سويتات تانية، والسقف بيعتمد عليها — بتتثبت هنا صراحةً.
+  sql("UPDATE settings SET value = '50000' WHERE key = 'payroll.net_floor_piasters'");
+
   // حاجز حتمي بعد فحص السقف المسبق وقبل جملة الكتابة: الطلبين بيعدّوا الفحص المسبق
   // (فمفيش ٤٢٢ من الفحص)، وبعدها الحارس اللي **جوه SQL** هو اللي بيحسم. لو الحارس
   // مش موجود، الاتنين هيتسجلوا. الخاسر بيرجع ٤٠٩ (الفشل جوه المعاملة)، والفايز ٢٠١.
@@ -716,8 +719,9 @@ test("السقف: إنشاء مصروف وتوقيع جزاء في نفس الل
       { ...headers, ...withBarrier(`penalty-${barrier}`) }),
   ]);
   const statuses = [expense.status, penalty.status].sort();
-  assert.equal(statuses.filter((code) => code === 201).length, 1, `واحد بس لازم يعدّي: ${statuses.join(",")}`);
-  assert.equal(statuses[1], 409, `الخاسر لازم يمنعه الحارس جوه SQL (٤٠٩): ${statuses.join(",")}`);
+  const detail = `${await expense.clone().text()} / ${await penalty.clone().text()}`;
+  assert.equal(statuses.filter((code) => code === 201).length, 1, `واحد بس لازم يعدّي: ${statuses.join(",")} — ${detail}`);
+  assert.equal(statuses[1], 409, `الخاسر لازم يمنعه الحارس جوه SQL (٤٠٩): ${statuses.join(",")} — ${detail}`);
 
   // اللي في القاعدة ما يعدّيش السقف: إما مصروف معلّق وإما جزاء نشط، مش الاتنين.
   const expensesIn = sql(`SELECT count(*) AS c FROM expenses WHERE employee_id = '${worker.employee.id}'

@@ -76,6 +76,11 @@ EXPECTED = {
         "tables": [],
         "columns": [],
     },
+    # 0065: إعداد فترة تشغيل المهام + فهرس استحقاق المهام.
+    "0065_part8_notifications": {
+        "tables": [],
+        "columns": [],
+    },
     "0063_payroll_part6": {
         "tables": [],
         "columns": [

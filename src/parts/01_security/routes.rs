@@ -179,6 +179,7 @@ const FAULT_NAMES: &[&str] = &[
     "cap_pause",
     "close_pause",
     "approve_pause",
+    "jobs_pause",
 ];
 
 /// طول كلمة المرور الأدنى: من الإعدادات بس. القيمة الناقصة أو الخارجة عن حدودها

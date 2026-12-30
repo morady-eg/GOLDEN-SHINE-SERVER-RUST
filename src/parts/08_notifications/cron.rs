@@ -225,6 +225,13 @@ pub async fn run_now(req: &Request, env: &Env, cfg: &crate::config::Config) -> R
     if !crate::secure::ct_eq(&provided, expected) {
         return Err(ApiError::Forbidden("bad migrate token"));
     }
+    // حاجز الاختبار: بيوقف الدورة قبل ما تحجز أي مهمة، عشان نثبت إن الحجز الذري هو اللي
+    // بيمنع التنفيذ المزدوج، مش إن دورة خلصت قبل التانية.
+    #[cfg(feature = "fault-injection")]
+    {
+        let db = jobs::db(env)?;
+        crate::parts::security::routes::barrier(req, env, &db, "jobs_pause").await?;
+    }
     run(env).await?;
     crate::http::json(&serde_json::json!({ "ok": true }), 200)
 }

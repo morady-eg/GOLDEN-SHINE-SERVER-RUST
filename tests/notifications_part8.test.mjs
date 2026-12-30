@@ -96,6 +96,17 @@ async function makeEmployeeUser(headers, employeeId, suffix) {
 const runJobs = (headers = {}) =>
   post("/v1/admin/run-jobs", undefined, { "x-migrate-token": MIGRATE, ...headers });
 
+test("أول دورة على قاعدة جديدة بتشتغل من غير أي تدخل يدوي", async () => {
+  await opsSession();
+  // قاعدة فاضية: cron_state لسه من غير صف (أو الصف المزروع بـ1970).
+  const before = rows(sql(`SELECT last_run_at FROM cron_state WHERE name = 'jobs'`))[0]?.last_run_at ?? "1970-01-01T00:00:00.000Z";
+  const res = await post("/v1/admin/tick", undefined, { "x-migrate-token": MIGRATE });
+  assert.equal(res.status, 200, `الدورة المجدولة فشلت: ${res.status} ${await res.clone().text()}`);
+  const after = (await res.json()).last_run_at;
+  assert.ok(after && after > before, `الدورة ما اشتغلتش على قاعدة جديدة: قبل=${before} بعد=${after}`);
+  assert.equal(one(sql(`SELECT count(*) AS c FROM cron_state WHERE name = 'jobs'`)), 1, "صف الـcron اتكرر");
+});
+
 test("التوكن: الرد بيوري أول ٨ حروف بس، والتوكن الكامل ما بيطلعش", async () => {
   const headers = await opsSession();
   const token = `fcm-${RUN}-abcdefghijklmnopqrstuvwxyz012345`;
@@ -391,4 +402,78 @@ test("تعديل الإعداد من الأدمن بيغيّر السلوك من
   await runJobs();
   assert.equal(one(sql(`SELECT count(*) AS c FROM notifications WHERE user_id = '${user.id}' AND kind = 'checkin_reminder'`)), 1,
     "مفيش تذكير مع سماح صفر");
+});
+
+test("عامل قديم بعد إعادة الحجز ما بيقدرش يغيّر حالة المهمة (fence)", async () => {
+  await opsSession();
+  sql(`CREATE TABLE IF NOT EXISTS _test_barrier (key TEXT NOT NULL, tag TEXT PRIMARY KEY, at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))`);
+  sql(`INSERT INTO jobs (id, kind, payload_json, dedupe_key, status, run_after, locked_until, lease, max_attempts)
+       VALUES ('job-p8-fence-${RUN}', 'kind_not_handled', '{}', 'fence-${RUN}', 'running',
+               strftime('%Y-%m-%dT%H:%M:%fZ','now','-10 minutes'),
+               strftime('%Y-%m-%dT%H:%M:%fZ','now','-5 minutes'), 'old-worker', 5)`);
+  const key = `fence-${RUN}-${Date.now()}`;
+  // العامل القديم: بيحجز ويوقف بعد الحجز وقبل التنفيذ.
+  const oldWorker = post("/v1/admin/run-jobs", undefined, {
+    "x-migrate-token": MIGRATE, "x-fault": "jobs_after_claim", "x-barrier": key,
+    "x-barrier-tag": `old-${key}`, "x-barrier-count": "1", "x-barrier-go": "1",
+  });
+  for (let i = 0; i < 100 && one(sql(`SELECT count(*) AS c FROM _test_barrier WHERE key = '${key}'`)) < 1; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.equal(one(sql(`SELECT count(*) AS c FROM _test_barrier WHERE key = '${key}'`)), 1, "العامل القديم ما وصلش الحاجز");
+  // قفله انتهى، وعامل تاني بياخد المهمة وينفذها.
+  sql(`UPDATE jobs SET locked_until = strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 minute')
+       WHERE id = 'job-p8-fence-${RUN}'`);
+  const newWorker = await runJobs();
+  assert.equal(newWorker.status, 200, `العامل الجديد فشل: ${newWorker.status}`);
+  const afterNew = rows(sql(`SELECT status, lease, attempts FROM jobs WHERE id = 'job-p8-fence-${RUN}'`))[0];
+  assert.equal(afterNew.status, "failed", `العامل الجديد ما سجّلش النتيجة: ${JSON.stringify(afterNew)}`);
+  assert.notEqual(afterNew.lease, "old-worker", "القفل ما اتغيّرش بعد إعادة الحجز");
+  // العامل القديم بيرجع: كتابته لازم تترفض لأن قفله مش قفله.
+  sql(`INSERT INTO _test_barrier (key, tag) VALUES ('${key}', 'go:${key}')`);
+  const oldResult = await oldWorker;
+  assert.equal(oldResult.status, 200, `العامل القديم رجع بخطأ: ${oldResult.status}`);
+  const afterOld = rows(sql(`SELECT status, lease, attempts FROM jobs WHERE id = 'job-p8-fence-${RUN}'`))[0];
+  assert.equal(afterOld.attempts, afterNew.attempts, `العامل القديم عدّل المهمة: ${JSON.stringify(afterOld)}`);
+  assert.equal(afterOld.status, "failed", `حالة المهمة اتغيّرت من العامل القديم: ${JSON.stringify(afterOld)}`);
+});
+
+test("إعادة دفع queued بحجز ذري: طلبان متزامنان ما يبعتوش نفس الإشعار مرتين", async () => {
+  const headers = await opsSession();
+  const employee = await makeEmployee(headers, 52);
+  const user = await makeEmployeeUser(headers, employee.id, "52");
+  sql(`INSERT INTO push_tokens (id, user_id, token, platform, active)
+       VALUES ('tok-p8b-${RUN}', '${user.id}', 'fcm-race-${RUN}-abcdefghijklmnop', 'android', 1)`);
+  sql(`INSERT INTO notifications (id, user_id, employee_id, kind, title_ar, body_ar, data_json, dedupe_key, status)
+       VALUES ('note-p8-race-${RUN}', '${user.id}', '${employee.id}', 'checkin_reminder',
+               'تذكير', 'نص', '{}', 'race-seed-${RUN}', 'queued')`);
+  sql(`CREATE TABLE IF NOT EXISTS _test_barrier (key TEXT NOT NULL, tag TEXT PRIMARY KEY, at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))`);
+  const key = `queued-${RUN}-${Date.now()}`;
+  const paused = (tag) => ({
+    "x-migrate-token": MIGRATE, "x-fault": "jobs_pause", "x-barrier": key, "x-barrier-tag": tag,
+    "x-barrier-count": "2",
+  });
+  const [a, b] = await Promise.all([
+    post("/v1/admin/run-jobs", undefined, paused(`a-${key}`)),
+    post("/v1/admin/run-jobs", undefined, paused(`b-${key}`)),
+  ]);
+  assert.equal(a.status, 200, `الدورة الأولى فشلت: ${a.status}`);
+  assert.equal(b.status, 200, `الدورة التانية فشلت: ${b.status}`);
+  const row = rows(sql(`SELECT status, attempts FROM notifications WHERE id = 'note-p8-race-${RUN}'`))[0];
+  assert.equal(row.attempts, 1, `الإشعار اتبعت أكتر من مرة: ${JSON.stringify(row)}`);
+  assert.equal(row.status, "sent", `الإشعار ما اتبعتش: ${JSON.stringify(row)}`);
+});
+
+test("إشعار failed بيتعاد في الدورة اللي بعدها", async () => {
+  const headers = await opsSession();
+  const employee = await makeEmployee(headers, 53);
+  const user = await makeEmployeeUser(headers, employee.id, "53");
+  sql(`INSERT INTO push_tokens (id, user_id, token, platform, active)
+       VALUES ('tok-p8c-${RUN}', '${user.id}', 'fcm-failed-${RUN}-abcdefghijkl', 'android', 1)`);
+  sql(`INSERT INTO notifications (id, user_id, employee_id, kind, title_ar, body_ar, data_json, dedupe_key, status, attempts)
+       VALUES ('note-p8-failed-${RUN}', '${user.id}', '${employee.id}', 'checkin_reminder',
+               'تذكير', 'نص', '{}', 'failed-seed-${RUN}', 'failed', 1)`);
+  await runJobs();
+  const row = rows(sql(`SELECT status FROM notifications WHERE id = 'note-p8-failed-${RUN}'`))[0];
+  assert.equal(row.status, "sent", `الإشعار الفاشل ما اتعادش: ${JSON.stringify(row)}`);
 });

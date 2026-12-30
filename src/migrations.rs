@@ -72,4 +72,5 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: "0064_expense_window_five", sql: include_str!("../migrations/0064_expense_window_five.sql") },
     Migration { version: "0065_part8_notifications", sql: include_str!("../migrations/0065_part8_notifications.sql") },
     Migration { version: "0066_cron_state", sql: include_str!("../migrations/0066_cron_state.sql") },
+    Migration { version: "0067_jobs_lease", sql: include_str!("../migrations/0067_jobs_lease.sql") },
 ];

@@ -17,7 +17,7 @@ use super::{events, jobs, push};
 ///
 /// `force = false`: بيحترم `jobs.run_interval_minutes` — لو لسه مش مستحق، مفيش أي شغل.
 /// `force = true`: تشغيل يدوي (مسار الإدارة/الاختبار) بيتخطى الفترة، وبيعيد الدورة كاملة.
-pub async fn run(env: &Env, force: bool) -> Result<(), ApiError> {
+pub async fn run(env: &Env, force: bool, req: Option<&Request>) -> Result<(), ApiError> {
     let db = jobs::db(env)?;
     // فترة التشغيل إعداد: القيمة الناقصة = خطأ ظاهر، مش قيمة مخبّية.
     let interval = int_setting_checked(env, "jobs.run_interval_minutes").await?;
@@ -28,13 +28,21 @@ pub async fn run(env: &Env, force: bool) -> Result<(), ApiError> {
         // التشغيل اليدوي بيسجل وقته برضه، عشان الدورة المجدولة اللي بعده تحترم الفترة.
         touch_slot(&db).await?;
     }
-    for job in jobs::claim_due(&db, 50).await? {
+    let claimed = jobs::claim_due(&db, 50).await?;
+    // حاجز الاختبار: بعد الحجز وقبل التنفيذ — بيثبت إن قفل المهمة (lease) هو اللي بيحمي الحالة.
+    #[cfg(feature = "fault-injection")]
+    if let Some(request) = req {
+        if !claimed.is_empty() {
+            crate::parts::security::routes::barrier(request, env, &db, "jobs_after_claim").await?;
+        }
+    }
+    for job in claimed {
         let outcome = match job.kind.as_str() {
             jobs::KIND_RECEIPT_REMINDER => receipt_reminder(env, &db, &job).await,
             _ => Err(ApiError::Internal("job kind is not handled")),
         };
         match outcome {
-            Ok(()) => jobs::finish_ok(&db, &job.id).await?,
+            Ok(()) => jobs::finish_ok(&db, &job).await?,
             Err(error) => jobs::finish_err(&db, &job, &error.to_string()).await?,
         }
     }
@@ -48,6 +56,17 @@ pub async fn run(env: &Env, force: bool) -> Result<(), ApiError> {
 ///
 /// الحجز ذري في جملة واحدة: دورتين متزامنتين مش هيشتغلوا الاتنين.
 async fn claim_slot(db: &D1Database, interval_minutes: i64) -> Result<bool, ApiError> {
+    // الصف بيتزرع هنا كمان (مش بس في الترحيل): قاعدة جديدة أو صف اتمسح ما يوقفش الدورة للأبد.
+    crate::parts::security::routes::run_batch_n(
+        db,
+        vec![(
+            "INSERT OR IGNORE INTO cron_state (name, last_run_at)
+             VALUES ('jobs', '1970-01-01T00:00:00.000Z')",
+            Vec::new(),
+        )],
+    )
+    .await
+    .map_err(|_| ApiError::Internal("failed to seed cron state"))?;
     let cutoff = session::iso_after_minutes(-interval_minutes);
     let rows = bound(
         db,
@@ -94,10 +113,18 @@ async fn queued_retry(env: &Env, db: &D1Database) -> Result<(), ApiError> {
         body_ar: String,
         data_json: String,
     }
+    // حجز ذري: الصف بيتقفل قبل الإرسال، فطلبان متزامنان ما يبعتوش نفس الإشعار مرتين.
+    // وبنعيد كمان اللي `failed` (محاولة محدودة) بدل ما يفضل فاشل للأبد.
     let rows = bound(
         db,
-        "SELECT id, user_id, title_ar, body_ar, data_json FROM notifications
-          WHERE status = 'queued' ORDER BY created_at LIMIT 50",
+        "UPDATE notifications
+            SET sending_until = strftime('%Y-%m-%dT%H:%M:%fZ','now','+2 minutes')
+          WHERE id IN (SELECT id FROM notifications
+                        WHERE status IN ('queued','failed') AND attempts < 5
+                          AND (sending_until IS NULL
+                               OR sending_until <= strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+                        ORDER BY created_at LIMIT 50)
+         RETURNING id, user_id, title_ar, body_ar, data_json",
         &[],
     )?
     .all()
@@ -318,7 +345,7 @@ pub async fn run_now(req: &Request, env: &Env, cfg: &crate::config::Config) -> R
         let db = jobs::db(env)?;
         crate::parts::security::routes::barrier(req, env, &db, "jobs_pause").await?;
     }
-    run(env, true).await?;
+    run(env, true, Some(req)).await?;
     crate::http::json(&serde_json::json!({ "ok": true, "forced": true }), 200)
 }
 
@@ -336,7 +363,7 @@ pub async fn tick_now(req: &Request, env: &Env, cfg: &crate::config::Config) -> 
     if !crate::secure::ct_eq(&provided, expected) {
         return Err(ApiError::Forbidden("bad migrate token"));
     }
-    run(env, false).await?;
+    run(env, false, Some(req)).await?;
     #[derive(Deserialize)]
     struct LastRun {
         last_run_at: String,

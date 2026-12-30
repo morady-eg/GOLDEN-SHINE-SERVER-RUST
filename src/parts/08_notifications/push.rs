@@ -101,7 +101,7 @@ async fn set_status(
         db,
         vec![(
             "UPDATE notifications
-                SET status = ?2, attempts = attempts + 1, last_error = ?3,
+                SET status = ?2, attempts = attempts + 1, last_error = ?3, sending_until = NULL,
                     sent_at = CASE WHEN ?2 = 'sent' THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE sent_at END
               WHERE id = ?1",
             vec![

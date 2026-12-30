@@ -25,6 +25,9 @@ pub struct Job {
     pub payload_json: String,
     pub attempts: i64,
     pub max_attempts: i64,
+    /// مفتاح القفل اللي الحجز أدّاه للعامل ده. أي كتابة على المهمة لازم تطابقه.
+    #[serde(default)]
+    pub lease: String,
 }
 
 /// بيدخل مهمة بمفتاح فريد. بيرجّع `true` لو اتسجلت، و`false` لو نفس المفتاح موجود قبل كده.
@@ -64,6 +67,7 @@ pub async fn claim_due(db: &D1Database, limit: i64) -> Result<Vec<Job>, ApiError
         "UPDATE jobs
             SET status = 'running',
                 locked_until = strftime('%Y-%m-%dT%H:%M:%fZ','now','+2 minutes'),
+                lease = lower(hex(randomblob(8))),
                 updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
           WHERE id IN (SELECT id FROM jobs
                         WHERE (status IN ('pending','failed')
@@ -73,7 +77,7 @@ pub async fn claim_due(db: &D1Database, limit: i64) -> Result<Vec<Job>, ApiError
                                 AND (locked_until IS NULL
                                      OR locked_until <= strftime('%Y-%m-%dT%H:%M:%fZ','now')))
                         ORDER BY run_after LIMIT ?1)
-         RETURNING id, kind, payload_json, attempts, max_attempts",
+         RETURNING id, kind, payload_json, attempts, max_attempts, lease",
         &[wasm_bindgen::JsValue::from_f64(limit as f64)],
     )?
     .all()
@@ -84,15 +88,19 @@ pub async fn claim_due(db: &D1Database, limit: i64) -> Result<Vec<Job>, ApiError
 }
 
 /// مهمة نجحت: `done` نهائيًا.
-pub async fn finish_ok(db: &D1Database, id: &str) -> Result<(), ApiError> {
+pub async fn finish_ok(db: &D1Database, job: &Job) -> Result<(), ApiError> {
     run_batch_n(
         db,
         vec![(
+            // القفل شرط: عامل قديم رجع بعد ما المهمة اتحجزت تاني ما بيغيّرش حاجة.
             "UPDATE jobs
                 SET status = 'done', attempts = attempts + 1, locked_until = NULL, last_error = NULL,
                     updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-              WHERE id = ?1",
-            vec![wasm_bindgen::JsValue::from_str(id)],
+              WHERE id = ?1 AND status = 'running' AND lease = ?2",
+            vec![
+                wasm_bindgen::JsValue::from_str(&job.id),
+                wasm_bindgen::JsValue::from_str(&job.lease),
+            ],
         )],
     )
     .await
@@ -112,13 +120,14 @@ pub async fn finish_err(db: &D1Database, job: &Job, error: &str) -> Result<(), A
             "UPDATE jobs
                 SET status = ?2, attempts = ?3, last_error = ?4, locked_until = NULL, run_after = ?5,
                     updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-              WHERE id = ?1",
+              WHERE id = ?1 AND status = 'running' AND lease = ?6",
             vec![
                 wasm_bindgen::JsValue::from_str(&job.id),
                 wasm_bindgen::JsValue::from_str(next_status),
                 wasm_bindgen::JsValue::from_f64(attempts as f64),
                 wasm_bindgen::JsValue::from_str(error),
                 wasm_bindgen::JsValue::from_str(&backoff),
+                wasm_bindgen::JsValue::from_str(&job.lease),
             ],
         )],
     )
@@ -131,7 +140,7 @@ pub async fn finish_err(db: &D1Database, job: &Job, error: &str) -> Result<(), A
 pub async fn get(db: &D1Database, id: &str) -> Result<Option<Job>, ApiError> {
     bound(
         db,
-        "SELECT id, kind, payload_json, attempts, max_attempts FROM jobs WHERE id = ?1",
+        "SELECT id, kind, payload_json, attempts, max_attempts, COALESCE(lease,'') AS lease FROM jobs WHERE id = ?1",
         &[wasm_bindgen::JsValue::from_str(id)],
     )?
     .first::<Job>(None)

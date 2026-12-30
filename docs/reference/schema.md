@@ -182,6 +182,10 @@
 **`0066`** — الجزء ٨ (جولة المراجعة ١): جدول `cron_state(name, last_run_at)` — صف واحد بيسجل آخر
 تشغيل فعلي للـcron، والحجز عليه ذري عشان `jobs.run_interval_minutes` يبقى مؤثر فعلًا.
 
+**`0067`** — الجزء ٨ (جولة المراجعة ٢): صف `cron_state` مزروع من الترحيل، عمود `jobs.lease` (قفل
+المهمة اللي بيمنع عامل قديم من الكتابة بعد إعادة الحجز)، وعمود `notifications.sending_until` (حجز
+إرسال ذري لإعادة دفع `queued`/`failed`).
+
 **`jobs`** (من `0001`) هي اللي بتشيل المهمتين: `dedupe_key` فريد، `status` (`pending`/`running`/`done`/`failed`/`dead`)، `attempts` لحد `max_attempts` = ٣ وبعدها `dead`.
 
 ## أسرار الـWorker (مش في القاعدة ولا في الريبو)

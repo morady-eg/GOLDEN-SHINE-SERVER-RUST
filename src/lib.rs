@@ -26,7 +26,7 @@ use worker::*;
 pub async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
     log::install_panic_hook();
     // الجزء ٨: المهام المستحقة + الماسحات (تذكير بصم، تنبيه شهر جاهز). آمنة التكرار بمفاتيح فريدة.
-    if let Err(error) = parts::notifications::cron::run(&env, false).await {
+    if let Err(error) = parts::notifications::cron::run(&env, false, None).await {
         let cfg = config::Config::from_env(&env);
         log::record_error(&cfg, "/v1/cron", "SCHEDULED", &error);
     }

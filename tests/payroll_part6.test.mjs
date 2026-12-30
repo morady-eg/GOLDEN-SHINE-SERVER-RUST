@@ -266,6 +266,8 @@ test("الشهر المستقبلي مرفوض، والموظف مايشوفش �
   assert.equal(after.status, 200, `بعد الاعتماد مسموح: ${after.status}`);
   const body = await after.json();
   assert.equal(body.payslip.employee_id, id, "كشفه هو بس");
+  // تنظيف: الشهر رجع مفتوح عشان الاختبارات اللي بعده تحسب (الجزء ٧ بيمنع الحساب في شهر مقفول).
+  sql(`DELETE FROM payroll_months WHERE month = '2026-12'`);
 });
 
 test("الراحة من السجلات: ١٠ حضور + ١٠ غياب + ٤ راحات معتمدة ⇒ مدفوع ١٤", async () => {

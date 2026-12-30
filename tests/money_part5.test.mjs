@@ -8,13 +8,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { bootstrapAndRotate } from "./support.mjs";
 
-/** تنفيذ SQL مباشر على قاعدة التطوير المحلية (نفس القاعدة اللي السيرفر شغال عليها). */
-function sql(statement) {
-  const out = execFileSync("npx", [
-    "wrangler", "d1", "execute", "gs-payroll-local", "--local", "--json", "--command", statement,
-  ], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-  return out;
-}
+import { sql } from "./local-sql.mjs";
 
 const BASE = process.env.BASE_URL ?? "http://127.0.0.1:8787";
 const PASSWORD = "Staging-Pass-1";

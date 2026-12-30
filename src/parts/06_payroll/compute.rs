@@ -229,6 +229,45 @@ pub async fn compute_month(env: &Env, month: &str) -> Result<i64, ApiError> {
 
     let mut owned: Vec<(String, Vec<wasm_bindgen::JsValue>)> = Vec::new();
 
+    // ٢ب) مدد الإيقاف: بتتقرا هنا كـ**تواريخ بس** (بداية/نهاية) وبتتمرّر للـSQL كـJSON.
+    // ممنوع أي استعلام مترابط على `employee_status_history` جوّه جملة في الـbatch — بيسقّط
+    // الـWorkers runtime (اتجرب ٥ أشكال وكلها كراش). الفلترة والعدّ والفلوس كلها في SQL.
+    #[derive(Deserialize)]
+    struct SuspRow {
+        employee_id: String,
+        from_d: String,
+        to_d: String,
+    }
+    let susp_rows = bound(
+        &db,
+        "SELECT h.employee_id AS employee_id,
+                date(h.effective_at) AS from_d,
+                COALESCE(date(MIN(h2.effective_at), '-1 day'), '9999-12-31') AS to_d
+           FROM employee_status_history h
+           LEFT JOIN employee_status_history h2
+             ON h2.employee_id = h.employee_id AND h2.status = 'active'
+            AND h2.effective_at > h.effective_at
+          WHERE h.status = 'suspended'
+          GROUP BY h.id",
+        &[],
+    )?
+    .all()
+    .await
+    .map_err(|_| ApiError::Internal("failed to read the suspension periods"))?
+    .results::<SuspRow>()
+    .map_err(|_| ApiError::Internal("failed to read the suspension periods"))?;
+    let susp_json = susp_rows
+        .iter()
+        .map(|row| {
+            format!(
+                "[\"{}\",\"{}\",\"{}\"]",
+                row.employee_id, row.from_d, row.to_d
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let susp_json = format!("[{susp_json}]");
+
     // ٠أ) حارس الترتيب: لو الإعداد اتغير بين القراءة والمعاملة، المعاملة بتفشل (٥٠٠) بدل ما
     // تحسب بترتيب قديم. الحالة الغلط بتحاول تكتب حالة مش مسموحة في `payroll_months`، فالـCHECK
     // بيرفض الصف كله والمعاملة بتترجع.
@@ -268,6 +307,7 @@ pub async fn compute_month(env: &Env, month: &str) -> Result<i64, ApiError> {
             text(month),
             text(&first),
             text(&last),
+            text(&susp_json),
         ],
     ));
 
@@ -298,28 +338,73 @@ pub async fn compute_month(env: &Env, month: &str) -> Result<i64, ApiError> {
         vec![text(month)],
     ));
 
-    // ٣ب) استهلاك رصيد اليوم البديل: القديم اللي الكشف ده استهلكه بيرجع متاح الأول (فوق قبل
-    // الحذف)، وبعد الحساب بيتستهلك **اللي دخل الحساب بس** (`substitute_rest_days`)، ومربوط
-    // بالكشف اللي استهلكه — فالرصيد الزيادة ما بيتاكلش، وإعادة الحساب بتطلع نفس الأرقام.
-    owned.push((
-        "WITH pick AS (
-           SELECT s.id AS sid, p.id AS pid, p.substitute_rest_days AS need,
-                  ROW_NUMBER() OVER (PARTITION BY s.employee_id ORDER BY s.created_at, s.id) AS rn
-             FROM rest_day_substitutes s
-             JOIN payslips p ON p.employee_id = s.employee_id AND p.month = ?1 AND p.is_final = 0
-            WHERE s.status = 'available' AND s.month = ?1
-         )
-         UPDATE rest_day_substitutes
-            SET status = 'used',
-                used_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
-                used_by_payslip_id = (SELECT pid FROM pick WHERE pick.sid = rest_day_substitutes.id)
-          WHERE id IN (SELECT sid FROM pick WHERE rn <= need)"
-            .to_string(),
-        vec![text(month)],
-    ));
+    // ٣ب) استهلاك رصيد اليوم البديل: الـids المؤهلة بتتقرا باستعلام SELECT عادي (نفس شرط العدّ:
+    // متاح في الشهر، وحالة الموظف في يومه مش «موقوف»)، والترتيب بالأقدم. الاستهلاك نفسه بيتعمل
+    // بجملة لكل id فيها الحراسة (`status='available' AND month=?1`) + شرط إن الرصيد اللي دخل
+    // الحساب فعلًا (`substitute_rest_days`) يغطي ترتيبه — فلو حاجة اتغيرت بين القراءة والكتابة،
+    // الرصيد ما يتستهلكش غلط.
+    #[derive(Deserialize)]
+    struct SubRow {
+        id: String,
+        employee_id: String,
+        rn: i64,
+    }
+    #[derive(Deserialize)]
+    struct AvailRow {
+        id: String,
+        employee_id: String,
+        work_date: String,
+    }
+    let available = bound(
+        &db,
+        "SELECT s.id AS id, s.employee_id AS employee_id, s.work_date AS work_date
+           FROM rest_day_substitutes s
+          WHERE s.month = ?1
+            -- المتاح + اللي مسودة الشهر ده استهلكته (بيرجع متاح في نفس المعاملة).
+            AND (s.status = 'available'
+                 OR s.used_by_payslip_id IN (SELECT p.id FROM payslips p
+                                              WHERE p.month = ?1 AND p.is_final = 0))
+          ORDER BY s.employee_id, s.created_at, s.id",
+        &[text(month)],
+    )?
+    .all()
+    .await
+    .map_err(|_| ApiError::Internal("failed to read the substitute rest balance"))?
+    .results::<AvailRow>()
+    .map_err(|_| ApiError::Internal("failed to read the substitute rest balance"))?;
+    // فلترة أيام الإيقاف بتتم هنا على التواريخ بس (مفيش أي حساب فلوس في Rust).
+    let mut counters: std::collections::HashMap<&str, i64> = std::collections::HashMap::new();
+    let mut eligible: Vec<(String, String, i64)> = Vec::new();
+    for row in &available {
+        let suspended = susp_rows.iter().any(|range| {
+            range.employee_id == row.employee_id
+                && row.work_date.as_str() >= range.from_d.as_str()
+                && row.work_date.as_str() <= range.to_d.as_str()
+        });
+        if suspended {
+            continue;
+        }
+        let slot = counters.entry(row.employee_id.as_str()).or_insert(0);
+        *slot += 1;
+        eligible.push((row.id.clone(), row.employee_id.clone(), *slot));
+    }
+    for (sub_id, employee_id, rn) in &eligible {
+        owned.push((
+            "UPDATE rest_day_substitutes
+                SET status = 'used',
+                    used_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+                    used_by_payslip_id = (SELECT p.id FROM payslips p
+                                           WHERE p.employee_id = ?2 AND p.month = ?1 AND p.is_final = 0)
+              WHERE id = ?3 AND status = 'available' AND month = ?1
+                AND ?4 <= COALESCE((SELECT p.substitute_rest_days FROM payslips p
+                                     WHERE p.employee_id = ?2 AND p.month = ?1 AND p.is_final = 0), 0)"
+                .to_string(),
+            vec![text(month), text(employee_id), text(sub_id), number(*rn)],
+        ));
+    }
 
     // ٤) سطور الأيام: حضور، راحة، وتقريب.
-    owned.push((DAY_LINES.to_string(), vec![text(month)]));
+    owned.push((DAY_LINES.to_string(), vec![text(month), text(&susp_json)]));
     owned.push((REST_LINES.to_string(), vec![text(month)]));
     owned.push((ROUNDING_LINES.to_string(), vec![text(month)]));
 
@@ -410,18 +495,14 @@ const PAYSLIPS_INSERT: &str = concat!(
               MIN(date(?3), COALESCE(date(e.left_at), date(?3))) AS r_end
          FROM employees e
      ), blocked AS (
-       -- أيام الإيقاف: من تاريخ `suspended` لحد اليوم اللي قبل أول `active` بعده (أو آخر المدى).
-       -- يوم الإيقاف نفسه داخل الفترة فما بيتحسبش مدفوع، والمدى بيرجع يبدأ من يوم العودة.
+       -- أيام الإيقاف اللي بتقع جوّه المدى. يوم الإيقاف نفسه داخل الفترة فما بيتحسبش مدفوع،
+       -- والمدى بيرجع يبدأ من يوم العودة.
        SELECT b.*,
               COALESCE((SELECT SUM(MAX(0,
-                  CAST(julianday(MIN(COALESCE(date(
-                        (SELECT MIN(date(h2.effective_at)) FROM employee_status_history h2
-                          WHERE h2.employee_id = b.employee_id AND h2.status = 'active'
-                            AND h2.effective_at > h.effective_at), '-1 day'), b.r_end), b.r_end))
-                       AS INTEGER)
-                - CAST(julianday(MAX(b.r_start, date(h.effective_at))) AS INTEGER) + 1))
-                 FROM employee_status_history h
-                WHERE h.employee_id = b.employee_id AND h.status = 'suspended'), 0) AS suspended_days
+                  CAST(julianday(MIN(json_extract(j.value, '$[2]'), b.r_end)) AS INTEGER)
+                - CAST(julianday(MAX(json_extract(j.value, '$[1]'), b.r_start)) AS INTEGER) + 1))
+                 FROM json_each(?4) j
+                WHERE json_extract(j.value, '$[0]') = b.employee_id), 0) AS suspended_days
          FROM base b
      ), counted AS (
        SELECT b.*,
@@ -433,10 +514,10 @@ const PAYSLIPS_INSERT: &str = concat!(
                   AND a.status IN ('present','late')
                   AND a.review_status IN ('auto','approved','edited')
                   -- أيام الإيقاف مش مدفوعة، حتى لو فيه بصمة مزروعة جوّاها.
-                  AND COALESCE((SELECT h.status FROM employee_status_history h
-                                 WHERE h.employee_id = a.employee_id
-                                   AND date(h.effective_at) <= a.work_date
-                                 ORDER BY h.effective_at DESC LIMIT 1), 'active') <> 'suspended') AS attended,
+                  AND NOT EXISTS (SELECT 1 FROM json_each(?4) j
+                                   WHERE json_extract(j.value, '$[0]') = a.employee_id
+                                     AND a.work_date BETWEEN json_extract(j.value, '$[1]')
+                                                          AND json_extract(j.value, '$[2]'))) AS attended,
               -- أيام الراحة **المسجلة فعلاً** (معتمدة أو اتحضرت) اللي عدّت، + رصيد البديل
               -- المتاح في الشهر. الأيام الفاضية لوحدها مش راحة: الغياب يفضل غير مدفوع.
               (SELECT count(*) FROM rest_days r
@@ -444,18 +525,18 @@ const PAYSLIPS_INSERT: &str = concat!(
                   AND r.status IN ('approved','attended')
                   AND r.work_date BETWEEN b.r_start AND b.r_end
                   AND r.work_date <= date('now')
-                  AND COALESCE((SELECT h.status FROM employee_status_history h
-                                 WHERE h.employee_id = r.employee_id
-                                   AND date(h.effective_at) <= r.work_date
-                                 ORDER BY h.effective_at DESC LIMIT 1), 'active') <> 'suspended')
+                  AND NOT EXISTS (SELECT 1 FROM json_each(?4) j
+                                   WHERE json_extract(j.value, '$[0]') = r.employee_id
+                                     AND r.work_date BETWEEN json_extract(j.value, '$[1]')
+                                                          AND json_extract(j.value, '$[2]')))
                 AS recorded_rest,
               (SELECT count(*) FROM rest_day_substitutes s
                 WHERE s.employee_id = b.employee_id AND s.month = ?1 AND s.status = 'available'
                   -- نفس فلتر الإيقاف: رصيد بيوم جوّه فترة إيقاف مش مدفوع.
-                  AND COALESCE((SELECT h.status FROM employee_status_history h
-                                 WHERE h.employee_id = s.employee_id
-                                   AND date(h.effective_at) <= s.work_date
-                                 ORDER BY h.effective_at DESC LIMIT 1), 'active') <> 'suspended')
+                  AND NOT EXISTS (SELECT 1 FROM json_each(?4) j
+                                   WHERE json_extract(j.value, '$[0]') = s.employee_id
+                                     AND s.work_date BETWEEN json_extract(j.value, '$[1]')
+                                                          AND json_extract(j.value, '$[2]')))
                 AS substitute_rest
          FROM blocked b
      ), capped AS (
@@ -547,9 +628,10 @@ const DAY_LINES: &str = concat!(
                             AND json_extract(p.notes_json, '$.range_end')
         AND a.status IN ('present','late')
         AND a.review_status IN ('auto','approved','edited')
-        AND COALESCE((SELECT h.status FROM employee_status_history h
-                       WHERE h.employee_id = a.employee_id AND date(h.effective_at) <= a.work_date
-                       ORDER BY h.effective_at DESC LIMIT 1), 'active') <> 'suspended'"
+        AND NOT EXISTS (SELECT 1 FROM json_each(?2) j
+                         WHERE json_extract(j.value, '$[0]') = a.employee_id
+                           AND a.work_date BETWEEN json_extract(j.value, '$[1]')
+                                               AND json_extract(j.value, '$[2]'))"
 );
 
 const REST_LINES: &str = concat!(

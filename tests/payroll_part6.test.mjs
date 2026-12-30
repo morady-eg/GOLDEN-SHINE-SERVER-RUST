@@ -8,11 +8,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { bootstrapAndRotate } from "./support.mjs";
 
-function sql(statement) {
-  return execFileSync("npx", [
-    "wrangler", "d1", "execute", "gs-payroll-local", "--local", "--json", "--command", statement,
-  ], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-}
+import { sql } from "./local-sql.mjs";
 const one = (out, key = "c") => Number((out.match(new RegExp(`"${key}":\\s*(-?\\d+)`)) || [])[1] ?? -1);
 
 const BASE = process.env.BASE_URL ?? "http://127.0.0.1:8787";
@@ -574,10 +570,37 @@ test("رصيد البديل والراحة المسجلة جوّه الإيقا�
   assert.equal(one(row, "rest_days"), 1, `راحة واحدة بس (البديل اللي في فترة مدفوعة): ${row}`);
   assert.equal(one(row, "paid_days"), 12, `مدفوع ١٢ = ١١ حضور + ١ بديل: ${row}`);
   assert.equal(one(row, "earned_piasters"), 120000, `المستحق ١٢٠٠ جنيه: ${row}`);
-  const used = sql(`SELECT count(*) AS c FROM rest_day_substitutes
-                     WHERE employee_id = '${id}' AND month = '2026-12' AND status = 'used'`);
-  const left = sql(`SELECT count(*) AS c FROM rest_day_substitutes
-                     WHERE employee_id = '${id}' AND month = '2026-12' AND status = 'available'`);
-  assert.equal(one(used), 1, `اتستهلك واحد بس: ${used}`);
-  assert.equal(one(left), 2, `رصيد الإيقاف فضل متاح: ${left}`);
+  // الهوية مش العدد: اللي يومه ١٥/١٢ (فترة مدفوعة) هو اللي يستهلك، والاتنين التانيين يفضلوا متاحين.
+  const state = () => sql(`SELECT
+      (SELECT group_concat(id) FROM rest_day_substitutes
+        WHERE employee_id = '${id}' AND month = '2026-12' AND status = 'used') AS used,
+      (SELECT group_concat(id) FROM rest_day_substitutes
+        WHERE employee_id = '${id}' AND month = '2026-12' AND status = 'available') AS avail,
+      (SELECT count(*) FROM rest_day_substitutes
+        WHERE employee_id = '${id}' AND month = '2026-12' AND status = 'used') AS used_count`);
+  const readState = (raw) => {
+    const parsed = JSON.parse(raw);
+    const block = Array.isArray(parsed) ? parsed[0] : parsed;
+    return block.results[0];
+  };
+  const after = readState(state());
+  assert.equal(after.used, `sub-${RUN}-x3`, `اللي اتهلك لازم يكون رصيد ١٥/١٢: ${JSON.stringify(after)}`);
+  assert.equal(after.used_count, 1, `اتستهلك واحد بس: ${JSON.stringify(after)}`);
+  const avail = String(after.avail ?? "").split(",");
+  assert.ok(avail.includes(`sub-${RUN}-x1`), `رصيد ٨/١٢ فضل متاح: ${JSON.stringify(after)}`);
+  assert.ok(avail.includes(`sub-${RUN}-x2`), `رصيد ٢٢/١٢ فضل متاح: ${JSON.stringify(after)}`);
+
+  // الثبات: إعادة الحساب مرتين بنفس الأرقام ونفس هوية الرصيد المستهلك.
+  for (const round of [1, 2]) {
+    const again = await post("/v1/payroll/months/2026-12/compute", {}, headers);
+    assert.equal(again.status, 200, `إعادة الحساب ${round} فشلت: ${again.status}`);
+    const againRow = payslip("2026-12", id);
+    for (const key of ["paid_days", "rest_days", "earned_piasters", "net_piasters"]) {
+      assert.equal(one(againRow, key), one(row, key), `إعادة ${round}: ${key} اتغير`);
+    }
+    const againState = readState(state());
+    assert.equal(againState.used, `sub-${RUN}-x3`,
+      `إعادة ${round}: هوية الرصيد المستهلك اتغيرت: ${JSON.stringify(againState)}`);
+    assert.equal(againState.used_count, 1, `إعادة ${round}: واحد مستهلك بس: ${JSON.stringify(againState)}`);
+  }
 });

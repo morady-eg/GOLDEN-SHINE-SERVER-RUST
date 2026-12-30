@@ -176,6 +176,9 @@
 
 **`push_tokens`** — توكن جهاز لكل مستخدم: `token` فريد، `platform` (`android`/`ios`/`web`)، `active`، `last_seen_at`. التوكن الكامل مايطلعش في أي رد — أول ٨ حروف بس.
 
+**`0065`** — الجزء ٨: إعداد `jobs.run_interval_minutes` (٥، حدود ١–٦٠) وفهرس
+`idx_jobs_kind_due (kind, status, run_after)` لاستحقاق المهام. مفيش عمود جديد ولا نوع إشعار جديد.
+
 **`jobs`** (من `0001`) هي اللي بتشيل المهمتين: `dedupe_key` فريد، `status` (`pending`/`running`/`done`/`failed`/`dead`)، `attempts` لحد `max_attempts` = ٣ وبعدها `dead`.
 
 ## أسرار الـWorker (مش في القاعدة ولا في الريبو)

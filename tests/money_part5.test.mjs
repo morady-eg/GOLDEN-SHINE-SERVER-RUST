@@ -711,6 +711,8 @@ test("السقف: إنشاء مصروف وتوقيع جزاء في نفس الل
   // حاجز حتمي بعد فحص السقف المسبق وقبل جملة الكتابة: الطلبين بيعدّوا الفحص المسبق
   // (فمفيش ٤٢٢ من الفحص)، وبعدها الحارس اللي **جوه SQL** هو اللي بيحسم. لو الحارس
   // مش موجود، الاتنين هيتسجلوا. الخاسر بيرجع ٤٠٩ (الفشل جوه المعاملة)، والفايز ٢٠١.
+  // جدول الحاجز بيعمله harness المجموعة الكاملة؛ هنا بنتأكد إنه موجود لو السويت اتشغلت لوحدها.
+  sql("CREATE TABLE IF NOT EXISTS _test_barrier (key TEXT NOT NULL, tag TEXT PRIMARY KEY, at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))");
   const barrier = `cap-${RUN}-${Date.now()}`;
   const withBarrier = (tag) => ({ "x-fault": "cap_pause", "x-barrier": barrier, "x-barrier-tag": tag });
   const [expense, penalty] = await Promise.all([
@@ -718,6 +720,11 @@ test("السقف: إنشاء مصروف وتوقيع جزاء في نفس الل
     post("/v1/penalties", { employee_id: worker.employee.id, catalog_id: item.id, reason: "تزامن" },
       { ...headers, ...withBarrier(`penalty-${barrier}`) }),
   ]);
+  // الحاجز لازم يكون استقبل الطلبين فعلًا: لو الميزة مش في البناء، الهيدر بيتم تجاهله
+  // والاختبار ده ما بيثبتش حاجة — عشان كده بنفشل صراحةً.
+  const arrived = sql(`SELECT count(*) AS c FROM _test_barrier WHERE key = '${barrier}'`);
+  assert.match(arrived, /"c":\s*2/, `الحاجز ما استقبلش الطلبين: ${arrived}`);
+
   const statuses = [expense.status, penalty.status].sort();
   const detail = `${await expense.clone().text()} / ${await penalty.clone().text()}`;
   assert.equal(statuses.filter((code) => code === 201).length, 1, `واحد بس لازم يعدّي: ${statuses.join(",")} — ${detail}`);

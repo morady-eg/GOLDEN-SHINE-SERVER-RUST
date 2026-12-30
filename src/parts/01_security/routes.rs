@@ -76,6 +76,7 @@ const FAULT_NAMES: &[&str] = &[
     "device_notify",
     "approval_tx",
     "review_pause",
+    "cap_pause",
 ];
 
 /// طول كلمة المرور الأدنى: من الإعدادات بس. القيمة الناقصة أو الخارجة عن حدودها

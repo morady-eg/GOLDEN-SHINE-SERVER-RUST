@@ -671,6 +671,9 @@ note "فشل: $FAIL"
 
 # تقرير تشغيل موثّق في الريبو (بند ٩ من مراجعة ٢٩ ديسمبر)
 mkdir -p docs/review
+# سجل التشغيلين: صف واحد لكل تشغيل، والأرقام من العدادات نفسها — بيتكتب **قبل** التقرير
+# عشان جدول التقرير يقرا التشغيل الحالي كمان، مش اللي قبله بس.
+printf '%s|%s|%s\n' "$local_head" "$PASS" "$FAIL" >> docs/review/test-runs.jsonl
 {
   echo "# تقرير تشغيل الاختبارات"
   echo
@@ -708,8 +711,6 @@ mkdir -p docs/review
   echo
   echo "فحص إضافي: \`x-fault\` في wasm الإنتاج = $COUNT (المطلوب 0)، وعدد المستخدمين بعد التأسيس المتزامن = ${users_count:-?} (المطلوب 1)."
 } > docs/review/test-report.md
-# سجل التشغيلين: صف واحد لكل تشغيل، والأرقام من العدادات نفسها.
-printf '%s|%s|%s\n' "$local_head" "$PASS" "$FAIL" >> docs/review/test-runs.jsonl
 note "اتكتب تقرير التشغيل في docs/review/test-report.md وسجل التشغيلين في docs/review/test-runs.jsonl"
 [ "$FAIL" = "0" ] && { note "النتيجة: كل الاختبارات ناجحة"; exit 0; }
 exit 1

@@ -27,7 +27,7 @@ const post = (path, body, headers = {}) => call("POST", path, body, headers);
 const get = (path, headers = {}) => call("GET", path, undefined, headers);
 const put = (path, body, headers = {}) => call("PUT", path, body, headers);
 
-const RUN = "61"; // كود السويت الثابت
+const RUN = String(10 + Math.floor(Math.random() * 90)); // كود السويت، متجدد كل تشغيل عشان الاختبارات تتعاد على نفس القاعدة
 const tail4 = (index) => String(6100 + index);
 const tail6 = (index) => String(610000 + index);
 
@@ -74,8 +74,8 @@ async function makeEmployee(index, basic) {
   const headers = await ops();
   const employee = await (await post("/v1/employees", {
     name_ar: `موظف مرتب ${index}-${RUN}`,
-    mobile: `0100003${tail4(index)}`,
-    national_id: `29001026${tail6(index)}`,
+    mobile: `01000${RUN}${tail4(index)}`,
+    national_id: `290010${RUN}${tail6(index)}`,
     job_id: JOB,
     shift_id: SHIFT,
     hired_at: "2026-12-01",
@@ -150,7 +150,7 @@ test("المعادلة: أساسي ٥٠٠٠ و٢٠ يوم مدفوعة = ٣٣٣�
   assert.equal(one(lineSum("2026-12", id)), 333333, "مجموع السطور = الصافي");
 });
 
-test("التوزيع: مصاريف ← جزاءات ← تأخير، واللي مايلحقش ما يتخصمش", async () => {
+test("التوزيع: جزاءات ← مصاريف ← تأخير، واللي مايلحقش ما يتخصمش", async () => {
   await opsSession();
   const worker = await makeEmployee(21, 300000); // ٣٠٠٠ جنيه
   const id = worker.id;
@@ -242,17 +242,17 @@ test("الشهر المستقبلي مرفوض، والموظف مايشوفش �
   await post("/v1/payroll/months/2026-12/compute", {}, headers);
   // حساب الموظف لنفسه: محتاج يوزر مربوط بالموظف.
   await post("/v1/users", {
-    mobile: `0100004${tail4(51)}`, role_code: "employee", password: PASSWORD, employee_id: id,
+    mobile: `01001${RUN}${tail4(51)}`, role_code: "employee", password: PASSWORD, employee_id: id,
   }, headers);
   const first = await post("/v1/auth/login", {
-    mobile: `0100004${tail4(51)}`, password: PASSWORD, device_fingerprint: "device-p6-emp-000001",
+    mobile: `01001${RUN}${tail4(51)}`, password: PASSWORD, device_fingerprint: "device-p6-emp-000001",
   });
   assert.equal(first.status, 200, `دخول الموظف فشل: ${first.status} ${await first.clone().text()}`);
   const temp = (await first.json()).token;
   await post("/v1/auth/password", { current_password: PASSWORD, new_password: "Emp-P6-Pass-1" },
     { authorization: `Bearer ${temp}` });
   const login = await post("/v1/auth/login", {
-    mobile: `0100004${tail4(51)}`, password: "Emp-P6-Pass-1", device_fingerprint: "device-p6-emp-000001",
+    mobile: `01001${RUN}${tail4(51)}`, password: "Emp-P6-Pass-1", device_fingerprint: "device-p6-emp-000001",
   });
   const emp = { authorization: `Bearer ${(await login.json()).token}` };
 
@@ -363,9 +363,10 @@ test("حالات الحدود: خصومات صفر، خصم أكبر من الم
   const heavyRow = payslip("2026-12", heavy.id);
   const floor = one(sql(`SELECT net_floor_piasters AS c FROM payslips WHERE month = '2026-12'
                           AND employee_id = '${heavy.id}'`));
-  assert.equal(one(heavyRow, "expenses_applied_piasters"), one(heavyRow, "earned_piasters") - floor,
-    `المصاريف بتاخد المساحة كلها لحد الأرضية: ${heavyRow}`);
-  assert.equal(one(heavyRow, "penalties_applied_piasters"), 0, `مفيش مساحة للجزاءات: ${heavyRow}`);
+  // الترتيب الافتراضي: الجزاءات الأول (صفر + ١٠٠ + ٢٠٠ = ٣٠٠ جنيه)، والباقي للمصاريف.
+  assert.equal(one(heavyRow, "penalties_applied_piasters"), 30000, `الجزاءات ٣٠٠ كاملة: ${heavyRow}`);
+  assert.equal(one(heavyRow, "expenses_applied_piasters"),
+    one(heavyRow, "earned_piasters") - floor - 30000, `الباقي للمصاريف: ${heavyRow}`);
   assert.equal(one(heavyRow, "net_piasters"), floor, `الصافي = الأرضية ${floor}: ${heavyRow}`);
   assert.equal(one(lineSum("2026-12", heavy.id)), floor, "مجموع السطور = الصافي");
   const zeroLines = sql(`SELECT count(*) AS c FROM payslip_lines l JOIN payslips p ON p.id = l.payslip_id
@@ -413,12 +414,17 @@ test("أيام الشهر: ٢٨ و٢٩ و٣٠ و٣١", async () => {
     seedAttendance(id, month, days);
     const computed = await post(`/v1/payroll/months/${month}/compute`, {}, headers);
     assert.equal(computed.status, 200, `حساب ${month} فشل: ${computed.status}`);
-    const row = sql(`SELECT paid_days, earned_piasters, json_extract(notes_json, '$.month_days') AS md
+    const row = sql(`SELECT paid_days, earned_piasters, json_extract(notes_json, '$.range_days') AS rd,
+                            json_extract(notes_json, '$.month_days') AS md, rest_days
                        FROM payslips WHERE month = '${month}' AND employee_id = '${id}'`);
-    assert.equal(one(row, "md"), days, `أيام ${month} = ${days}: ${row}`);
+    // الكسر ثابت ٣٠ يوم (قاعدة «الشهر ٣٠ يوم»)، والمدى هو طول الشهر الفعلي.
+    assert.equal(one(row, "md"), 30, `كسر الحساب ٣٠ يوم في ${month}: ${row}`);
+    assert.equal(one(row, "rd"), days, `مدى ${month} = ${days} يوم: ${row}`);
+    assert.equal(one(row, "rest_days"), 0, `مفيش راحات مسجلة في ${month}: ${row}`);
     const paid = one(row, "paid_days");
-    const expected = Math.floor((300000 * paid * 2 + days) / (2 * days));
-    assert.equal(one(row, "earned_piasters"), expected, `المستحق بكسر ${days} يوم: ${row}`);
+    assert.equal(paid, Math.min(30, days), `المدفوع = سقف ٣٠ أو أيام الشهر: ${row}`);
+    const expected = Math.floor((300000 * paid * 2 + 30) / 60);
+    assert.equal(one(row, "earned_piasters"), expected, `المستحق بكسر ٣٠ يوم في ${month}: ${row}`);
   }
 });
 

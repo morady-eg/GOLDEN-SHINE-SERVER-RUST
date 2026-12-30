@@ -139,6 +139,10 @@ if [ -n "${TEST_ALL_LINES:-}" ]; then
     sed -n "1,${helpers_end}p" "$0" | sed "s|^cd \"\$(dirname \"\$0\")/..\"$|cd $root|"
     echo
     sed -n "${TEST_ALL_LINES}p" "$0"
+    # ملخص الشريحة: العدادات بتضيع مع العملية، فبنتأكد إن كل شريحة بتقول نتيجتها.
+    echo
+    echo "## ملخص الشريحة ${TEST_ALL_LINES}: نجح=\$PASS فشل=\$FAIL \${FAILED_NAMES:+| الفاشلون:\$FAILED_NAMES}"
+    [ "\$FAIL" = "0" ]
   } > "$chunk"
   ( unset TEST_ALL_LINES; bash "$chunk" )
   rc=$?
@@ -427,7 +431,7 @@ run_suite "مصفوفة GPS (الجزء ٤)" tests/gps_matrix_part4.test.mjs || 
 run_suite "الحركات المالية (الجزء ٥)" tests/money_part5.test.mjs || true
 # الجزء ٥: كل حركة ليها سطر موافقة واحد على الأقل، وكل مبلغ مرجعي فريد، والشهر المقفول بيترفض.
 money_refs=$(npx wrangler d1 execute gs-payroll-local --local --json \
-  --command "SELECT count(*) AS c FROM (SELECT reference FROM expenses WHERE reference IS NOT NULL UNION ALL SELECT reference FROM extra_shifts WHERE reference IS NOT NULL UNION ALL SELECT reference FROM penalties WHERE reference IS NOT NULL UNION ALL SELECT reference FROM bonuses WHERE reference IS NOT NULL GROUP BY reference HAVING count(*) > 1)" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+  --command "SELECT count(*) AS c FROM (SELECT reference FROM (SELECT reference FROM expenses WHERE reference IS NOT NULL UNION ALL SELECT reference FROM extra_shifts WHERE reference IS NOT NULL UNION ALL SELECT reference FROM penalties WHERE reference IS NOT NULL UNION ALL SELECT reference FROM bonuses WHERE reference IS NOT NULL) GROUP BY reference HAVING count(*) > 1)" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
 note "أرقام مرجعية مكررة: ${money_refs:-?} (المطلوب 0)"
 [ "${money_refs:-1}" = "0" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES money_refs!=0"; }
 money_steps=$(npx wrangler d1 execute gs-payroll-local --local --json \

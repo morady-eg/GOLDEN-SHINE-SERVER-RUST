@@ -12,6 +12,10 @@ import fs from "node:fs";
 const BASE = process.env.BASE_URL ?? "http://127.0.0.1:8787";
 const PASSWORD = "Staging-Pass-1";
 const JOB = "11111111-1111-4111-8111-111111111111";
+// بادئة الموبايل والرقم القومي هنا خاصة بالسويت دي (`0100009` / `2900101777`): البادئة
+// القديمة (`0100006` / `2900101666`) كانت بتتصادم مع موبايلات استيراد الموظفين
+// (`0100006` + 7000..7499) لما آخر رقمين من الوقت يطلعوا 70–74، فالاختبار كان بيسقط
+// بشكل متقطع بسبب «الموبايل مستخدم بالفعل».
 const RUN = String(Date.now()).slice(-2);
 const METERS_PER_DEG_LAT = 111_320;
 
@@ -69,8 +73,8 @@ async function makeWorker(suffix, options = {}) {
   await put(`/v1/sites/${site.id}/shifts`, { shift_ids: [shift.id] }, headers);
   const employee = await (await post("/v1/employees", {
     name_ar: `موظف GPS ${suffix}`,
-    mobile: `0100006${suffix}`,
-    national_id: `2900101666${suffix}`,
+    mobile: `0100009${suffix}`,
+    national_id: `2900101777${suffix}`,
     job_id: JOB,
     shift_id: shift.id,
     site_id: site.id,

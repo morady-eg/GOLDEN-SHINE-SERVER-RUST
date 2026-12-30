@@ -434,6 +434,13 @@ run_suite "موانع مراجعة الإغلاق (الجزء ٤)" tests/blocker
 dupaudit=$(npx wrangler d1 execute gs-payroll-local --local --json \
   --command "SELECT count(*) AS c FROM (SELECT entity_id FROM audit_log WHERE action IN ('attendance.approved','attendance.rejected','attendance.edited') GROUP BY entity_id HAVING count(*) > 1)" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
 note "بصمات ليها أكتر من سطر تدقيق قرار: ${dupaudit:-?} (المطلوب 0)"
+# وكل بصمة اتحسمت لازم يكون ليها سطر تدقيق واحد بالظبط (مش صفر كمان).
+missingaudit=$(npx wrangler d1 execute gs-payroll-local --local --json \
+  --command "SELECT count(*) AS c FROM attendance a WHERE a.review_status IN ('approved','edited','rejected') AND (SELECT count(*) FROM audit_log g WHERE g.entity_id = a.id AND g.action IN ('attendance.approved','attendance.rejected','attendance.edited')) <> 1" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+note "بصمات محسومة من غير سطر تدقيق واحد بالظبط: ${missingaudit:-?} (المطلوب 0)"
+if [ "${missingaudit:-1}" = "0" ]; then PASS=$((PASS+1)); GROUP_ROWS="${GROUP_ROWS}| تدقيق قرار واحد لكل بصمة محسومة | 1 | 0 |
+"; else FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- فيه بصمة محسومة من غير سطر تدقيق واحد"; fi
 if [ "${dupaudit:-1}" = "0" ]; then PASS=$((PASS+1)); GROUP_ROWS="${GROUP_ROWS}| تدقيق قرار المراجعة (سطر واحد للفائز) | 1 | 0 |
 "; else FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
 - فيه بصمة ليها أكتر من سطر تدقيق قرار"; fi

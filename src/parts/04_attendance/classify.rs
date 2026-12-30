@@ -668,12 +668,13 @@ pub async fn review(mut req: Request, env: &Env, id: &str, action: &str) -> Resu
                 )
                 .await
                 .map_err(|_| ApiError::Internal("test barrier is missing"))?;
+                let mut arrived = 0i64;
                 for _ in 0..200 {
                     #[derive(Deserialize)]
                     struct CountRow {
                         c: i64,
                     }
-                    let arrived = bound(
+                    arrived = bound(
                         &db,
                         "SELECT count(*) AS c FROM _test_barrier WHERE key = ?1",
                         &[wasm_bindgen::JsValue::from_str(&key)],
@@ -687,6 +688,12 @@ pub async fn review(mut req: Request, env: &Env, id: &str, action: &str) -> Resu
                         break;
                     }
                     worker::Delay::from(std::time::Duration::from_millis(50)).await;
+                }
+                // لو الطلب التاني ما وصلش، الاختبار لازم يفشل صراحة — مش يعدي بالصدفة.
+                if arrived < 2 {
+                    return Err(ApiError::Internal(
+                        "test barrier timed out: الطلب التاني ما وصلش نقطة الوقفة",
+                    ));
                 }
             }
         }

@@ -9,8 +9,8 @@
 (مع سطور التهيئة قبل أول مرحلة) في ملف مؤقت جوه `scripts/`، عشان بيئات البناء اللي بتقصر كل أمر على
 **١٢٠ ثانية** تقدر تشغّل نفس السكربت على قطع. **الافتراضي من غير المتغيّر = السكربت كامل من أوله لآخره.**
 
-القطع المستخدمة: `182,254` — `255,292` — `293,368` — `369,402` — `403,551` — `552,575`،
-والمرحلة `٧` لوحدها `576,594`. أرقام السطور بتتغيّر مع أي تعديل في السكربت — راجعها من
+القطع المستخدمة: `182,254` — `255,292` — `293,368` — `369,402` — `403,558` — `559,582`،
+والمرحلة `٧` لوحدها `583,601`. أرقام السطور بتتغيّر مع أي تعديل في السكربت — راجعها من
 `grep -n 'say "' scripts/test-all.sh` قبل التشغيل.
 
 كذلك `DATA_MIGRATIONS` (فحص الترحيل على قاعدة فيها بيانات) بقى فيه **`0058_leave_approval_snapshot`**
@@ -47,10 +47,10 @@ npx wrangler d1 execute gs-payroll-local --local --file tests/fixtures/employees
 | ٤أ) السكيما النضيفة | فحص `pragma_table_info` لأعمدة PII النصية = 0 | 0 مخالفة |
 | ٤ب) قبول التصدير | `node --test tests/export_acceptance.test.mjs` | 1 / 0 |
 | ٤د) عدّاد المحاولات | `node --test tests/attempts_key.test.mjs` + فحص المفاتيح الخام = 0 | 2 / 0 |
-| ٤هـ) الموظفون → المواقع → الجزء ٤ | `employees_code`, `employees_profile`, `employees_edit`, `employees_media_delete`, `employees_import`, `sites_shifts`, `time_rules`, `permissions_part4`, `approvals_part4`, `settings_part4`, `leaves_part4`, `attendance_part4`, `gps_matrix_part4`, `blockers_part4` | 33+27+14+8+2+13+1 (تدقيق القرار) |
+| ٤هـ) الموظفون → المواقع → الجزء ٤ | `employees_code`, `employees_profile`, `employees_edit`, `employees_media_delete`, `employees_import`, `sites_shifts`, `time_rules`, `permissions_part4`, `approvals_part4`, `settings_part4`, `leaves_part4`, `attendance_part4`, `gps_matrix_part4`, `blockers_part4` | 33+27+14+8+2+13+2 (تدقيق القرار) |
 | ٥) بناء الإنتاج | `worker-build --release` + `strings build/index_bg.wasm \| grep -c x-fault` = 0 | 0 |
 | ٦) اختبار الإنتاج | `node --test tests/fault_production.test.mjs` + سطر تدقيق اعتماد الجهاز = 1 | 3 / 0 |
 | ٧) التحقق قبل التقرير | `git status --porcelain` فاضي، و`HEAD` = `main` على GitHub | يتحقق بعد الرفع |
-| **الإجمالي** | | **213 / 0** |
+| **الإجمالي** | | **214 / 0** |
 
 مخرجات التشغيل الخام محفوظة عند وكيل البناء (`/tmp/ph-*.txt` لكل مرحلة).

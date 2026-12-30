@@ -81,6 +81,11 @@ EXPECTED = {
             ("payslips", "earned_denominator"),
             ("payslips", "deductions_applied_piasters"),
             ("payslips", "is_final"),
+            ("payslips", "recorded_rest_days"),
+            ("payslips", "substitute_rest_days"),
+            ("rest_day_substitutes", "used_by_payslip_id"),
+            ("payslip_lines", "original_amount_piasters"),
+            ("payslip_lines", "applied"),
         ],
     },
 }
@@ -263,6 +268,25 @@ def pre_target(conn, target):
                        20, 333333, 0, 0, 99, 1234, 333333, 333333)""",
             (EMPLOYEE,),
         )
+        # سطر قديم واحد بس (تطبيق ٥٠٠) والإضافات المدموجة ١٢٣٤. لو الترحيل حسب الإضافات
+        # كمان، المكافآت هتطلع ١٢٣٤ + التطبيقات ٥٠٠ = ١٧٣٤ — مضاعفة.
+        for line_id, kind, amount in (
+            ("aaaaaaaa-0000-4000-8000-000000000002", "extra_shift", 500),
+        ):
+            conn.execute(
+                """INSERT INTO payslip_lines (id, payslip_id, kind, description, amount_piasters, direction)
+                   VALUES (?, '99999999-9999-4999-8999-999999999999', ?, 'سطر قديم', ?, 'addition')""",
+                (line_id, kind, amount),
+            )
+        # كشف تاني من غير أي سطور: الإضافات المدموجة كلها مكافآت، والتطبيقات صفر.
+        conn.execute(
+            """INSERT INTO payslips (id, employee_id, month, basic_piasters, daily_rate_piasters,
+                                    paid_days, earned_piasters, late_minutes, late_deduction_piasters,
+                                    deductions_piasters, additions_piasters, gross_piasters, net_piasters)
+               VALUES ('99999999-9999-4999-8999-999999999998', ?, '2026-11', 300000, 10000,
+                       30, 300000, 0, 0, 0, 800, 300800, 300800)""",
+            (EMPLOYEE,),
+        )
         conn.commit()
     if target.startswith("0049"):
         pre_target_0049(conn)
@@ -326,9 +350,25 @@ def main():
                       earned_denominator, deductions_applied_piasters, is_final
                  FROM payslips WHERE id = '99999999-9999-4999-8999-999999999999'"""
         ).fetchone()
-        expected = (1234, 0, 500000 * 20, 30, 99, 0)
+        # المكافآت والتطبيقات من السطور بس (٥٠٠ + ٥٠٠)، مش الإضافات المدموجة (١٢٣٤).
+        expected = (0, 500, 500000 * 20, 30, 99, 0)
         if row != expected:
             problems.append(f"كشف المسودة القديم ما اتعمّرش صح: {row} بدل {expected}")
+        # الكشف اللي مالهوش سطور: الإضافات كلها مكافآت، والتطبيقات صفر (مش الاتنين).
+        bare = conn.execute(
+            """SELECT bonuses_piasters, extra_shifts_piasters FROM payslips
+                WHERE id = '99999999-9999-4999-8999-999999999998'"""
+        ).fetchone()
+        if bare != (800, 0):
+            problems.append(f"كشف من غير سطور: لازم (800, 0) مش {bare}")
+        # المبلغ الأصلي للسطور القديمة بيتعبّى من المبلغ.
+        originals = conn.execute(
+            """SELECT count(*) FROM payslip_lines
+                WHERE payslip_id = '99999999-9999-4999-8999-999999999999'
+                  AND original_amount_piasters <> amount_piasters"""
+        ).fetchone()[0]
+        if originals != 0:
+            problems.append(f"فيه {originals} سطر قديم المبلغ الأصلي بتاعه مش متعبّي")
         order = conn.execute("SELECT value FROM settings WHERE key = 'payroll.deduction_order'").fetchone()
         if not order or order[0] != "penalties,expenses,late":
             problems.append(f"إعداد ترتيب الخصم مش موجود أو غلط: {order}")

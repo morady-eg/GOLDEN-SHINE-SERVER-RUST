@@ -229,6 +229,28 @@ pub async fn compute_month(env: &Env, month: &str) -> Result<i64, ApiError> {
 
     let mut owned: Vec<(String, Vec<wasm_bindgen::JsValue>)> = Vec::new();
 
+    // ٠أ) حارس الترتيب: لو الإعداد اتغير بين القراءة والمعاملة، المعاملة بتفشل (٥٠٠) بدل ما
+    // تحسب بترتيب قديم. الحالة الغلط بتحاول تكتب حالة مش مسموحة في `payroll_months`، فالـCHECK
+    // بيرفض الصف كله والمعاملة بتترجع.
+    owned.push((
+        "INSERT INTO payroll_months (month, status)
+         SELECT ?1, 'stale_deduction_order'
+          WHERE COALESCE((SELECT value FROM settings WHERE key = 'payroll.deduction_order'), '') <> ?2"
+            .to_string(),
+        vec![
+            text(month),
+            text(&order.iter().map(|kind| kind.key()).collect::<Vec<_>>().join(",")),
+        ],
+    ));
+
+    // ٠ب) رصيد البديل اللي الكشف السابق (المسودة) استهلكه بيرجع متاح قبل الحذف.
+    owned.push((
+        "UPDATE rest_day_substitutes SET status = 'available', used_at = NULL, used_by_payslip_id = NULL
+          WHERE used_by_payslip_id IN (SELECT id FROM payslips WHERE month = ?1 AND is_final = 0)"
+            .to_string(),
+        vec![text(month)],
+    ));
+
     // ١) مسح المسودة القديمة (اللقطات المجمدة `is_final = 1` ما بتتمسحش أبدًا).
     owned.push((
         "DELETE FROM payslip_lines WHERE payslip_id IN (SELECT id FROM payslips WHERE month = ?1 AND is_final = 0)".to_string(),
@@ -246,12 +268,6 @@ pub async fn compute_month(env: &Env, month: &str) -> Result<i64, ApiError> {
             text(month),
             text(&first),
             text(&last),
-            number(month_days),
-            number(paid_cap),
-            number(rest_cap),
-            text(month),
-            text(month),
-            number(floor),
         ],
     ));
 
@@ -282,19 +298,29 @@ pub async fn compute_month(env: &Env, month: &str) -> Result<i64, ApiError> {
         vec![text(month)],
     ));
 
-    // ٣ب) رصيد اليوم البديل اللي اتخصم في الشهر ده بيتستهلك (used) — ما يتخصمش مرتين.
+    // ٣ب) استهلاك رصيد اليوم البديل: القديم اللي الكشف ده استهلكه بيرجع متاح الأول (فوق قبل
+    // الحذف)، وبعد الحساب بيتستهلك **اللي دخل الحساب بس** (`substitute_rest_days`)، ومربوط
+    // بالكشف اللي استهلكه — فالرصيد الزيادة ما بيتاكلش، وإعادة الحساب بتطلع نفس الأرقام.
     owned.push((
-        "UPDATE rest_day_substitutes SET status = 'used',
-                used_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-          WHERE status = 'available' AND month = ?1
-            AND employee_id IN (SELECT employee_id FROM payslips WHERE month = ?1 AND is_final = 0)"
+        "WITH pick AS (
+           SELECT s.id AS sid, p.id AS pid, p.substitute_rest_days AS need,
+                  ROW_NUMBER() OVER (PARTITION BY s.employee_id ORDER BY s.created_at, s.id) AS rn
+             FROM rest_day_substitutes s
+             JOIN payslips p ON p.employee_id = s.employee_id AND p.month = ?1 AND p.is_final = 0
+            WHERE s.status = 'available' AND s.month = ?1
+         )
+         UPDATE rest_day_substitutes
+            SET status = 'used',
+                used_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+                used_by_payslip_id = (SELECT pid FROM pick WHERE pick.sid = rest_day_substitutes.id)
+          WHERE id IN (SELECT sid FROM pick WHERE rn <= need)"
             .to_string(),
         vec![text(month)],
     ));
 
     // ٤) سطور الأيام: حضور، راحة، وتقريب.
-    owned.push((DAY_LINES.to_string(), vec![text(month), number(month_days)]));
-    owned.push((REST_LINES.to_string(), vec![text(month), number(month_days)]));
+    owned.push((DAY_LINES.to_string(), vec![text(month)]));
+    owned.push((REST_LINES.to_string(), vec![text(month)]));
     owned.push((ROUNDING_LINES.to_string(), vec![text(month)]));
 
     // ٥) الإضافات.
@@ -373,7 +399,8 @@ const PAYSLIPS_INSERT: &str = concat!(
                            late_minutes, late_deduction_piasters, deductions_piasters,
                            additions_piasters, bonuses_piasters, extra_shifts_piasters,
                            expenses_piasters, penalties_piasters, gross_piasters, net_piasters,
-                           recorded_rest_days, net_floor_piasters, notes_json, computed_at, is_final)
+                           recorded_rest_days, substitute_rest_days, net_floor_piasters,
+                           notes_json, computed_at, is_final)
      WITH base AS (
        SELECT e.id AS employee_id,
               (SELECT s.basic_piasters FROM employee_salaries s
@@ -404,61 +431,78 @@ const PAYSLIPS_INSERT: &str = concat!(
                 WHERE a.employee_id = b.employee_id
                   AND a.work_date BETWEEN b.r_start AND b.r_end
                   AND a.status IN ('present','late')
-                  AND a.review_status IN ('auto','approved','edited')) AS attended,
+                  AND a.review_status IN ('auto','approved','edited')
+                  -- أيام الإيقاف مش مدفوعة، حتى لو فيه بصمة مزروعة جوّاها.
+                  AND COALESCE((SELECT h.status FROM employee_status_history h
+                                 WHERE h.employee_id = a.employee_id
+                                   AND date(h.effective_at) <= a.work_date
+                                 ORDER BY h.effective_at DESC LIMIT 1), 'active') <> 'suspended') AS attended,
               -- أيام الراحة **المسجلة فعلاً** (معتمدة أو اتحضرت) اللي عدّت، + رصيد البديل
               -- المتاح في الشهر. الأيام الفاضية لوحدها مش راحة: الغياب يفضل غير مدفوع.
               (SELECT count(*) FROM rest_days r
                 WHERE r.employee_id = b.employee_id
                   AND r.status IN ('approved','attended')
                   AND r.work_date BETWEEN b.r_start AND b.r_end
-                  AND r.work_date <= date('now')) AS recorded_rest,
+                  AND r.work_date <= date('now')
+                  AND COALESCE((SELECT h.status FROM employee_status_history h
+                                 WHERE h.employee_id = r.employee_id
+                                   AND date(h.effective_at) <= r.work_date
+                                 ORDER BY h.effective_at DESC LIMIT 1), 'active') <> 'suspended')
+                AS recorded_rest,
               (SELECT count(*) FROM rest_day_substitutes s
-                WHERE s.employee_id = b.employee_id AND s.month = ?7 AND s.status = 'available')
+                WHERE s.employee_id = b.employee_id AND s.month = ?1 AND s.status = 'available')
                 AS substitute_rest
          FROM blocked b
      ), capped AS (
        SELECT c.*,
-              MAX(0, MIN(CAST(?6 AS INTEGER), CAST(c.range_days / 7 AS INTEGER))) AS rest_cap
+              MAX(0, MIN(CAST((SELECT value FROM settings WHERE key = 'payroll.rest_cap_per_month') AS INTEGER), CAST(c.range_days / 7 AS INTEGER))) AS rest_cap
          FROM counted c
      ), days AS (
        SELECT c.*,
-              MAX(0, MIN(c.rest_cap, c.recorded_rest + c.substitute_rest)) AS rest_days,
-              MAX(0, MIN(CAST(?5 AS INTEGER), c.attended + MAX(0, MIN(c.rest_cap, c.recorded_rest + c.substitute_rest)))) AS paid_days
+              MAX(0, MIN(c.rest_cap, c.recorded_rest)) AS recorded_used,
+              MAX(0, MIN(c.rest_cap - MAX(0, MIN(c.rest_cap, c.recorded_rest)), c.substitute_rest))
+                AS substitute_used
          FROM capped c
+     ), paid AS (
+       SELECT d.*,
+              d.recorded_used + d.substitute_used AS rest_days,
+              MIN(CAST((SELECT value FROM settings WHERE key = 'payroll.paid_days_cap') AS INTEGER),
+                  d.attended + d.recorded_used + d.substitute_used) AS paid_days
+         FROM days d
      ), money AS (
        SELECT d.*,
-         (COALESCE(d.basic, 0) * d.paid_days * 2 + CAST(?4 AS INTEGER)) / (2 * CAST(?4 AS INTEGER)) AS earned,
+         (COALESCE(d.basic, 0) * d.paid_days * 2 + CAST((SELECT value FROM settings WHERE key = 'payroll.month_days') AS INTEGER)) / (2 * CAST((SELECT value FROM settings WHERE key = 'payroll.month_days') AS INTEGER)) AS earned,
          COALESCE((SELECT SUM(x.amount_piasters) FROM bonuses x
                     WHERE x.employee_id = d.employee_id AND x.status = 'active'
-                      AND substr(x.work_date, 1, 7) = ?7), 0) AS bonuses,
+                      AND substr(x.work_date, 1, 7) = ?1), 0) AS bonuses,
          COALESCE((SELECT SUM(x.price_piasters) FROM extra_shifts x
                     WHERE x.employee_id = d.employee_id AND x.status = 'approved'
-                      AND substr(x.work_date, 1, 7) = ?8), 0) AS extras,
+                      AND substr(x.work_date, 1, 7) = ?1), 0) AS extras,
          COALESCE((SELECT SUM(x.amount_piasters) FROM expenses x
                     WHERE x.employee_id = d.employee_id AND x.status = 'approved'
-                      AND substr(x.work_date, 1, 7) = ?7), 0) AS expenses,
+                      AND substr(x.work_date, 1, 7) = ?1), 0) AS expenses,
          COALESCE((SELECT SUM(x.amount_piasters) FROM penalties x
                     WHERE x.employee_id = d.employee_id AND x.status = 'active'
                       AND x.ops_approval_status IN ('not_required','approved')
-                      AND substr(x.work_date, 1, 7) = ?7), 0) AS penalties,
+                      AND substr(x.work_date, 1, 7) = ?1), 0) AS penalties,
          COALESCE((SELECT SUM(x.late_deduction_piasters) FROM attendance x
                     WHERE x.employee_id = d.employee_id AND x.status = 'late'
                       AND x.review_status IN ('auto','approved','edited')
-                      AND substr(x.work_date, 1, 7) = ?7), 0) AS late_deduction,
+                      AND substr(x.work_date, 1, 7) = ?1), 0) AS late_deduction,
          COALESCE((SELECT SUM(x.late_minutes) FROM attendance x
                     WHERE x.employee_id = d.employee_id AND x.status = 'late'
                       AND x.review_status IN ('auto','approved','edited')
-                      AND substr(x.work_date, 1, 7) = ?7), 0) AS late_minutes
-       FROM days d
+                      AND substr(x.work_date, 1, 7) = ?1), 0) AS late_minutes
+       FROM paid d
      )
      SELECT lower(hex(randomblob(16))), m.employee_id, ?1,
             COALESCE(m.basic, 0),
-            COALESCE(m.basic, 0) / CAST(?4 AS INTEGER),
+            COALESCE(m.basic, 0) / CAST((SELECT value FROM settings WHERE key = 'payroll.month_days') AS INTEGER),
             m.paid_days,
             m.rest_days,
             m.earned,
             COALESCE(m.basic, 0) * m.paid_days,
-            CAST(?4 AS INTEGER),
+            CAST((SELECT value FROM settings WHERE key = 'payroll.month_days') AS INTEGER),
             m.late_minutes,
             m.late_deduction,
             m.expenses + m.penalties + m.late_deduction,
@@ -469,10 +513,12 @@ const PAYSLIPS_INSERT: &str = concat!(
             m.penalties,
             m.earned + m.bonuses + m.extras,
             0,
-            m.rest_days,
-            CAST(?9 AS INTEGER),
+            m.recorded_used,
+            m.substitute_used,
+            CAST((SELECT value FROM settings WHERE key = 'payroll.net_floor_piasters') AS INTEGER),
             json_object('paid_days', m.paid_days, 'rest_days', m.rest_days,
-                        'range_start', m.r_start, 'range_end', m.r_end, 'month_days', CAST(?4 AS INTEGER),
+                        'recorded_rest_days', m.recorded_used, 'substitute_rest_days', m.substitute_used,
+                        'range_start', m.r_start, 'range_end', m.r_end, 'month_days', CAST((SELECT value FROM settings WHERE key = 'payroll.month_days') AS INTEGER),
                         'attended_days', m.attended, 'range_days', m.range_days,
                         'no_basic', CASE WHEN m.basic IS NULL THEN 1 ELSE 0 END),
             strftime('%Y-%m-%dT%H:%M:%fZ','now'), 0
@@ -487,15 +533,18 @@ const DAY_LINES: &str = concat!(
                                 amount_piasters, original_amount_piasters, direction, applied)
      SELECT lower(hex(randomblob(16))), p.id, 'basic_day', a.id, a.work_date,
             CASE WHEN a.status = 'late' THEN 'يوم حضور (متأخر)' ELSE 'يوم حضور' END,
-            CAST(p.basic_piasters / ?2 AS INTEGER),
-            CAST(p.basic_piasters / ?2 AS INTEGER),
+            CAST(p.basic_piasters / CAST((SELECT value FROM settings WHERE key = 'payroll.month_days') AS INTEGER) AS INTEGER),
+            CAST(p.basic_piasters / CAST((SELECT value FROM settings WHERE key = 'payroll.month_days') AS INTEGER) AS INTEGER),
             'addition', 1
        FROM attendance a JOIN payslips p ON p.employee_id = a.employee_id
       WHERE p.month = ?1 AND p.is_final = 0
         AND a.work_date BETWEEN json_extract(p.notes_json, '$.range_start')
                             AND json_extract(p.notes_json, '$.range_end')
         AND a.status IN ('present','late')
-        AND a.review_status IN ('auto','approved','edited')"
+        AND a.review_status IN ('auto','approved','edited')
+        AND COALESCE((SELECT h.status FROM employee_status_history h
+                       WHERE h.employee_id = a.employee_id AND date(h.effective_at) <= a.work_date
+                       ORDER BY h.effective_at DESC LIMIT 1), 'active') <> 'suspended'"
 );
 
 const REST_LINES: &str = concat!(
@@ -504,8 +553,8 @@ const REST_LINES: &str = concat!(
      WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 31)
      SELECT lower(hex(randomblob(16))), p.id, 'rest_day', NULL, NULL,
             'راحة أسبوعية مدفوعة ' || n.i,
-            CAST(p.basic_piasters / ?2 AS INTEGER),
-            CAST(p.basic_piasters / ?2 AS INTEGER),
+            CAST(p.basic_piasters / CAST((SELECT value FROM settings WHERE key = 'payroll.month_days') AS INTEGER) AS INTEGER),
+            CAST(p.basic_piasters / CAST((SELECT value FROM settings WHERE key = 'payroll.month_days') AS INTEGER) AS INTEGER),
             'addition', 1
        FROM payslips p JOIN n ON n.i <= p.rest_days
       WHERE p.month = ?1 AND p.is_final = 0"

@@ -21,19 +21,33 @@ ALTER TABLE payslips ADD COLUMN is_final INTEGER NOT NULL DEFAULT 0 CHECK (is_fi
 ALTER TABLE payslip_lines ADD COLUMN original_amount_piasters INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE payslip_lines ADD COLUMN applied INTEGER NOT NULL DEFAULT 1 CHECK (applied IN (0, 1));
 
--- المسودات القايمة (لو فيه) بتتعبّى من الأعمدة القديمة: المكافآت والتطبيقات كانت مدموجة،
--- فبنحطها كلها في المكافآت لحد ما الشهر يتعاد حسابه، والمطبّق = المطلوب.
--- المكافآت والتطبيقات المفصولين من سطور الكشف الأصلية (لو موجودة)، وإلا المكافآت = الإضافات.
+-- المسودات القايمة (لو فيه) بتتعبّى من الأعمدة القديمة.
+-- قاعدة الفصل (موثقة، ومفيش مضاعفة):
+--   • لو الكشف عنده سطور إضافات (`bonus` أو `extra_shift`) ⇒ المكافآت والتطبيقات **من السطور
+--     بس** (الناقص = صفر)، ومش بنلمس `additions_piasters` خالص.
+--   • لو مفيش سطور إضافات خالص ⇒ كل `additions_piasters` بتروح **مكافآت**، والتطبيقات صفر —
+--     لأن المبلغ المدموج في العمود القديم مش قابل للفصل، فمينفعش يتحسب مرتين.
+-- المطبّق = المطلوب (السلوك القديم ما كانش بيفصل)، والمقام من إعداد أيام الشهر.
 UPDATE payslips SET
-  bonuses_piasters = COALESCE((SELECT SUM(l.amount_piasters) FROM payslip_lines l
-                                WHERE l.payslip_id = payslips.id AND l.kind = 'bonus'),
-                              additions_piasters),
-  extra_shifts_piasters = COALESCE((SELECT SUM(l.amount_piasters) FROM payslip_lines l
-                                     WHERE l.payslip_id = payslips.id AND l.kind = 'extra_shift'), 0),
+  bonuses_piasters = CASE
+    WHEN EXISTS (SELECT 1 FROM payslip_lines l WHERE l.payslip_id = payslips.id
+                   AND l.kind IN ('bonus','extra_shift'))
+      THEN COALESCE((SELECT SUM(l.amount_piasters) FROM payslip_lines l
+                      WHERE l.payslip_id = payslips.id AND l.kind = 'bonus'), 0)
+    ELSE additions_piasters END,
+  extra_shifts_piasters = CASE
+    WHEN EXISTS (SELECT 1 FROM payslip_lines l WHERE l.payslip_id = payslips.id
+                   AND l.kind IN ('bonus','extra_shift'))
+      THEN COALESCE((SELECT SUM(l.amount_piasters) FROM payslip_lines l
+                      WHERE l.payslip_id = payslips.id AND l.kind = 'extra_shift'), 0)
+    ELSE 0 END,
   deductions_applied_piasters = deductions_piasters,
   earned_numerator_piasters = basic_piasters * paid_days,
   earned_denominator = COALESCE((SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'payroll.month_days'), 30)
 WHERE is_final = 0;
+
+-- السطور القديمة: المبلغ الأصلي = المبلغ (ما كانش فيه تطبيق جزئي قبل الجزء ٦).
+UPDATE payslip_lines SET original_amount_piasters = amount_piasters WHERE original_amount_piasters = 0;
 
 -- إعادة حساب المستحق بالكسر الجديد (الأساسي × الأيام ÷ أيام الشهر، تقريب نصف لأعلى مرة واحدة).
 -- الصفوف اللي مالهاش أساسي أو أيام (basic = 0 أو paid_days = 0) ما بتتقدرش تتعاد، وبتفضل زي
@@ -50,6 +64,11 @@ WHERE is_final = 0;
 
 -- أيام الراحة المسجلة اللي اتخصمت في الكشف (من جدول أيام الراحة، مش من الأيام الفاضية).
 ALTER TABLE payslips ADD COLUMN recorded_rest_days INTEGER NOT NULL DEFAULT 0;
+-- أيام الراحة اللي جت من رصيد اليوم البديل (مستهلكة من `rest_day_substitutes`).
+ALTER TABLE payslips ADD COLUMN substitute_rest_days INTEGER NOT NULL DEFAULT 0;
+-- ربط كل استهلاك للرصيد بالكشف اللي استهلكه، فإعادة حساب نفس الشهر بترجّع الرصيد الأول
+-- وبعدين بتستهلكه من جديد — نفس الأرقام بالظبط، والرصيد الزيادة ما بيتاكلش.
+ALTER TABLE rest_day_substitutes ADD COLUMN used_by_payslip_id TEXT;
 
 INSERT OR IGNORE INTO settings(key, value, value_type, section, label_ar, editable_by)
 VALUES ('payroll.rest_cap_per_month', '4', 'int', 'payroll', 'سقف أيام الراحة الأسبوعية المدفوعة في الشهر', 'ops');

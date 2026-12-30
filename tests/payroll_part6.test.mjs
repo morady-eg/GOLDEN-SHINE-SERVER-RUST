@@ -369,9 +369,10 @@ test("حالات الحدود: خصومات صفر، خصم أكبر من الم
     one(heavyRow, "earned_piasters") - floor - 30000, `الباقي للمصاريف: ${heavyRow}`);
   assert.equal(one(heavyRow, "net_piasters"), floor, `الصافي = الأرضية ${floor}: ${heavyRow}`);
   assert.equal(one(lineSum("2026-12", heavy.id)), floor, "مجموع السطور = الصافي");
-  const zeroLines = sql(`SELECT count(*) AS c FROM payslip_lines l JOIN payslips p ON p.id = l.payslip_id
-                          WHERE p.month = '2026-12' AND p.employee_id = '${heavy.id}' AND l.amount_piasters = 0`);
-  assert.ok(one(zeroLines) >= 0, "بند بمبلغ صفر ما بيكسرش الحساب");
+  const zeroLine = sql(`SELECT count(*) AS c FROM payslip_lines l JOIN payslips p ON p.id = l.payslip_id
+                         WHERE p.month = '2026-12' AND p.employee_id = '${heavy.id}' AND l.kind = 'penalty'
+                           AND l.amount_piasters = 0`);
+  assert.equal(one(zeroLine), 1, `سطر البند الصفري موجود بمبلغه (٠): ${zeroLine}`);
   const penLines = sql(`SELECT count(*) AS c FROM payslip_lines l JOIN payslips p ON p.id = l.payslip_id
                          WHERE p.month = '2026-12' AND p.employee_id = '${heavy.id}' AND l.kind = 'penalty'`);
   assert.ok(one(penLines) >= 3, `٣ سطور جزاء (صفر + ١٠٠ + ٢٠٠): ${penLines}`);
@@ -461,4 +462,81 @@ test("الأرضية حد للخصم مش ضمان صرف: مستحق ٣٠٠ و�
   assert.equal(one(bigRow, "deductions_applied_piasters"), 350000, `المطبّق ٣٥٠٠: ${bigRow}`);
   assert.equal(one(bigRow, "net_piasters"), 50000, `الصافي ٥٠٠: ${bigRow}`);
   assert.equal(one(lineSum("2026-12", big.id)), 50000, "مجموع السطور = الصافي");
+});
+
+test("إعادة حساب الشهر مرتين: نفس الأرقام، والرصيد الزيادة ما بيتاكلش", async () => {
+  await opsSession();
+  const headers = await ops();
+  const worker = await makeEmployee(111, 300000);
+  const id = worker.id;
+  sql(`UPDATE employees SET hired_at = '2026-12-01' WHERE id = '${id}'`);
+  seedAttendance(id, "2026-12", 10); // ١..١٠ حضور
+  // راحتين مسجلتين معتمدتين (١١ و١٢).
+  sql(`INSERT INTO rest_days (id, employee_id, work_date, status, source) VALUES
+        ('rd-${RUN}-a1', '${id}', '2026-12-11', 'approved', 'request'),
+        ('rd-${RUN}-a2', '${id}', '2026-12-12', 'approved', 'request')`);
+  // ٣ أيام بديل متاحة في الشهر: السقف ٤، والمسجل ٢ ⇒ لازم يستهلك ٢ بس ويسيب ١ متاح.
+  sql(`INSERT INTO rest_days (id, employee_id, work_date, status, source) VALUES
+        ('rd-${RUN}-s1', '${id}', '2026-12-21', 'cancelled', 'ops'),
+        ('rd-${RUN}-s2', '${id}', '2026-12-22', 'cancelled', 'ops'),
+        ('rd-${RUN}-s3', '${id}', '2026-12-23', 'cancelled', 'ops')`);
+  sql(`INSERT INTO rest_day_substitutes (id, employee_id, rest_day_id, work_date, month, status) VALUES
+        ('sub-${RUN}-1', '${id}', 'rd-${RUN}-s1', '2026-12-21', '2026-12', 'available'),
+        ('sub-${RUN}-2', '${id}', 'rd-${RUN}-s2', '2026-12-22', '2026-12', 'available'),
+        ('sub-${RUN}-3', '${id}', 'rd-${RUN}-s3', '2026-12-23', '2026-12', 'available')`);
+
+  const first = await post("/v1/payroll/months/2026-12/compute", {}, headers);
+  assert.equal(first.status, 200, `الحساب الأول فشل: ${first.status}`);
+  const row1 = payslip("2026-12", id);
+  const second = await post("/v1/payroll/months/2026-12/compute", {}, headers);
+  assert.equal(second.status, 200, `الحساب التاني فشل: ${second.status}`);
+  const row2 = payslip("2026-12", id);
+
+  assert.equal(one(row1, "paid_days"), 14, `مدفوع ١٤ (١٠ حضور + ٢ مسجل + ٢ بديل): ${row1}`);
+  assert.equal(one(row1, "rest_days"), 4, `راحة ٤ بالسقف: ${row1}`);
+  assert.equal(one(row1, "earned_piasters"), 140000, `المستحق ١٤٠٠ جنيه: ${row1}`);
+  for (const key of ["paid_days", "rest_days", "earned_piasters", "deductions_applied_piasters", "net_piasters"]) {
+    assert.equal(one(row2, key), one(row1, key), `إعادة الحساب لازم تطلع نفس ${key}: ${row1} ≠ ${row2}`);
+  }
+
+  const used = sql(`SELECT count(*) AS c FROM rest_day_substitutes
+                     WHERE employee_id = '${id}' AND month = '2026-12' AND status = 'used'`);
+  const left = sql(`SELECT count(*) AS c FROM rest_day_substitutes
+                     WHERE employee_id = '${id}' AND month = '2026-12' AND status = 'available'`);
+  assert.equal(one(used), 2, `اتستهلك ٢ بس: ${used}`);
+  assert.equal(one(left), 1, `الباقي متاح ما اتاكلش: ${left}`);
+  const linked = sql(`SELECT count(*) AS c FROM rest_day_substitutes s
+                        JOIN payslips p ON p.id = s.used_by_payslip_id
+                       WHERE s.employee_id = '${id}' AND p.month = '2026-12'`);
+  assert.equal(one(linked), 2, `كل استهلاك مربوط بالكشف اللي استهلكه: ${linked}`);
+});
+
+test("الإيقاف: حضور جوّه الإيقاف ما يتحسبش، ودورتين إيقاف/عودة في نفس الشهر", async () => {
+  await opsSession();
+  const headers = await ops();
+  const worker = await makeEmployee(112, 300000);
+  const id = worker.id;
+  sql(`UPDATE employees SET hired_at = '2026-12-01' WHERE id = '${id}'`);
+  seedAttendance(id, "2026-12", 5); // ١..٥
+  seedAttendance(id, "2026-12", 1, { startDay: 7 }); // بصمة مزروعة جوّه الإيقاف (٦–١٠)
+  seedAttendance(id, "2026-12", 6, { startDay: 25 }); // ٢٥..٣٠
+  sql(`INSERT INTO employee_status_history (id, employee_id, status, effective_at) VALUES
+        ('sh-${RUN}-s1', '${id}', 'suspended', '2026-12-06T00:00:00.000Z'),
+        ('sh-${RUN}-a1', '${id}', 'active', '2026-12-11T00:00:00.000Z'),
+        ('sh-${RUN}-s2', '${id}', 'suspended', '2026-12-20T00:00:00.000Z'),
+        ('sh-${RUN}-a2', '${id}', 'active', '2026-12-25T00:00:00.000Z')`);
+
+  const computed = await post("/v1/payroll/months/2026-12/compute", {}, headers);
+  assert.equal(computed.status, 200, `الحساب فشل: ${computed.status}`);
+  const row = payslip("2026-12", id);
+  // إيقاف ٦–١٠ (٥ أيام) و٢٠–٢٤ (٥ أيام) = ١٠ ⇒ المدى ٢١، والحضور ١١ (١٢ مستبعد).
+  assert.equal(one(row, "paid_days"), 11, `مدفوع ١١: ${row}`);
+  assert.equal(one(row, "earned_piasters"), 110000, `المستحق ١١٠٠ جنيه: ${row}`);
+  const range = sql(`SELECT json_extract(notes_json, '$.range_days') AS c FROM payslips
+                      WHERE month = '2026-12' AND employee_id = '${id}'`);
+  assert.equal(one(range), 21, `المدى ٢١: ${range}`);
+  const inside = sql(`SELECT count(*) AS c FROM payslip_lines l JOIN payslips p ON p.id = l.payslip_id
+                       WHERE p.month = '2026-12' AND p.employee_id = '${id}' AND l.kind = 'basic_day'
+                         AND l.work_date = '2026-12-07'`);
+  assert.equal(one(inside), 0, `مفيش سطر حضور جوّه الإيقاف: ${inside}`);
 });

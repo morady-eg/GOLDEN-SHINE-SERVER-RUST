@@ -500,7 +500,9 @@ test("السقف: توقيعين متزامنين لنفس الموظف — وا
     post("/v1/penalties", { employee_id: worker.employee.id, catalog_id: second.id, reason: "تزامن ب" }, headers),
   ]);
   const statuses = results.map((res) => res.status).sort();
-  assert.deepEqual(statuses, [201, 422], `واحد بس لازم يعدي: ${statuses.join(",")}`);
+  // الخاسر إما الفحص المسبق (٤٢٢) أو الحارس جوه جملة الكتابة (٤٠٩) — المهم إن واحد بس عدّى.
+  assert.equal(statuses.filter((code) => code === 201).length, 1, `واحد بس لازم يعدي: ${statuses.join(",")}`);
+  assert.ok([409, 422].includes(statuses[1]), `الخاسر لازم يترفض: ${statuses.join(",")}`);
 
   const total = sql(`SELECT COALESCE(SUM(amount_piasters), 0) AS total FROM penalties
                       WHERE employee_id = '${worker.employee.id}' AND status = 'active'`)
@@ -807,5 +809,41 @@ test("اعتماد بصمة معلّقة: خصم التأخير بيتحسب ب�
   assert.match(row, /"r":\s*"approved"/, "المراجعة اتحسمت approved");
 
   // رجّع القاعدة العامة زي ما كانت عشان الاختبارات اللي بعده ما تتأثرش.
+  sql("UPDATE attendance_rules SET late_deduction_enabled = 0, late_minute_rate_piasters = 0 WHERE id = 'global'");
+});
+
+test("اعتماد البصمة عبر طلب موافقة المشرف: نفس إعادة حساب خصم التأخير", async () => {
+  await opsSession();
+  const worker = await makeEmployee(261);
+  await setSalary(worker.employee.id, 900000);
+  const supervisor = await makeSupervisor(262, worker.employee.id);
+  const gs = { authorization: `Bearer ${supervisor.token}` };
+  const headers = await ops();
+  const site = await makeSite(`موقع تأخير ٢ ${RUN}261`);
+  const day = today();
+
+  sql("UPDATE attendance_rules SET late_deduction_enabled = 1, late_minute_rate_piasters = 500, late_deduction_tiers_json = NULL WHERE id = 'global'");
+  sql(`INSERT OR REPLACE INTO rule_overrides (scope_type, scope_id, field, value_int, updated_at)
+       VALUES ('site', '${site.id}', 'late_minute_rate_piasters', 900, '2026-12-01T00:00:00.000Z')`);
+  const attendanceId = crypto.randomUUID();
+  sql(`INSERT INTO attendance (id, employee_id, site_id, shift_id, work_date, check_in_at, captured_at,
+                               lat, lng, accuracy_m, status, late_minutes, review_status, late_deduction_piasters)
+       VALUES ('${attendanceId}', '${worker.employee.id}', '${site.id}', '${SHIFT}', '${day}',
+               '${day}T08:45:00.000Z', '${day}T08:45:00.000Z', 31.2, 29.9, 10, 'late', 45, 'pending', 22500)`);
+
+  // المشرف العام من غير مفتاح التجاوز: قراره مبدئي، فالطلب بيروح لـops (مسار الطلبات مش مباشر).
+  const requested = await post(`/v1/attendance/${attendanceId}/review/approve`, {}, gs);
+  assert.equal(requested.status, 202, `قرار المشرف لازم يروح طلب موافقة: ${requested.status}`);
+  const requestId = (await requested.json()).request_ids[0];
+  assert.ok(requestId, "رقم طلب الموافقة مطلوب");
+
+  const approved = await post(`/v1/approvals/${requestId}/approve`, {}, headers);
+  assert.equal(approved.status, 200, `اعتماد ops للطلب فشل: ${approved.status}`);
+
+  const row = sql(`SELECT late_deduction_piasters AS d, review_status AS r FROM attendance WHERE id = '${attendanceId}'`);
+  const value = Number((row.match(/"d":\s*(\d+)/) || [])[1] ?? -1);
+  assert.equal(value, 40500, `خصم التأخير بعد اعتماد الطلب لازم ٤٠٥٠٠: ${value}`);
+  assert.match(row, /"r":\s*"approved"/, "المراجعة اتحسمت approved");
+
   sql("UPDATE attendance_rules SET late_deduction_enabled = 0, late_minute_rate_piasters = 0 WHERE id = 'global'");
 });

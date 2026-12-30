@@ -1,0 +1,459 @@
+/**
+ * الجزء ٥ — الحركات المالية: مصاريف، تطبيقات، جزاءات، مكافآت، اعتراضات.
+ * كل قاعدة ليها اختبار: الطلب والحدود والسقف والنافذة والاعتماد المبدئي والنهائي،
+ * وكتالوج الجزاء بالأيام، وجزاء المشرف اللي مايتخصمش قبل اعتماد ops، والاعتراضات.
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { bootstrapAndRotate } from "./support.mjs";
+
+const BASE = process.env.BASE_URL ?? "http://127.0.0.1:8787";
+const PASSWORD = "Staging-Pass-1";
+let JOB = null;
+let SHIFT = null;
+
+const call = (method, path, body, headers = {}) =>
+  fetch(`${BASE}${path}`, {
+    method,
+    headers: { "content-type": "application/json", ...headers },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+const post = (path, body, headers = {}) => call("POST", path, body, headers);
+const get = (path, headers = {}) => call("GET", path, undefined, headers);
+const patch = (path, body, headers = {}) => call("PATCH", path, body, headers);
+const put = (path, body, headers = {}) => call("PUT", path, body, headers);
+
+const RUN = String(Date.now()).slice(-2);
+// أرقام فريدة لكل تشغيل: الموبايل ١١ رقم والرقم القومي ١٤ رقم.
+const BASE_SEQ = Number(String(Date.now()).slice(-4));
+const tail4 = (index) => String(BASE_SEQ + index).padStart(4, "0");
+const tail6 = (index) => String(BASE_SEQ + index).padStart(6, "0");
+let opsCached = null;
+
+/** جلسة واحدة لمدير التشغيل: الجلسة واحدة لكل حساب، فتسجيل دخول جديد بيقفل القديمة. */
+async function opsToken() {
+  if (opsCached) return opsCached;
+  const res = await post("/v1/auth/login", {
+    mobile: "01000000001", password: PASSWORD, device_fingerprint: "device-money-ops-main",
+  });
+  assert.equal(res.status, 200, `دخول مدير التشغيل فشل: ${res.status}`);
+  opsCached = (await res.json()).token;
+  return opsCached;
+}
+const ops = async () => ({ authorization: `Bearer ${await opsToken()}` });
+
+async function opsSession() {
+  opsCached = null;
+  await bootstrapAndRotate("01000000001");
+  const headers = await ops();
+  // الوظيفة والوردية الافتراضيتين: القاعدة بتبدأ فاضية في التشغيل المستقل.
+  if (!JOB) {
+    const job = await post("/v1/job-titles", { name_ar: "فني مالية", department: "التنفيذ" }, headers);
+    const body = await job.json();
+    assert.equal(job.status, 201, `إنشاء الوظيفة فشل: ${job.status} ${JSON.stringify(body)}`);
+    JOB = body.id;
+  }
+  if (!SHIFT) {
+    const shift = await post("/v1/shifts", { name_ar: "٨ ص مالية", start_time: "08:00", duration_min: 480 }, headers);
+    const body = await shift.json();
+    assert.equal(shift.status, 201, `إنشاء الوردية فشل: ${shift.status} ${JSON.stringify(body)}`);
+    SHIFT = body.id;
+  }
+  return headers;
+}
+
+/** موظف + حساب بدور employee. */
+async function makeEmployee(index, extra = {}) {
+  const headers = await ops();
+  const employee = await (await post("/v1/employees", {
+    name_ar: `موظف مالية ${index}-${RUN}`,
+    mobile: `0100007${tail4(index)}`,
+    national_id: `29001017${tail6(index)}`,
+    job_id: JOB,
+    shift_id: SHIFT,
+    hired_at: "2026-12-01",
+    ...extra,
+  }, headers)).json();
+  assert.ok(employee.id, `الموظف ما اتخلقش: ${JSON.stringify(employee)}`);
+  const created = await post("/v1/users", {
+    mobile: `0100008${tail4(index)}`, role_code: "employee", password: PASSWORD, employee_id: employee.id,
+  }, headers);
+  assert.equal(created.status, 201, `إنشاء حساب الموظف فشل: ${created.status}`);
+  const first = await post("/v1/auth/login", {
+    mobile: `0100008${tail4(index)}`, password: PASSWORD, device_fingerprint: `device-emp-money-${tail4(index)}`,
+  });
+  assert.equal(first.status, 200, `دخول الموظف فشل: ${first.status}`);
+  const temp = (await first.json()).token;
+  const final = `Emp-Money-${tail4(index)}!`;
+  const rotated = await post("/v1/auth/password",
+    { current_password: PASSWORD, new_password: final }, { authorization: `Bearer ${temp}` });
+  assert.equal(rotated.status, 200, `تغيير كلمة الموظف فشل: ${rotated.status}`);
+  const login = await post("/v1/auth/login", {
+    mobile: `0100008${tail4(index)}`, password: final, device_fingerprint: `device-emp-money-${tail4(index)}`,
+  });
+  return { token: (await login.json()).token, employee };
+}
+
+/** مشرف عام مربوط بموظف معيّن. */
+async function makeSupervisor(index, employeeId) {
+  const headers = await ops();
+  const supervisor = await (await post("/v1/employees", {
+    name_ar: `مشرف مالية ${index}-${RUN}`,
+    mobile: `0100009${tail4(index)}`,
+    national_id: `29001018${tail6(index)}`,
+    job_id: "job-gs",
+    shift_id: SHIFT,
+    hired_at: "2026-12-01",
+  }, headers)).json();
+  assert.ok(supervisor.id, `المشرف ما اتخلقش: ${JSON.stringify(supervisor)}`);
+  await patch(`/v1/employees/${employeeId}`, { supervisor_id: supervisor.id }, headers);
+  await post("/v1/users", {
+    mobile: `0100009${tail4(index)}`, role_code: "gs", password: PASSWORD, employee_id: supervisor.id,
+  }, headers);
+  const first = await post("/v1/auth/login", {
+    mobile: `0100009${tail4(index)}`, password: PASSWORD, device_fingerprint: `device-gs-money-${tail4(index)}`,
+  });
+  const temp = (await first.json()).token;
+  const final = `Gs-Money-${tail4(index)}!`;
+  await post("/v1/auth/password", { current_password: PASSWORD, new_password: final },
+    { authorization: `Bearer ${temp}` });
+  const login = await post("/v1/auth/login", {
+    mobile: `0100009${tail4(index)}`, password: final, device_fingerprint: `device-gs-money-${tail4(index)}`,
+  });
+  return { token: (await login.json()).token, employee: supervisor };
+}
+
+async function setSalary(employeeId, basic, extra = 0) {
+  const headers = await ops();
+  const res = await post(`/v1/employees/${employeeId}/salary`,
+    { basic_piasters: basic, extra_shift_price_piasters: extra }, headers);
+  assert.equal(res.status, 201, `تسجيل المرتب فشل: ${res.status}`);
+  return res.json();
+}
+
+async function makeSite(name) {
+  const headers = await ops();
+  const res = await post("/v1/sites", { name_ar: name, lat: 31.2, lng: 29.9 }, headers);
+  assert.equal(res.status, 201, `إنشاء الموقع فشل: ${res.status}`);
+  return res.json();
+}
+
+async function makeCatalogItem(name, days) {
+  const headers = await ops();
+  const res = await post("/v1/penalty-catalog", { name_ar: name, days }, headers);
+  const body = await res.json();
+  assert.equal(res.status, 201, `إنشاء بند الجزاء فشل: ${res.status} ${JSON.stringify(body)}`);
+  return body;
+}
+
+async function setSetting(key, value) {
+  const headers = await ops();
+  const res = await put(`/v1/settings/${key}`, { value: Number(value) }, headers);
+  // ٤٢٢ «القيمة زي ما هي» مقبولة: الإعداد متساوي أصلًا.
+  assert.ok([200, 422].includes(res.status), `تعديل الإعداد ${key} فشل: ${res.status}`);
+}
+
+const today = () => {
+  const now = new Date(Date.now() + 2 * 60 * 60 * 1000);
+  return now.toISOString().slice(0, 10);
+};
+
+test("المصاريف: طلب الموظف لنفسه، وطلب واحد في اليوم، والمرفوض مايقفلش اليوم", async () => {
+  await opsSession();
+  const worker = await makeEmployee(11);
+  await setSalary(worker.employee.id, 300000);
+  const emp = { authorization: `Bearer ${worker.token}` };
+
+  const created = await post("/v1/expenses", { amount_piasters: 5000 }, emp);
+  assert.equal(created.status, 201, `طلب المصاريف فشل: ${created.status}`);
+  const first = await created.json();
+  assert.equal(first.status, "pending", "الطلب بيبدأ معلّق");
+  assert.match(first.reference, /^EXP-/, "لازم رقم مرجعي");
+
+  const duplicate = await post("/v1/expenses", { amount_piasters: 4000 }, emp);
+  assert.equal(duplicate.status, 409, `طلب تاني في اليوم لازم ٤٠٩: ${duplicate.status}`);
+
+  // المرفوض مايقفلش اليوم (الترحيل 0017): بعد الرفض يقدر يعيد الطلب.
+  const headers = await ops();
+  const rejected = await post(`/v1/expenses/${first.id}/reject`, { reason: "مبلغ غير مبرر" }, headers);
+  assert.equal(rejected.status, 200, `الرفض فشل: ${rejected.status}`);
+  const again = await post("/v1/expenses", { amount_piasters: 3000 }, emp);
+  assert.equal(again.status, 201, `بعد الرفض لازم يقدر يعيد الطلب: ${again.status}`);
+
+  // اللي عمل الطلب مايعتمدوش.
+  const own = await post(`/v1/expenses/${first.id}/approve`, {}, emp);
+  assert.ok([403, 409].includes(own.status), `اعتماد طلبه ممنوع: ${own.status}`);
+});
+
+test("المصاريف: نافذة التعديل من الإعدادات — صفر دقيقة تقفل التعديل", async () => {
+  await opsSession();
+  const worker = await makeEmployee(21);
+  await setSalary(worker.employee.id, 300000);
+  const emp = { authorization: `Bearer ${worker.token}` };
+
+  const created = await (await post("/v1/expenses", { amount_piasters: 5000 }, emp)).json();
+  const edited = await patch(`/v1/expenses/${created.id}`, { amount_piasters: 7000 }, emp);
+  assert.equal(edited.status, 200, `التعديل جوّه النافذة فشل: ${edited.status}`);
+
+  await setSetting("expenses.edit_window_minutes", 0);
+  const blocked = await patch(`/v1/expenses/${created.id}`, { amount_piasters: 8000 }, emp);
+  assert.equal(blocked.status, 409, `بعد تصفير النافذة لازم ٤٠٩: ${blocked.status}`);
+  const cancelBlocked = await post(`/v1/expenses/${created.id}/cancel`, {}, emp);
+  assert.equal(cancelBlocked.status, 409, `الإلغاء برّه النافذة لازم ٤٠٩: ${cancelBlocked.status}`);
+  await setSetting("expenses.edit_window_minutes", 3);
+});
+
+test("المصاريف: اعتماد المشرف مبدئي، وops نهائي، وops كافي لوحده", async () => {
+  await opsSession();
+  const worker = await makeEmployee(31);
+  await setSalary(worker.employee.id, 600000);
+  const supervisor = await makeSupervisor(32, worker.employee.id);
+  const emp = { authorization: `Bearer ${worker.token}` };
+  const gs = { authorization: `Bearer ${supervisor.token}` };
+
+  const first = await (await post("/v1/expenses", { amount_piasters: 5000 }, emp)).json();
+  const firstApproval = await post(`/v1/expenses/${first.id}/approve`, {}, gs);
+  assert.equal(firstApproval.status, 202, `اعتماد المشرف مبدئي لازم ٢٠٢: ${firstApproval.status}`);
+  const headers = await ops();
+  const final = await post(`/v1/expenses/${first.id}/approve`, {}, headers);
+  assert.equal(final.status, 200, `اعتماد ops فشل: ${final.status}`);
+  assert.equal((await final.json()).status, "approved", "الحالة النهائية معتمد");
+
+  // اعتماد ops مباشرة من غير المشرف كافي (موظف تاني: مصروف واحد في اليوم لكل موظف).
+  const other = await makeEmployee(33);
+  await setSalary(other.employee.id, 600000);
+  const secondRes = await post("/v1/expenses", { amount_piasters: 6000 }, { authorization: `Bearer ${other.token}` });
+  const second = await secondRes.json();
+  assert.equal(secondRes.status, 201, `الطلب التاني فشل: ${secondRes.status} ${JSON.stringify(second)}`);
+  const direct = await post(`/v1/expenses/${second.id}/approve`, {}, headers);
+  assert.equal(direct.status, 200, `اعتماد ops المباشر فشل: ${direct.status}`);
+
+  // طلب عمله المشرف لموظف تاني تحته: مايعتمدوش بنفسه.
+  const secondWorker = await makeEmployee(34);
+  await setSalary(secondWorker.employee.id, 600000);
+  const gsHeaders = await ops();
+  await patch(`/v1/employees/${secondWorker.employee.id}`, { supervisor_id: supervisor.employee.id }, gsHeaders);
+  const bySupervisor = await post("/v1/expenses",
+    { employee_id: secondWorker.employee.id, amount_piasters: 4000 }, gs);
+  assert.equal(bySupervisor.status, 201, `طلب المشرف لموظفه فشل: ${bySupervisor.status}`);
+  const created = await bySupervisor.json();
+  const selfApproval = await post(`/v1/expenses/${created.id}/approve`, {}, gs);
+  assert.equal(selfApproval.status, 403, `المشرف مايعتمدش طلبه: ${selfApproval.status}`);
+  const approvedByOps = await post(`/v1/expenses/${created.id}/approve`, {}, headers);
+  assert.equal(approvedByOps.status, 200, `اعتماد ops لطلب المشرف فشل: ${approvedByOps.status}`);
+});
+
+test("المصاريف: السقف = الأساسي − الأرضية − الخصومات (مثال ٣٠٠٠ جنيه و٥٠٠ جزاء)", async () => {
+  await opsSession();
+  const worker = await makeEmployee(41);
+  await setSalary(worker.employee.id, 300000); // ٣٠٠٠ جنيه
+  const emp = { authorization: `Bearer ${worker.token}` };
+
+  const item = await makeCatalogItem(`جزاء سقف ${RUN}41`, 5); // ٥ أيام × ١٠٠ جنيه = ٥٠٠ جنيه
+  const headers = await ops();
+  const penalty = await post("/v1/penalties",
+    { employee_id: worker.employee.id, catalog_id: item.id, reason: "خصم سقف" }, headers);
+  assert.equal(penalty.status, 201, `توقيع الجزاء فشل: ${penalty.status}`);
+
+  // المتاح = ٣٠٠٠ − ٥٠٠ (أرضية) − ٥٠٠ (جزاء) = ٢٠٠٠ جنيه.
+  const over = await post("/v1/expenses", { amount_piasters: 200100 }, emp);
+  assert.equal(over.status, 422, `طلب أكبر من المتاح لازم ٤٢٢: ${over.status}`);
+  assert.equal((await over.json()).error.message, "تم الوصول للحد الأقصى", "رسالة الحد الأقصى");
+
+  const exact = await post("/v1/expenses", { amount_piasters: 200000 }, emp);
+  assert.equal(exact.status, 201, `طلب بالمتاح بالظبط لازم ينجح: ${exact.status}`);
+});
+
+test("الجزاء: الكتالوج بالأيام والمبلغ يتحسب وقت التوقيع ويثبت", async () => {
+  await opsSession();
+  const worker = await makeEmployee(51);
+  await setSalary(worker.employee.id, 600000); // اليومية ٢٠٠ جنيه
+  const item = await makeCatalogItem(`جزاء نص يوم ${RUN}51`, 0.5);
+  const headers = await ops();
+
+  const first = await post("/v1/penalties",
+    { employee_id: worker.employee.id, catalog_id: item.id, reason: "نص يوم" }, headers);
+  assert.equal(first.status, 201, `توقيع الجزاء فشل: ${first.status}`);
+  assert.equal((await first.json()).amount_piasters, 10000, "نص يوم × ٢٠٠ جنيه = ١٠٠ جنيه");
+
+  // تعديل قيمة البند لأيام: الجزاء القديم ما بيتغيّرش، والجديد بياخد القيمة الجديدة.
+  const updated = await patch(`/v1/penalty-catalog/${item.id}`, { days: 1 }, headers);
+  assert.equal(updated.status, 200, `تعديل البند فشل: ${updated.status}`);
+  const other = await makeEmployee(52);
+  await setSalary(other.employee.id, 600000);
+  const second = await post("/v1/penalties",
+    { employee_id: other.employee.id, catalog_id: item.id, reason: "يوم" }, headers);
+  assert.equal(second.status, 201, `الجزاء التاني فشل: ${second.status}`);
+  assert.equal((await second.json()).amount_piasters, 20000, "يوم كامل = ٢٠٠ جنيه");
+});
+
+test("الجزاء: جزاء المشرف مايتخصمش قبل اعتماد ops", async () => {
+  await opsSession();
+  const worker = await makeEmployee(61);
+  await setSalary(worker.employee.id, 300000); // المتاح ٢٥٠٠ جنيه (٣٠٠٠ − ٥٠٠ أرضية)
+  const supervisor = await makeSupervisor(62, worker.employee.id);
+  const gs = { authorization: `Bearer ${supervisor.token}` };
+  const headers = await ops();
+
+  const big = await makeCatalogItem(`جزاء كبير ${RUN}61`, 20); // ٢٠٠٠ جنيه
+  const small = await makeCatalogItem(`جزاء صغير ${RUN}61`, 10); // ١٠٠٠ جنيه
+  const small2 = await makeCatalogItem(`جزاء صغير ٢ ${RUN}61`, 10);
+
+  const signed = await post("/v1/penalties",
+    { employee_id: worker.employee.id, catalog_id: big.id, reason: "تأخير متكرر" }, gs);
+  assert.equal(signed.status, 201, `توقيع المشرف فشل: ${signed.status}`);
+  const penalty = await signed.json();
+  assert.equal(penalty.ops_approval_status, "pending", "جزاء المشرف مستني اعتماد");
+
+  // الجزاء المعلّق مش محسوب: جزاء تاني بألف جنيه بيدخل (المتاح لسه ٢٥٠٠).
+  const beforeApproval = await post("/v1/penalties",
+    { employee_id: worker.employee.id, catalog_id: small.id, reason: "قبل الاعتماد" }, gs);
+  assert.equal(beforeApproval.status, 201, `قبل الاعتماد الجزاء مش محسوب: ${beforeApproval.status}`);
+
+  const approved = await post(`/v1/penalties/${penalty.id}/approve`, {}, headers);
+  assert.equal(approved.status, 200, `اعتماد الجزاء فشل: ${approved.status}`);
+
+  // بعد الاعتماد: ٢٠٠٠ (كبير) + ١٠٠٠ (صغير) = ٣٠٠٠ > المتاح، فأي جزاء جديد بيترفض.
+  const afterApproval = await post("/v1/penalties",
+    { employee_id: worker.employee.id, catalog_id: small2.id, reason: "بعد الاعتماد" }, gs);
+  assert.equal(afterApproval.status, 422, `بعد اعتماد الجزاء السقف بيتحسب: ${afterApproval.status}`);
+});
+
+test("الجزاء: نفس النوع مرتين في نفس اليوم ممنوع", async () => {
+  await opsSession();
+  const worker = await makeEmployee(71);
+  await setSalary(worker.employee.id, 600000);
+  const item = await makeCatalogItem(`جزاء تكرار ${RUN}71`, 0.5);
+  const headers = await ops();
+
+  const first = await post("/v1/penalties",
+    { employee_id: worker.employee.id, catalog_id: item.id, reason: "أول مرة" }, headers);
+  assert.equal(first.status, 201, `الجزاء الأول فشل: ${first.status}`);
+  const second = await post("/v1/penalties",
+    { employee_id: worker.employee.id, catalog_id: item.id, reason: "تاني مرة" }, headers);
+  assert.equal(second.status, 409, `نفس النوع في نفس اليوم لازم ٤٠٩: ${second.status}`);
+});
+
+test("التطبيقات: ops معتمد فورًا، وواحد في اليوم، والموقع إلزامي", async () => {
+  await opsSession();
+  const worker = await makeEmployee(81);
+  await setSalary(worker.employee.id, 600000, 20000);
+  const site = await makeSite(`موقع مالية ${RUN}81`);
+  const headers = await ops();
+
+  const created = await post("/v1/extra-shifts",
+    { employee_id: worker.employee.id, site_id: site.id }, headers);
+  assert.equal(created.status, 201, `تسجيل التطبيق فشل: ${created.status}`);
+  const shift = await created.json();
+  assert.equal(shift.status, "approved", "تسجيل ops معتمد فورًا");
+  assert.equal(shift.price_piasters, 20000, "السعر من ملف الموظف");
+  assert.match(shift.reference, /^EXT-/, "لازم رقم مرجعي");
+
+  const duplicate = await post("/v1/extra-shifts",
+    { employee_id: worker.employee.id, site_id: site.id }, headers);
+  assert.equal(duplicate.status, 409, `تطبيق تاني في اليوم لازم ٤٠٩: ${duplicate.status}`);
+
+  const noSite = await post("/v1/extra-shifts", { employee_id: worker.employee.id }, headers);
+  assert.equal(noSite.status, 422, `من غير موقع لازم ٤٢٢: ${noSite.status}`);
+});
+
+test("التطبيقات: المشرف يسجل وops يعتمد، والسعر يتعدل ويتسجل", async () => {
+  await opsSession();
+  const worker = await makeEmployee(91);
+  await setSalary(worker.employee.id, 600000, 20000);
+  const site = await makeSite(`موقع مالية ${RUN}91`);
+  const supervisor = await makeSupervisor(92, worker.employee.id);
+  const gs = { authorization: `Bearer ${supervisor.token}` };
+  const headers = await ops();
+
+  const created = await post("/v1/extra-shifts",
+    { employee_id: worker.employee.id, site_id: site.id }, gs);
+  assert.equal(created.status, 201, `تسجيل المشرف فشل: ${created.status}`);
+  const shift = await created.json();
+  assert.equal(shift.status, "pending", "تسجيل المشرف مستني اعتماد");
+
+  const own = await post(`/v1/extra-shifts/${shift.id}/approve`, {}, gs);
+  assert.equal(own.status, 403, `المشرف مايعتمدش تسجيله: ${own.status}`);
+
+  const approved = await post(`/v1/extra-shifts/${shift.id}/approve`, {}, headers);
+  assert.equal(approved.status, 200, `اعتماد ops فشل: ${approved.status}`);
+
+  const price = await post(`/v1/extra-shifts/${shift.id}/price`, { price_piasters: 25000 }, headers);
+  assert.equal(price.status, 200, `تعديل السعر فشل: ${price.status}`);
+  const gsPrice = await post(`/v1/extra-shifts/${shift.id}/price`, { price_piasters: 30000 }, gs);
+  assert.equal(gsPrice.status, 403, `المشرف مايعدلش السعر: ${gsPrice.status}`);
+});
+
+test("المكافأة: ops بس، بسبب مكتوب، وإلغاء بسبب من غير حذف", async () => {
+  await opsSession();
+  const worker = await makeEmployee(101);
+  await setSalary(worker.employee.id, 600000);
+  const supervisor = await makeSupervisor(102, worker.employee.id);
+  const gs = { authorization: `Bearer ${supervisor.token}` };
+  const headers = await ops();
+
+  const created = await post("/v1/bonuses",
+    { employee_id: worker.employee.id, amount_piasters: 50000, reason: "أفضل موظف" }, headers);
+  assert.equal(created.status, 201, `المكافأة فشلت: ${created.status}`);
+  const bonus = await created.json();
+  assert.match(bonus.reference, /^BON-/, "لازم رقم مرجعي");
+
+  const noReason = await post("/v1/bonuses",
+    { employee_id: worker.employee.id, amount_piasters: 10000, reason: "" }, headers);
+  assert.equal(noReason.status, 422, `مكافأة من غير سبب لازم ٤٢٢: ${noReason.status}`);
+
+  const gsTry = await post("/v1/bonuses",
+    { employee_id: worker.employee.id, amount_piasters: 10000, reason: "من المشرف" }, gs);
+  assert.equal(gsTry.status, 403, `المشرف مالوش مكافأة: ${gsTry.status}`);
+
+  const cancelled = await post(`/v1/bonuses/${bonus.id}/cancel`, { reason: "خطأ إدخال" }, headers);
+  assert.equal(cancelled.status, 200, `إلغاء المكافأة فشل: ${cancelled.status}`);
+  assert.equal((await cancelled.json()).status, "cancelled", "الحالة ملغي");
+});
+
+test("الاعتراضات: على المعتمد بس، وقرار ops يغيّر المبلغ", async () => {
+  await opsSession();
+  const worker = await makeEmployee(111);
+  await setSalary(worker.employee.id, 600000);
+  const emp = { authorization: `Bearer ${worker.token}` };
+  const headers = await ops();
+
+  const expense = await (await post("/v1/expenses", { amount_piasters: 9000 }, emp)).json();
+  const pendingObjection = await post("/v1/objections",
+    { target_type: "expense", target_id: expense.id, text: "المبلغ غلط" }, emp);
+  assert.equal(pendingObjection.status, 409, `اعتراض على غير معتمد لازم ٤٠٩: ${pendingObjection.status}`);
+
+  await post(`/v1/expenses/${expense.id}/approve`, {}, headers);
+  const created = await post("/v1/objections",
+    { target_type: "expense", target_id: expense.id, text: "المبلغ غلط" }, emp);
+  assert.equal(created.status, 201, `الاعتراض فشل: ${created.status}`);
+  const objection = await created.json();
+
+  const duplicate = await post("/v1/objections",
+    { target_type: "expense", target_id: expense.id, text: "تاني" }, emp);
+  assert.equal(duplicate.status, 409, `اعتراض مكرر لازم ٤٠٩: ${duplicate.status}`);
+
+  const decided = await post(`/v1/objections/${objection.id}/decide`,
+    { decision: "amount_changed", new_amount_piasters: 4000, reason: "تصحيح المبلغ" }, headers);
+  assert.equal(decided.status, 200, `قرار الاعتراض فشل: ${decided.status}`);
+
+  const list = await (await get("/v1/expenses?status=approved", headers)).json();
+  const updated = list.expenses.find((row) => row.id === expense.id);
+  assert.equal(updated.amount_piasters, 4000, "المبلغ اتعدل بقرار الاعتراض");
+});
+
+test("الإشعارات: الموظف بيوصله إشعار الاعتماد", async () => {
+  await opsSession();
+  const worker = await makeEmployee(121);
+  await setSalary(worker.employee.id, 600000);
+  const emp = { authorization: `Bearer ${worker.token}` };
+  const headers = await ops();
+
+  const expense = await (await post("/v1/expenses", { amount_piasters: 7000 }, emp)).json();
+  const approved = await post(`/v1/expenses/${expense.id}/approve`, {}, headers);
+  assert.equal(approved.status, 200, `اعتماد المصروف فشل: ${approved.status}`);
+
+  const inbox = await (await get("/v1/me/notifications", emp)).json();
+  const kinds = (Array.isArray(inbox) ? inbox : []).map((row) => row.kind);
+  assert.ok(kinds.includes("expense_approved"), `إشعار الاعتماد لازم يوصل: ${kinds.join(",")}`);
+});

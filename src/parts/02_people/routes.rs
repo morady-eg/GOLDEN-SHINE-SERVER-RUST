@@ -940,8 +940,18 @@ pub async fn set_salary(mut req: Request, env: &Env, id: &str) -> Result<Respons
         return Err(ApiError::NotFound);
     }
 
-    // السريان من أول الشهر اللي بعد التعديل (الشهر الجاري بيتحسب بلقطته).
-    let effective_from = next_month_first_day();
+    // أول مرتب للموظف بيسري من أول الشهر الحالي (عشان يتحسب في مرتب الشهر الجاري)،
+    // وأي تعديل بعد كده بيسري من أول الشهر اللي بعده — قاعدة ٢٠ ديسمبر ٢٠٢٦.
+    let has_salary = bound(
+        &db,
+        "SELECT id FROM employee_salaries WHERE employee_id = ?1 LIMIT 1",
+        &[wasm_bindgen::JsValue::from_str(id)],
+    )?
+    .first::<IdRow>(None)
+    .await
+    .map_err(|_| ApiError::Internal("failed to read salary history"))?
+    .is_some();
+    let effective_from = if has_salary { next_month_first_day() } else { current_month_first_day() };
     let result = run_batch_n(
         &db,
         vec![
@@ -985,6 +995,12 @@ pub async fn set_salary(mut req: Request, env: &Env, id: &str) -> Result<Respons
         }),
         201,
     )
+}
+
+/// أول يوم في الشهر الحالي (UTC) — بصيغة YYYY-MM-DD.
+fn current_month_first_day() -> String {
+    let now = crate::parts::security::session::now_iso();
+    format!("{}-{}-01", &now[0..4], &now[5..7])
 }
 
 /// أول يوم في الشهر اللي بعد الشهر الحالي (UTC) — بصيغة YYYY-MM-DD.

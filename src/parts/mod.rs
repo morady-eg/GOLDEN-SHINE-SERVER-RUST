@@ -14,3 +14,6 @@ pub mod time;
 
 #[path = "04_attendance/mod.rs"]
 pub mod attendance;
+
+#[path = "05_money/mod.rs"]
+pub mod money;

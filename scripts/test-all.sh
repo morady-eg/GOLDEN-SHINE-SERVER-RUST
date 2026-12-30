@@ -424,6 +424,16 @@ run_suite "إعدادات الجزء ٤" tests/settings_part4.test.mjs || true
 run_suite "راحة أسبوعية (الجزء ٤)" tests/leaves_part4.test.mjs || true
 run_suite "بصمة وتصنيف (الجزء ٤)" tests/attendance_part4.test.mjs || true
 run_suite "مصفوفة GPS (الجزء ٤)" tests/gps_matrix_part4.test.mjs || true
+run_suite "الحركات المالية (الجزء ٥)" tests/money_part5.test.mjs || true
+# الجزء ٥: كل حركة ليها سطر موافقة واحد على الأقل، وكل مبلغ مرجعي فريد، والشهر المقفول بيترفض.
+money_refs=$(npx wrangler d1 execute gs-payroll-local --local --json \
+  --command "SELECT count(*) AS c FROM (SELECT reference FROM expenses WHERE reference IS NOT NULL UNION ALL SELECT reference FROM extra_shifts WHERE reference IS NOT NULL UNION ALL SELECT reference FROM penalties WHERE reference IS NOT NULL UNION ALL SELECT reference FROM bonuses WHERE reference IS NOT NULL GROUP BY reference HAVING count(*) > 1)" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+note "أرقام مرجعية مكررة: ${money_refs:-?} (المطلوب 0)"
+[ "${money_refs:-1}" = "0" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES money_refs!=0"; }
+money_steps=$(npx wrangler d1 execute gs-payroll-local --local --json \
+  --command "SELECT count(*) AS c FROM expenses e WHERE NOT EXISTS (SELECT 1 FROM approvals a WHERE a.entity_type = 'expense' AND a.entity_id = e.id)" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+note "مصاريف من غير سطر موافقة: ${money_steps:-?} (المطلوب 0)"
+[ "${money_steps:-1}" = "0" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES money_steps!=0"; }
 # جدول حاجز التزامن لاختبار السباق الحتمي — بيعمله الـharness هنا، مش ترحيل إنتاج.
 npx wrangler d1 execute gs-payroll-local --local \
   --command "CREATE TABLE IF NOT EXISTS _test_barrier (key TEXT NOT NULL, tag TEXT PRIMARY KEY, at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))" \

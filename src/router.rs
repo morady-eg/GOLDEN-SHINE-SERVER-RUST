@@ -150,6 +150,27 @@ fn rest_day_cancel(path: &str) -> Option<String> {
     Some(id.to_string())
 }
 
+
+/// `/v1/expenses/<id>` — معرّف المصروف.
+fn money_id(path: &str, prefix: &str) -> Option<String> {
+    let rest = path.strip_prefix(prefix)?;
+    if rest.is_empty() || rest.contains('/') {
+        return None;
+    }
+    Some(rest.to_string())
+}
+
+/// `/v1/expenses/<id>/<action>` — (الفعل، المعرّف).
+fn money_action(path: &str, prefix: &str, actions: &[&'static str]) -> Option<(&'static str, String)> {
+    let rest = path.strip_prefix(prefix)?;
+    let (id, action) = rest.split_once('/')?;
+    if id.is_empty() {
+        return None;
+    }
+    let found = actions.iter().find(|known| **known == action)?;
+    Some((*found, id.to_string()))
+}
+
 /// `/v1/settings/<key>` — مفتاح الإعداد.
 fn setting_key(path: &str) -> Option<String> {
     let rest = path.strip_prefix("/v1/settings/")?;
@@ -284,6 +305,15 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         "/v1/attendance-rules/effective" | "/v1/attendance-rules/window" => &["GET"],
         "/v1/permissions" | "/v1/roles" | "/v1/approvals" | "/v1/settings" => &["GET"],
         "/v1/leaves" => &["GET", "POST"],
+        "/v1/expenses" | "/v1/extra-shifts" | "/v1/penalties" | "/v1/bonuses" | "/v1/objections" => &["GET", "POST"],
+        "/v1/penalty-catalog" => &["GET", "POST"],
+        _ if money_action(&path, "/v1/expenses/", &["approve", "reject", "cancel"]).is_some() => &["POST"],
+        _ if money_action(&path, "/v1/extra-shifts/", &["approve", "reject", "cancel", "price"]).is_some() => &["POST"],
+        _ if money_action(&path, "/v1/penalties/", &["approve", "cancel"]).is_some() => &["POST"],
+        _ if money_action(&path, "/v1/bonuses/", &["cancel"]).is_some() => &["POST"],
+        _ if money_action(&path, "/v1/objections/", &["decide"]).is_some() => &["POST"],
+        _ if money_id(&path, "/v1/expenses/").is_some() => &["PATCH"],
+        _ if money_id(&path, "/v1/penalty-catalog/").is_some() => &["PATCH"],
         "/v1/attendance/check-in" => &["POST"],
         "/v1/attendance/day" | "/v1/attendance/calendar" => &["GET"],
         _ if review_action(&path).is_some() => &["POST"],
@@ -395,6 +425,70 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
             "GET" => crate::parts::attendance::leaves::list_leaves(&req, env).await,
             _ => crate::parts::attendance::leaves::create_leave(req, env).await,
         },
+        "/v1/expenses" => match method {
+            "GET" => crate::parts::money::expenses::list(&req, env).await,
+            _ => crate::parts::money::expenses::create(req, env).await,
+        },
+        _ if money_action(&path, "/v1/expenses/", &["approve", "reject", "cancel"]).is_some() => {
+            let (action, id) = money_action(&path, "/v1/expenses/", &["approve", "reject", "cancel"]).unwrap_or_default();
+            match action {
+                "approve" => crate::parts::money::expenses::approve(req, env, &id).await,
+                "reject" => crate::parts::money::expenses::reject(req, env, &id).await,
+                _ => crate::parts::money::expenses::cancel(req, env, &id).await,
+            }
+        }
+        _ if money_id(&path, "/v1/expenses/").is_some() => {
+            let id = money_id(&path, "/v1/expenses/").unwrap_or_default();
+            crate::parts::money::expenses::edit(req, env, &id).await
+        }
+        "/v1/extra-shifts" => match method {
+            "GET" => crate::parts::money::extra_shifts::list(&req, env).await,
+            _ => crate::parts::money::extra_shifts::create(req, env).await,
+        },
+        _ if money_action(&path, "/v1/extra-shifts/", &["approve", "reject", "cancel", "price"]).is_some() => {
+            let (action, id) = money_action(&path, "/v1/extra-shifts/", &["approve", "reject", "cancel", "price"]).unwrap_or_default();
+            match action {
+                "approve" => crate::parts::money::extra_shifts::approve(req, env, &id).await,
+                "reject" => crate::parts::money::extra_shifts::reject(req, env, &id).await,
+                "cancel" => crate::parts::money::extra_shifts::cancel(req, env, &id).await,
+                _ => crate::parts::money::extra_shifts::set_price(req, env, &id).await,
+            }
+        }
+        "/v1/penalty-catalog" => match method {
+            "GET" => crate::parts::money::penalties::list_catalog(&req, env).await,
+            _ => crate::parts::money::penalties::create_catalog(req, env).await,
+        },
+        _ if money_id(&path, "/v1/penalty-catalog/").is_some() => {
+            let id = money_id(&path, "/v1/penalty-catalog/").unwrap_or_default();
+            crate::parts::money::penalties::patch_catalog(req, env, &id).await
+        }
+        "/v1/penalties" => match method {
+            "GET" => crate::parts::money::penalties::list(&req, env).await,
+            _ => crate::parts::money::penalties::sign(req, env).await,
+        },
+        _ if money_action(&path, "/v1/penalties/", &["approve", "cancel"]).is_some() => {
+            let (action, id) = money_action(&path, "/v1/penalties/", &["approve", "cancel"]).unwrap_or_default();
+            match action {
+                "approve" => crate::parts::money::penalties::approve(req, env, &id).await,
+                _ => crate::parts::money::penalties::cancel(req, env, &id).await,
+            }
+        }
+        "/v1/bonuses" => match method {
+            "GET" => crate::parts::money::bonuses::list(&req, env).await,
+            _ => crate::parts::money::bonuses::create(req, env).await,
+        },
+        _ if money_action(&path, "/v1/bonuses/", &["cancel"]).is_some() => {
+            let (_, id) = money_action(&path, "/v1/bonuses/", &["cancel"]).unwrap_or_default();
+            crate::parts::money::bonuses::cancel(req, env, &id).await
+        }
+        "/v1/objections" => match method {
+            "GET" => crate::parts::money::objections::list(&req, env).await,
+            _ => crate::parts::money::objections::create(req, env).await,
+        },
+        _ if money_action(&path, "/v1/objections/", &["decide"]).is_some() => {
+            let (_, id) = money_action(&path, "/v1/objections/", &["decide"]).unwrap_or_default();
+            crate::parts::money::objections::decide(req, env, &id).await
+        }
         _ if leave_id(&path).is_some() => {
             let id = leave_id(&path).unwrap_or_default();
             crate::parts::attendance::leaves::change_leave(req, env, &id).await

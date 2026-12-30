@@ -171,6 +171,28 @@ fn money_action(path: &str, prefix: &str, actions: &[&'static str]) -> Option<(&
     Some((*found, id.to_string()))
 }
 
+/// `/v1/payroll/months/<month>/<action|employees/<id>>` — (الشهر، الفعل، معرّف الموظف).
+fn payroll_path(path: &str) -> Option<(String, &'static str, Option<String>)> {
+    let rest = path.strip_prefix("/v1/payroll/months/")?;
+    let mut parts = rest.split('/');
+    let month = parts.next()?;
+    if month.len() != 7 {
+        return None;
+    }
+    match parts.next() {
+        Some("compute") => Some((month.to_string(), "compute", None)),
+        Some("summary") => Some((month.to_string(), "summary", None)),
+        Some("employees") => {
+            let id = parts.next()?;
+            if id.is_empty() || parts.next().is_some() {
+                return None;
+            }
+            Some((month.to_string(), "payslip", Some(id.to_string())))
+        }
+        _ => None,
+    }
+}
+
 /// `/v1/settings/<key>` — مفتاح الإعداد.
 fn setting_key(path: &str) -> Option<String> {
     let rest = path.strip_prefix("/v1/settings/")?;
@@ -314,6 +336,9 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         _ if money_action(&path, "/v1/objections/", &["decide"]).is_some() => &["POST"],
         _ if money_id(&path, "/v1/expenses/").is_some() => &["PATCH"],
         _ if money_id(&path, "/v1/penalty-catalog/").is_some() => &["PATCH"],
+        _ if payroll_path(&path).map(|(_, action, _)| action) == Some("compute") => &["POST"],
+        _ if payroll_path(&path).is_some() => &["GET"],
+        "/v1/me/payslip" => &["GET"],
         "/v1/attendance/check-in" => &["POST"],
         "/v1/attendance/day" | "/v1/attendance/calendar" => &["GET"],
         _ if review_action(&path).is_some() => &["POST"],
@@ -490,6 +515,21 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
             let (_, id) = money_action(&path, "/v1/objections/", &["decide"]).unwrap_or_default();
             crate::parts::money::objections::decide(req, env, &id).await
         }
+        _ if payroll_path(&path).is_some() => {
+            let (month, action, employee) = payroll_path(&path).unwrap_or_default();
+            match action {
+                "compute" => crate::parts::payroll::routes::compute_month(req, env, &month).await,
+                "summary" => crate::parts::payroll::routes::summary(req, env, &month).await,
+                _ => crate::parts::payroll::routes::employee_payslip(
+                    req,
+                    env,
+                    &month,
+                    &employee.unwrap_or_default(),
+                )
+                .await,
+            }
+        }
+        "/v1/me/payslip" => crate::parts::payroll::routes::my_payslip(req, env).await,
         _ if leave_id(&path).is_some() => {
             let id = leave_id(&path).unwrap_or_default();
             crate::parts::attendance::leaves::change_leave(req, env, &id).await

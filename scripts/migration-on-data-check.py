@@ -329,6 +329,14 @@ def main():
         expected = (1234, 0, 500000 * 20, 30, 99, 0)
         if row != expected:
             problems.append(f"كشف المسودة القديم ما اتعمّرش صح: {row} بدل {expected}")
+        order = conn.execute("SELECT value FROM settings WHERE key = 'payroll.deduction_order'").fetchone()
+        if not order or order[0] != "expenses,penalties,late":
+            problems.append(f"إعداد ترتيب الخصم مش موجود أو غلط: {order}")
+        applied = conn.execute(
+            "SELECT expenses_applied_piasters, penalties_applied_piasters, late_applied_piasters FROM payslips WHERE id = '99999999-9999-4999-8999-999999999999'"
+        ).fetchone()
+        if applied != (0, 0, 0):
+            problems.append(f"أعمدة المطبّق لكل صنف لازم تبدأ صفر: {applied}")
         cap = conn.execute("SELECT value FROM settings WHERE key = 'payroll.rest_cap_per_month'").fetchone()
         if not cap or cap[0] != "4":
             problems.append(f"إعداد سقف الراحة مش موجود أو غلط: {cap}")

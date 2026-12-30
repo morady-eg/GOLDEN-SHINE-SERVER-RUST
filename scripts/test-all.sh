@@ -582,6 +582,16 @@ npx wrangler d1 execute gs-payroll-local --local --command \
 run_suite "الحركات المالية (الجزء ٥)" tests/money_part5.test.mjs || true
 kill_all; wait_gone || true
 
+# الجزء ٦ على قاعدة ناضجة خاصة بيه: بيعمل bootstrap بنفسه وبيزرع بياناته.
+say "٤ز) المرتب وكشف الشهر (الجزء ٦) على قاعدة فاضية"
+wipe_state || { note "المسح فشل"; exit 1; }
+start_server wrangler.test.toml "$PORT" /tmp/server-payroll.log
+wait_health "$PORT" 60 /tmp/server-payroll.log || { note "السيرفر ما ردّش"; exit 1; }
+curl -s -m 60 -o /dev/null -X POST -H "x-migrate-token: $MIGRATE_TOKEN" \
+  -H 'content-type: application/json' -d '{}' "http://127.0.0.1:$PORT/v1/admin/migrate"
+run_suite "المرتب وكشف الشهر (الجزء ٦)" tests/payroll_part6.test.mjs || true
+kill_all; wait_gone || true
+
 say "٥) بناء الإنتاج (بدون ميزة حقن الأعطال) وإثبات إن الهيدر مش موجود في الملف"
 worker-build --release >/tmp/build-prod.log 2>&1 || { tail -20 /tmp/build-prod.log; exit 1; }
 ensure_snippets || { note "ملفات snippet لسه ناقصة في بناء الإنتاج"; FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES

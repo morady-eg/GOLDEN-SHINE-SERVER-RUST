@@ -17,3 +17,6 @@ pub mod attendance;
 
 #[path = "05_money/mod.rs"]
 pub mod money;
+
+#[path = "06_payroll/mod.rs"]
+pub mod payroll;

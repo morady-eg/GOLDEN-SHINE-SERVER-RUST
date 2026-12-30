@@ -1,0 +1,511 @@
+//! الجزء ٦ — حساب مرتب الشهر (مسودة) وكشف السطور.
+//!
+//! القواعد المقفولة (قرارات صاحب النظام ١٦ و١٧ و٢٨ و٣٠ ديسمبر ٢٠٢٦):
+//! - المستحق = الأساسي × الأيام المدفوعة ÷ أيام الشهر، والتقريب **مرة واحدة على الصافي**.
+//! - الأيام المدفوعة = حضور (`present`/`late`) + راحة أسبوعية مدفوعة بدون شرط، بس اللي عدّت،
+//!   وجوّه مدى الموظف، بسقف `payroll.rest_cap_per_month` وبسقف `payroll.paid_days_cap`.
+//! - الإضافات: المكافآت + التطبيقات المعتمدة. الخصومات: مصاريف معتمدة + جزاءات نشطة معتمدة
+//!   + خصم التأخير المخزّن، كل بند في شهر تاريخه (`work_date`) مش تاريخ الموافقة.
+//! - **ترتيب تطبيق الخصم إعداد** (`payroll.deduction_order`) مش ثابت في الكود، والقيمة
+//!   الافتراضية `expenses,penalties,late`. سقف الخصم = المستحق من الأساسي − أرضية الصافي،
+//!   واللي مايلحقش **ما يتخصمش وما يتأجلش** وبيتسجل في الكشف كسطر «غير مخصوم».
+//! - كل ده في **معاملة واحدة** (batch واحد)، وكل رقم بيتقرا من الإعدادات في نفس اللحظة.
+
+use serde::Deserialize;
+use worker::*;
+
+use crate::error::ApiError;
+use crate::parts::attendance::settings::int_setting_checked;
+use crate::parts::security::routes::{bound, run_batch_n};
+
+use crate::parts::money::common::{db as money_db, number, text};
+
+/// صنف خصم واحد بترتيبه في التطبيق.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    Expenses,
+    Penalties,
+    Late,
+}
+
+impl Kind {
+    fn key(self) -> &'static str {
+        match self {
+            Kind::Expenses => "expenses",
+            Kind::Penalties => "penalties",
+            Kind::Late => "late",
+        }
+    }
+
+    fn pool_column(self) -> &'static str {
+        match self {
+            Kind::Expenses => "expenses_applied_piasters",
+            Kind::Penalties => "penalties_applied_piasters",
+            Kind::Late => "late_applied_piasters",
+        }
+    }
+
+    fn total_column(self) -> &'static str {
+        match self {
+            Kind::Expenses => "expenses_piasters",
+            Kind::Penalties => "penalties_piasters",
+            Kind::Late => "late_deduction_piasters",
+        }
+    }
+
+    /// جدول البنود وشرط اعتمادها، والمبلغ، واسم السطر في الكشف.
+    fn source(self) -> (&'static str, &'static str, &'static str, &'static str, &'static str) {
+        match self {
+            // (الجدول، شرط الاعتماد، عمود المبلغ، عمود التاريخ، وصف السطر)
+            Kind::Expenses => ("expenses", "x.status = 'approved'", "x.amount_piasters", "x.work_date", "مصاريف"),
+            Kind::Penalties => (
+                "penalties",
+                "x.status = 'active' AND x.ops_approval_status IN ('not_required','approved')",
+                "x.amount_piasters",
+                "x.work_date",
+                "جزاء",
+            ),
+            Kind::Late => (
+                "attendance",
+                "x.status = 'late' AND x.review_status IN ('auto','approved','edited')",
+                "x.late_deduction_piasters",
+                "x.work_date",
+                "خصم تأخير",
+            ),
+        }
+    }
+}
+
+fn parse_kind(value: &str) -> Option<Kind> {
+    match value.trim() {
+        "expenses" => Some(Kind::Expenses),
+        "penalties" => Some(Kind::Penalties),
+        "late" => Some(Kind::Late),
+        _ => None,
+    }
+}
+
+/// ترتيب الخصم من الإعدادات. ناقص أو فيه صنف مجهول أو مكرر = ٥٠٠ (إعداد شاذ عطل).
+async fn deduction_order(env: &Env) -> Result<Vec<Kind>, ApiError> {
+    #[derive(Deserialize)]
+    struct Row {
+        value: String,
+        value_type: String,
+    }
+    let db = money_db(env)?;
+    let row = bound(
+        &db,
+        "SELECT value, value_type FROM settings WHERE key = 'payroll.deduction_order'",
+        &[],
+    )?
+    .first::<Row>(None)
+    .await
+    .map_err(|_| ApiError::Internal("failed to read the deduction order"))?
+    .ok_or(ApiError::Internal("payroll.deduction_order is missing from the database"))?;
+    if row.value_type != "text" {
+        return Err(ApiError::Internal("payroll.deduction_order has the wrong type"));
+    }
+    let mut order = Vec::new();
+    for part in row.value.split(',') {
+        let kind = parse_kind(part)
+            .ok_or(ApiError::Internal("payroll.deduction_order has an unknown kind"))?;
+        if order.contains(&kind) {
+            return Err(ApiError::Internal("payroll.deduction_order repeats a kind"));
+        }
+        order.push(kind);
+    }
+    for required in [Kind::Expenses, Kind::Penalties, Kind::Late] {
+        if !order.contains(&required) {
+            return Err(ApiError::Internal("payroll.deduction_order misses a kind"));
+        }
+    }
+    Ok(order)
+}
+
+/// آخر يوم في الشهر (فبراير والسنين الكبيسة).
+pub fn last_day(month: &str) -> Result<String, ApiError> {
+    if month.len() != 7 || month.as_bytes()[4] != b'-' {
+        return Err(ApiError::Validation("الشهر لازم يكون بصيغة YYYY-MM"));
+    }
+    let year: i64 = month[0..4].parse().map_err(|_| ApiError::Validation("الشهر غير صالح"))?;
+    let number: i64 = month[5..7].parse().map_err(|_| ApiError::Validation("الشهر غير صالح"))?;
+    if !(1..=12).contains(&number) {
+        return Err(ApiError::Validation("الشهر غير صالح"));
+    }
+    let days = match number {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        _ => {
+            if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 {
+                29
+            } else {
+                28
+            }
+        }
+    };
+    Ok(format!("{month}-{days:02}"))
+}
+
+/// أول وآخر يوم في الشهر.
+pub fn month_bounds(month: &str) -> Result<(String, String), ApiError> {
+    let last = last_day(month)?;
+    Ok((format!("{month}-01"), last))
+}
+
+#[derive(Deserialize)]
+struct CountRow {
+    c: i64,
+}
+
+/// بيحسب مسودة الشهر كله ويكتبها في `payslips` و`payslip_lines` في معاملة واحدة.
+pub async fn compute_month(env: &Env, month: &str) -> Result<i64, ApiError> {
+    let (first, last) = month_bounds(month)?;
+    let db = money_db(env)?;
+    let month_days = int_setting_checked(env, "payroll.month_days").await?;
+    let paid_cap = int_setting_checked(env, "payroll.paid_days_cap").await?;
+    let rest_cap = int_setting_checked(env, "payroll.rest_cap_per_month").await?;
+    let floor = int_setting_checked(env, "payroll.net_floor_piasters").await?;
+    if month_days <= 0 {
+        return Err(ApiError::Internal("payroll.month_days must be positive"));
+    }
+    let order = deduction_order(env).await?;
+
+    let mut owned: Vec<(String, Vec<wasm_bindgen::JsValue>)> = Vec::new();
+
+    // ١) مسح المسودة القديمة (اللقطات المجمدة `is_final = 1` ما بتتمسحش أبدًا).
+    owned.push((
+        "DELETE FROM payslip_lines WHERE payslip_id IN (SELECT id FROM payslips WHERE month = ?1 AND is_final = 0)".to_string(),
+        vec![text(month)],
+    ));
+    owned.push((
+        "DELETE FROM payslips WHERE month = ?1 AND is_final = 0".to_string(),
+        vec![text(month)],
+    ));
+
+    // ٢) كشف لكل موظف ليه أساسي ساري أو حركة في الشهر.
+    owned.push((
+        PAYSLIPS_INSERT.to_string(),
+        vec![
+            text(month),
+            text(&first),
+            text(&last),
+            number(month_days),
+            number(paid_cap),
+            number(rest_cap),
+            text(month),
+            text(month),
+        ],
+    ));
+
+    // ٣) تطبيق الخصم بالترتيب اللي في الإعداد + الصافي.
+    let mut sets: Vec<String> = Vec::new();
+    let mut applied_expressions: Vec<String> = Vec::new();
+    for kind in order.iter() {
+        // كل تعبير بيتحسب من قيم الصف القديمة، فمساحة كل صنف بتتخصم من **تعبيرات**
+        // الأصناف اللي قبله مش من أعمدتها (الأعمدة دي بتتكتب في نفس الجملة).
+        let mut room = String::from("MAX(0, MIN(earned_piasters, basic_piasters) - ?1)");
+        for previous in &applied_expressions {
+            room = format!("MAX(0, {room} - {previous})");
+        }
+        let expression = format!("MIN({}, {room})", kind.total_column());
+        sets.push(format!("{} = {}", kind.pool_column(), expression));
+        applied_expressions.push(expression);
+    }
+    let applied_sum = applied_expressions.join(" + ");
+    sets.push(format!("deductions_applied_piasters = {applied_sum}"));
+    sets.push(format!(
+        "net_piasters = MAX(0, earned_piasters + bonuses_piasters + extra_shifts_piasters - ({applied_sum}))"
+    ));
+    owned.push((
+        format!(
+            "UPDATE payslips SET {} WHERE month = ?2 AND is_final = 0",
+            sets.join(", ")
+        ),
+        vec![number(floor), text(month)],
+    ));
+
+    // ٤) سطور الأيام: حضور، راحة، وتقريب.
+    owned.push((DAY_LINES.to_string(), vec![text(month), number(month_days)]));
+    owned.push((REST_LINES.to_string(), vec![text(month), number(month_days)]));
+    owned.push((ROUNDING_LINES.to_string(), vec![text(month)]));
+
+    // ٥) الإضافات.
+    owned.push((BONUS_LINES.to_string(), vec![text(month)]));
+    owned.push((EXTRA_LINES.to_string(), vec![text(month)]));
+
+    // ٦) الخصومات: سطر بالمطبّق فعلًا + سطر «غير مخصوم» بالفرق.
+    for kind in &order {
+        owned.push((deduction_lines(*kind, false), vec![text(month)]));
+        owned.push((deduction_lines(*kind, true), vec![text(month)]));
+    }
+
+    let statements: Vec<(&str, Vec<wasm_bindgen::JsValue>)> =
+        owned.iter().map(|(sql, values)| (sql.as_str(), values.clone())).collect();
+    run_batch_n(&db, statements)
+        .await
+        .map_err(|_| ApiError::Internal("failed to compute the month payroll"))?;
+
+    let row = bound(
+        &db,
+        "SELECT count(*) AS c FROM payslips WHERE month = ?1 AND is_final = 0",
+        &[text(month)],
+    )?
+    .first::<CountRow>(None)
+    .await
+    .map_err(|_| ApiError::Internal("failed to read the computed payslips"))?;
+    Ok(row.map(|row| row.c).unwrap_or(0))
+}
+
+/// كشف موظف واحد (مسودة أو لقطة) مع سطوره.
+pub async fn payslip_for(
+    db: &worker::D1Database,
+    employee_id: &str,
+    month: &str,
+) -> Result<Option<(serde_json::Value, Vec<serde_json::Value>)>, ApiError> {
+    let slip = bound(
+        db,
+        "SELECT p.*, e.name_ar AS employee_name, e.code AS employee_code
+           FROM payslips p JOIN employees e ON e.id = p.employee_id
+          WHERE p.employee_id = ?1 AND p.month = ?2",
+        &[text(employee_id), text(month)],
+    )?
+    .all()
+    .await
+    .map_err(|_| ApiError::Internal("failed to read the payslip"))?
+    .results::<serde_json::Value>()
+    .map_err(|_| ApiError::Internal("failed to read the payslip"))?;
+    let Some(slip) = slip.into_iter().next() else {
+        return Ok(None);
+    };
+    let payslip_id = slip
+        .get("id")
+        .and_then(|value| value.as_str())
+        .unwrap_or_default()
+        .to_string();
+    let lines = bound(
+        db,
+        "SELECT kind, ref_id, work_date, description, amount_piasters, original_amount_piasters,
+                direction, applied
+           FROM payslip_lines WHERE payslip_id = ?1
+          ORDER BY CASE kind WHEN 'basic_day' THEN 0 WHEN 'rest_day' THEN 1 ELSE 2 END,
+                   work_date, kind",
+        &[text(&payslip_id)],
+    )?
+    .all()
+    .await
+    .map_err(|_| ApiError::Internal("failed to read the payslip lines"))?
+    .results::<serde_json::Value>()
+    .map_err(|_| ApiError::Internal("failed to read the payslip lines"))?;
+    Ok(Some((slip, lines)))
+}
+
+const PAYSLIPS_INSERT: &str = concat!(
+    "INSERT INTO payslips (id, employee_id, month, basic_piasters, daily_rate_piasters, paid_days,
+                           rest_days, earned_piasters, earned_numerator_piasters, earned_denominator,
+                           late_minutes, late_deduction_piasters, deductions_piasters,
+                           additions_piasters, bonuses_piasters, extra_shifts_piasters,
+                           expenses_piasters, penalties_piasters, gross_piasters, net_piasters,
+                           notes_json, computed_at, is_final)
+     WITH base AS (
+       SELECT e.id AS employee_id,
+              (SELECT s.basic_piasters FROM employee_salaries s
+                WHERE s.employee_id = e.id AND s.effective_from <= ?3
+                ORDER BY s.effective_from DESC LIMIT 1) AS basic,
+              MAX(date(?2), date(e.hired_at)) AS r_start,
+              MIN(MIN(date(?3), COALESCE(date(e.left_at), date(?3))),
+                  COALESCE((SELECT MIN(date(h.effective_at)) FROM employee_status_history h
+                             WHERE h.employee_id = e.id AND h.status = 'suspended'), date(?3))) AS r_end
+         FROM employees e
+     ), counted AS (
+       SELECT b.*,
+              MAX(0, CAST(julianday(b.r_end) - julianday(b.r_start) AS INTEGER) + 1) AS range_days,
+              (SELECT count(*) FROM attendance a
+                WHERE a.employee_id = b.employee_id
+                  AND a.work_date BETWEEN b.r_start AND b.r_end
+                  AND a.status IN ('present','late')
+                  AND a.review_status IN ('auto','approved','edited')) AS attended
+         FROM base b
+     ), capped AS (
+       SELECT c.*,
+              MAX(0, c.range_days - c.attended) AS empty_days,
+              MAX(0, MIN(CAST(?6 AS INTEGER), CAST(c.range_days / 7 AS INTEGER))) AS rest_cap
+         FROM counted c
+     ), days AS (
+       SELECT c.*,
+              MAX(0, MIN(c.rest_cap, c.empty_days)) AS rest_days,
+              MAX(0, MIN(CAST(?5 AS INTEGER), c.attended + MAX(0, MIN(c.rest_cap, c.empty_days)))) AS paid_days
+         FROM capped c
+     ), money AS (
+       SELECT d.*,
+         COALESCE((SELECT SUM(x.amount_piasters) FROM bonuses x
+                    WHERE x.employee_id = d.employee_id AND x.status = 'active'
+                      AND substr(x.work_date, 1, 7) = ?7), 0) AS bonuses,
+         COALESCE((SELECT SUM(x.price_piasters) FROM extra_shifts x
+                    WHERE x.employee_id = d.employee_id AND x.status = 'approved'
+                      AND substr(x.work_date, 1, 7) = ?8), 0) AS extras,
+         COALESCE((SELECT SUM(x.amount_piasters) FROM expenses x
+                    WHERE x.employee_id = d.employee_id AND x.status = 'approved'
+                      AND substr(x.work_date, 1, 7) = ?7), 0) AS expenses,
+         COALESCE((SELECT SUM(x.amount_piasters) FROM penalties x
+                    WHERE x.employee_id = d.employee_id AND x.status = 'active'
+                      AND x.ops_approval_status IN ('not_required','approved')
+                      AND substr(x.work_date, 1, 7) = ?7), 0) AS penalties,
+         COALESCE((SELECT SUM(x.late_deduction_piasters) FROM attendance x
+                    WHERE x.employee_id = d.employee_id AND x.status = 'late'
+                      AND x.review_status IN ('auto','approved','edited')
+                      AND substr(x.work_date, 1, 7) = ?7), 0) AS late_deduction,
+         COALESCE((SELECT SUM(x.late_minutes) FROM attendance x
+                    WHERE x.employee_id = d.employee_id AND x.status = 'late'
+                      AND x.review_status IN ('auto','approved','edited')
+                      AND substr(x.work_date, 1, 7) = ?7), 0) AS late_minutes
+       FROM days d
+     )
+     SELECT lower(hex(randomblob(16))), m.employee_id, ?1,
+            COALESCE(m.basic, 0),
+            COALESCE(m.basic, 0) / CAST(?4 AS INTEGER),
+            m.paid_days,
+            m.rest_days,
+            (COALESCE(m.basic, 0) * m.paid_days * 2 + CAST(?4 AS INTEGER)) / (2 * CAST(?4 AS INTEGER)),
+            COALESCE(m.basic, 0) * m.paid_days,
+            CAST(?4 AS INTEGER),
+            m.late_minutes,
+            m.late_deduction,
+            m.expenses + m.penalties + m.late_deduction,
+            m.bonuses + m.extras,
+            m.bonuses,
+            m.extras,
+            m.expenses,
+            m.penalties,
+            0, 0,
+            json_object('paid_days', m.paid_days, 'rest_days', m.rest_days,
+                        'range_start', m.r_start, 'range_end', m.r_end, 'month_days', CAST(?4 AS INTEGER),
+                        'attended_days', m.attended, 'range_days', m.range_days,
+                        'no_basic', CASE WHEN m.basic IS NULL THEN 1 ELSE 0 END),
+            strftime('%Y-%m-%dT%H:%M:%fZ','now'), 0
+       FROM money m
+      WHERE m.basic IS NOT NULL
+         OR m.attended > 0
+         OR m.bonuses + m.extras + m.expenses + m.penalties + m.late_deduction > 0"
+);
+
+const DAY_LINES: &str = concat!(
+    "INSERT INTO payslip_lines (id, payslip_id, kind, ref_id, work_date, description,
+                                amount_piasters, original_amount_piasters, direction, applied)
+     SELECT lower(hex(randomblob(16))), p.id, 'basic_day', a.id, a.work_date,
+            CASE WHEN a.status = 'late' THEN 'يوم حضور (متأخر)' ELSE 'يوم حضور' END,
+            CAST(p.basic_piasters / ?2 AS INTEGER),
+            CAST(p.basic_piasters / ?2 AS INTEGER),
+            'addition', 1
+       FROM attendance a JOIN payslips p ON p.employee_id = a.employee_id
+      WHERE p.month = ?1 AND p.is_final = 0
+        AND a.work_date BETWEEN json_extract(p.notes_json, '$.range_start')
+                            AND json_extract(p.notes_json, '$.range_end')
+        AND a.status IN ('present','late')
+        AND a.review_status IN ('auto','approved','edited')"
+);
+
+const REST_LINES: &str = concat!(
+    "INSERT INTO payslip_lines (id, payslip_id, kind, ref_id, work_date, description,
+                                amount_piasters, original_amount_piasters, direction, applied)
+     WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 31)
+     SELECT lower(hex(randomblob(16))), p.id, 'rest_day', NULL, NULL,
+            'راحة أسبوعية مدفوعة ' || n.i,
+            CAST(p.basic_piasters / ?2 AS INTEGER),
+            CAST(p.basic_piasters / ?2 AS INTEGER),
+            'addition', 1
+       FROM payslips p JOIN n ON n.i <= p.rest_days
+      WHERE p.month = ?1 AND p.is_final = 0"
+);
+
+const ROUNDING_LINES: &str = concat!(
+    "INSERT INTO payslip_lines (id, payslip_id, kind, ref_id, work_date, description,
+                                amount_piasters, original_amount_piasters, direction, applied)
+     SELECT lower(hex(randomblob(16))), p.id, 'rounding', NULL, NULL, 'تقريب المستحق',
+            p.earned_piasters - (SELECT COALESCE(SUM(l.amount_piasters), 0) FROM payslip_lines l
+                                  WHERE l.payslip_id = p.id AND l.kind IN ('basic_day','rest_day')),
+            p.earned_piasters - (SELECT COALESCE(SUM(l.amount_piasters), 0) FROM payslip_lines l
+                                  WHERE l.payslip_id = p.id AND l.kind IN ('basic_day','rest_day')),
+            'addition', 1
+       FROM payslips p
+      WHERE p.month = ?1 AND p.is_final = 0
+        AND p.earned_piasters <> (SELECT COALESCE(SUM(l.amount_piasters), 0) FROM payslip_lines l
+                                   WHERE l.payslip_id = p.id AND l.kind IN ('basic_day','rest_day'))"
+);
+
+const BONUS_LINES: &str = concat!(
+    "INSERT INTO payslip_lines (id, payslip_id, kind, ref_id, work_date, description,
+                                amount_piasters, original_amount_piasters, direction, applied)
+     SELECT lower(hex(randomblob(16))), p.id, 'bonus', x.id, x.work_date,
+            'مكافأة: ' || x.reason, x.amount_piasters, x.amount_piasters, 'addition', 1
+       FROM bonuses x JOIN payslips p ON p.employee_id = x.employee_id
+      WHERE p.month = ?1 AND p.is_final = 0 AND x.status = 'active'
+        AND substr(x.work_date, 1, 7) = ?1"
+);
+
+const EXTRA_LINES: &str = concat!(
+    "INSERT INTO payslip_lines (id, payslip_id, kind, ref_id, work_date, description,
+                                amount_piasters, original_amount_piasters, direction, applied)
+     SELECT lower(hex(randomblob(16))), p.id, 'extra_shift', x.id, x.work_date,
+            'تطبيق' || CASE WHEN s.name_ar IS NOT NULL THEN ' — ' || s.name_ar ELSE '' END,
+            x.price_piasters, x.price_piasters, 'addition', 1
+       FROM extra_shifts x JOIN payslips p ON p.employee_id = x.employee_id
+       LEFT JOIN sites s ON s.id = x.site_id
+      WHERE p.month = ?1 AND p.is_final = 0 AND x.status = 'approved'
+        AND substr(x.work_date, 1, 7) = ?1"
+);
+
+/// سطور صنف خصم: المطبّق فعلًا، أو «غير مخصوم» بالفرق (بمبلغ صفر عشان مجموع السطور = الصافي).
+fn deduction_lines(kind: Kind, unapplied: bool) -> String {
+    let (table, filter, amount, date, label) = kind.source();
+    let pool = kind.pool_column();
+    let kind_key = match kind {
+        Kind::Expenses => "expense",
+        Kind::Penalties => "penalty",
+        Kind::Late => "late",
+    };
+    let amount_y = amount.replace("x.", "y.");
+    let allocated = format!(
+        "MIN({amount}, MAX(0, p.{pool} - COALESCE((SELECT SUM({amount_y}) FROM {table} y
+            WHERE y.employee_id = x.employee_id AND {filter_y}
+              AND substr({date_y}, 1, 7) = ?1
+              AND ({date_y} < {date} OR ({date_y} = {date} AND y.id < x.id))), 0)))",
+        filter_y = filter.replace("x.", "y."),
+        date_y = date.replace("x.", "y."),
+    );
+    if unapplied {
+        format!(
+            "WITH alloc AS (
+               SELECT x.id AS ref_id, {date} AS work_date, {amount} AS original,
+                      {allocated} AS applied_amount, p.id AS payslip_id
+                 FROM {table} x JOIN payslips p ON p.employee_id = x.employee_id
+                WHERE p.month = ?1 AND p.is_final = 0 AND {filter}
+                  AND substr({date}, 1, 7) = ?1
+             )
+             INSERT INTO payslip_lines (id, payslip_id, kind, ref_id, work_date, description,
+                                        amount_piasters, original_amount_piasters, direction, applied)
+             SELECT lower(hex(randomblob(16))), payslip_id, '{kind_key}', ref_id, work_date,
+                    '{label} غير مخصوم — الأصلي ' || original || ' والمخصوم ' || applied_amount
+                      || ' (حد الخصم)',
+                    0, original, 'deduction', 0
+               FROM alloc WHERE applied_amount < original"
+        )
+    } else {
+        format!(
+            "WITH alloc AS (
+               SELECT x.id AS ref_id, {date} AS work_date, {amount} AS original,
+                      {allocated} AS applied_amount, p.id AS payslip_id
+                 FROM {table} x JOIN payslips p ON p.employee_id = x.employee_id
+                WHERE p.month = ?1 AND p.is_final = 0 AND {filter}
+                  AND substr({date}, 1, 7) = ?1
+             )
+             INSERT INTO payslip_lines (id, payslip_id, kind, ref_id, work_date, description,
+                                        amount_piasters, original_amount_piasters, direction, applied)
+             SELECT lower(hex(randomblob(16))), payslip_id, '{kind_key}', ref_id, work_date,
+                    CASE WHEN applied_amount < original
+                         THEN '{label} — المخصوم من ' || original
+                         ELSE '{label}' END,
+                    applied_amount, original, 'deduction', 1
+               FROM alloc"
+        )
+    }
+}

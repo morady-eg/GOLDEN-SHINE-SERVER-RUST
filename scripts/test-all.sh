@@ -130,10 +130,16 @@ run_suite() { # $1=label, بقية المعاملات: ملفات الاختبا
 # TEST_ALL_LINES="start,end" بيشغّل **نفس السكربت** مقطوع على السطور دي (مع سطور التهيئة ١–١٣٦)
 # في ملف مؤقت جوه scripts/ عشان `dirname $0/..` يفضل صح. المخرجات بتتجمّع في لوج واحد.
 if [ -n "${TEST_ALL_LINES:-}" ]; then
-  chunk="$(dirname "$0")/.test-all-chunk.sh"
+  # الملف المؤقت بره الريبو عشان ما يلوّثش الشجرة (المرحلة ٧ بتشترط شجرة نضيفة).
+  root=$(cd "$(dirname "$0")/.." && pwd)
+  chunk="$(mktemp /tmp/test-all-chunk.XXXXXX.sh)"
   # سطور التهيئة = كل حاجة قبل أول مرحلة (الدوال والمسارات والمتغيّرات)
   helpers_end=$(awk '/^say "١\) قتل/ {print NR - 1; exit}' "$0")
-  { sed -n "1,${helpers_end}p" "$0"; echo; sed -n "${TEST_ALL_LINES}p" "$0"; } > "$chunk"
+  {
+    sed -n "1,${helpers_end}p" "$0" | sed "s|^cd \"\$(dirname \"\$0\")/..\"$|cd $root|"
+    echo
+    sed -n "${TEST_ALL_LINES}p" "$0"
+  } > "$chunk"
   ( unset TEST_ALL_LINES; bash "$chunk" )
   rc=$?
   rm -f "$chunk"

@@ -13,7 +13,10 @@ import assert from "node:assert/strict";
 const BASE = process.env.BASE_URL ?? "http://127.0.0.1:8787";
 const PASSWORD = "Staging-Pass-1";
 const JOB = "11111111-1111-4111-8111-111111111111";
-const RUN = String(Date.now()).slice(-2);
+// كود السويت الثابت (42): بيحل محل آخر رقمين من الوقت اللي كان بيتغير كل تشغيل.
+// اللاحقة في الموبايل والرقم القومي = كود السويت + رقم الحالة، فالسويتات ما بتتصادمش مع
+// بعض في نفس القاعدة (كانت بتتصادم لأن كلها كانت بتاخد نفس رقم الوقت)، والتشغيل بقى حتمي.
+const RUN = "42";
 
 const call = (method, path, body, headers = {}) =>
   fetch(`${BASE}${path}`, {

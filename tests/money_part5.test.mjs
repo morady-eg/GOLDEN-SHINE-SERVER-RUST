@@ -32,11 +32,11 @@ const get = (path, headers = {}) => call("GET", path, undefined, headers);
 const patch = (path, body, headers = {}) => call("PATCH", path, body, headers);
 const put = (path, body, headers = {}) => call("PUT", path, body, headers);
 
-const RUN = String(Date.now()).slice(-2);
-// أرقام فريدة لكل تشغيل: الموبايل ١١ رقم والرقم القومي ١٤ رقم.
-const BASE_SEQ = Number(String(Date.now()).slice(-4));
-const tail4 = (index) => String(BASE_SEQ + index).padStart(4, "0");
-const tail6 = (index) => String(BASE_SEQ + index).padStart(6, "0");
+// كود السويت الثابت (46): بيحل محل أرقام الوقت اللي كانت بتتغير كل تشغيل. اللاحقة
+// = ٤٦ + رقم الحالة، فالسويت ما بتتصادمش مع أي سويت تانية ولا مع نفسها في تشغيل تاني.
+const RUN = "46";
+const tail4 = (index) => String(4600 + index);
+const tail6 = (index) => String(460000 + index);
 let opsCached = null;
 
 /** جلسة واحدة لمدير التشغيل: الجلسة واحدة لكل حساب، فتسجيل دخول جديد بيقفل القديمة. */

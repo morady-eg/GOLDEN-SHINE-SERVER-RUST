@@ -395,6 +395,10 @@ pub async fn approve(req: Request, env: &Env, id: &str) -> Result<Response, ApiE
         return Err(ApiError::Validation("ملف الموظف مفيهوش أساسي"));
     }
     let month = month_of(&row.work_date).to_string();
+    // الجزء ٨: جدولة تذكير الاستلام جوه **نفس** معاملة الاعتماد. القيمة الناقصة = ٥٠٠ قبل أي كتابة،
+    // وفشل الإدخال بيرجّع الاعتماد كله — يعني مفيش اعتماد من غير مهمة تذكير مسجلة.
+    let reminder_hours =
+        crate::parts::attendance::settings::int_setting_checked(env, "jobs.receipt_reminder_hours").await?;
     let mut statements: Vec<Statement> = vec![
         (
             concat!(
@@ -435,12 +439,26 @@ pub async fn approve(req: Request, env: &Env, id: &str) -> Result<Response, ApiE
             serde_json::json!({ "expense_id": id }),
             &format!("expense_approved:{id}"),
         )?);
+        statements.push((
+            "INSERT OR IGNORE INTO jobs (id, kind, payload_json, dedupe_key, status, run_after)
+             VALUES (lower(hex(randomblob(16))), 'expense_receipt_reminder', ?1, ?2, 'pending', ?3)",
+            vec![
+                text(&serde_json::json!({
+                    "user_id": user,
+                    "employee_id": row.employee_id,
+                    "expense_id": id,
+                })
+                .to_string()),
+                text(&format!("expense_receipt_reminder:{id}")),
+                text(&crate::parts::security::session::iso_after_minutes(reminder_hours * 60)),
+            ],
+        ));
     }
     run_batch_n(&db, statements)
         .await
         .map_err(|_| ApiError::Conflict("تم الوصول للحد الأقصى"))?;
-    // الجزء ٨: دفع الإشعار اللي اتسجل في نفس المعاملة + جدولة تذكير الاستلام بعد الاعتماد.
-    // فشل الدفع ما يفشلش الاعتماد — الإشعار مسجل في القايمة على أي حال.
+    // الجزء ٨: دفع الإشعار اللي اتسجل في نفس المعاملة (التذكير نفسه اتجدول جوه المعاملة).
+    // فشل الدفع ما يفشلش الاعتماد — الإشعار مسجل في القايمة، وماسح `queued` بيعيده بعدين.
     let _ = crate::parts::notifications::cron::after_expense(env, &db, id, true, &row.employee_id).await;
 
     http::json(

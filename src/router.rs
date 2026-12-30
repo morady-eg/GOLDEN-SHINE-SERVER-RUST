@@ -321,7 +321,8 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         "/v1/admin/migrate" | "/v1/admin/db-check" | "/v1/admin/hash-bench" | "/v1/admin/hash-selftest" | "/v1/admin/crypto-bench"
         | "/v1/admin/backfill-mobile-index" | "/v1/admin/verify-mobile-index"
         | "/v1/admin/backfill-employee-pii"
-        | "/v1/admin/run-jobs" => &["POST"],
+        | "/v1/admin/run-jobs"
+        | "/v1/admin/tick" => &["POST"],
         "/v1/bootstrap"
         | "/v1/auth/login"
         | "/v1/auth/logout"
@@ -399,6 +400,7 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
             crate::parts::security::routes::backfill_employee_pii(&req, env).await
         }
         "/v1/admin/run-jobs" => crate::parts::notifications::cron::run_now(&req, env, cfg).await,
+        "/v1/admin/tick" => crate::parts::notifications::cron::tick_now(&req, env, cfg).await,
         "/v1/admin/verify-mobile-index" => {
             crate::parts::security::routes::verify_mobile_index(&req, env).await
         }

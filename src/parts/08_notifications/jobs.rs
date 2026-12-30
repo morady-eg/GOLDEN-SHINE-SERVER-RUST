@@ -66,8 +66,12 @@ pub async fn claim_due(db: &D1Database, limit: i64) -> Result<Vec<Job>, ApiError
                 locked_until = strftime('%Y-%m-%dT%H:%M:%fZ','now','+2 minutes'),
                 updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
           WHERE id IN (SELECT id FROM jobs
-                        WHERE status IN ('pending','failed')
-                          AND run_after <= strftime('%Y-%m-%dT%H:%M:%fZ','now')
+                        WHERE (status IN ('pending','failed')
+                                AND run_after <= strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+                           -- مهمة فضلت `running` بعد ما قفلها خلص: قفلها اتسحب، فبتترجع للطابور.
+                           OR (status = 'running'
+                                AND (locked_until IS NULL
+                                     OR locked_until <= strftime('%Y-%m-%dT%H:%M:%fZ','now')))
                         ORDER BY run_after LIMIT ?1)
          RETURNING id, kind, payload_json, attempts, max_attempts",
         &[wasm_bindgen::JsValue::from_f64(limit as f64)],

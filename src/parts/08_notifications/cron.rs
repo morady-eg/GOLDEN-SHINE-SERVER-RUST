@@ -14,10 +14,20 @@ use crate::parts::time::cairo;
 use super::{events, jobs, push};
 
 /// نقطة الدخول من `#[event(scheduled)]`.
-pub async fn run(env: &Env) -> Result<(), ApiError> {
+///
+/// `force = false`: بيحترم `jobs.run_interval_minutes` — لو لسه مش مستحق، مفيش أي شغل.
+/// `force = true`: تشغيل يدوي (مسار الإدارة/الاختبار) بيتخطى الفترة، وبيعيد الدورة كاملة.
+pub async fn run(env: &Env, force: bool) -> Result<(), ApiError> {
     let db = jobs::db(env)?;
     // فترة التشغيل إعداد: القيمة الناقصة = خطأ ظاهر، مش قيمة مخبّية.
-    let _interval = int_setting_checked(env, "jobs.run_interval_minutes").await?;
+    let interval = int_setting_checked(env, "jobs.run_interval_minutes").await?;
+    if !force && !claim_slot(&db, interval).await? {
+        return Ok(());
+    }
+    if force {
+        // التشغيل اليدوي بيسجل وقته برضه، عشان الدورة المجدولة اللي بعده تحترم الفترة.
+        touch_slot(&db).await?;
+    }
     for job in jobs::claim_due(&db, 50).await? {
         let outcome = match job.kind.as_str() {
             jobs::KIND_RECEIPT_REMINDER => receipt_reminder(env, &db, &job).await,
@@ -30,6 +40,82 @@ pub async fn run(env: &Env) -> Result<(), ApiError> {
     }
     checkin_scan(env, &db).await?;
     month_ready_scan(env, &db).await?;
+    queued_retry(env, &db).await?;
+    Ok(())
+}
+
+/// بيحجز «دور» الـcron: بيرجع `true` لو الدورة مستحقة واتحجزت، و`false` لو لسه بدري.
+///
+/// الحجز ذري في جملة واحدة: دورتين متزامنتين مش هيشتغلوا الاتنين.
+async fn claim_slot(db: &D1Database, interval_minutes: i64) -> Result<bool, ApiError> {
+    let cutoff = session::iso_after_minutes(-interval_minutes);
+    let rows = bound(
+        db,
+        "UPDATE cron_state
+            SET last_run_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+          WHERE name = 'jobs' AND last_run_at <= ?1
+         RETURNING last_run_at",
+        &[wasm_bindgen::JsValue::from_str(&cutoff)],
+    )?
+    .all()
+    .await
+    .map_err(|_| ApiError::Internal("failed to claim cron slot"))?;
+    let claimed = rows
+        .results::<serde_json::Value>()
+        .map_err(|_| ApiError::Internal("failed to decode cron slot"))?;
+    Ok(!claimed.is_empty())
+}
+
+/// بيسجل وقت تشغيل يدوي (عشان الفترة تتحسب من آخر تشغيل فعلي، يدوي أو مجدول).
+async fn touch_slot(db: &D1Database) -> Result<(), ApiError> {
+    crate::parts::security::routes::run_batch_n(
+        db,
+        vec![(
+            "INSERT INTO cron_state (name, last_run_at)
+             VALUES ('jobs', strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+             ON CONFLICT(name) DO UPDATE SET last_run_at = excluded.last_run_at",
+            Vec::new(),
+        )],
+    )
+    .await
+    .map(|_| ())
+    .map_err(|_| ApiError::Internal("failed to record cron run"))
+}
+
+/// إشعارات فضلت `queued` (مفيش مفتاح FCM وقت تسجيلها، أو فشل الإرسال): بيعيد محاولة الدفع.
+///
+/// ده اللي بيخلي الإشعار اللي اتسجل قبل ما المفتاح يتوفر يوصل بعدين — بدل ما يفضل `queued` للأبد.
+async fn queued_retry(env: &Env, db: &D1Database) -> Result<(), ApiError> {
+    #[derive(Deserialize)]
+    struct QueuedRow {
+        id: String,
+        user_id: String,
+        title_ar: String,
+        body_ar: String,
+        data_json: String,
+    }
+    let rows = bound(
+        db,
+        "SELECT id, user_id, title_ar, body_ar, data_json FROM notifications
+          WHERE status = 'queued' ORDER BY created_at LIMIT 50",
+        &[],
+    )?
+    .all()
+    .await
+    .map_err(|_| ApiError::Internal("failed to read queued notifications"))?
+    .results::<QueuedRow>()
+    .map_err(|_| ApiError::Internal("failed to decode queued notifications"))?;
+    for row in rows {
+        let item = push::Notification {
+            id: row.id,
+            user_id: row.user_id,
+            title_ar: row.title_ar,
+            body_ar: row.body_ar,
+            data_json: row.data_json,
+        };
+        // الفشل هنا مش بيفشل الدورة: الإشعار بيفضل queued وبيتعاد في الدورة اللي بعدها.
+        let _ = push::deliver(env, db, &item).await;
+    }
     Ok(())
 }
 
@@ -232,13 +318,41 @@ pub async fn run_now(req: &Request, env: &Env, cfg: &crate::config::Config) -> R
         let db = jobs::db(env)?;
         crate::parts::security::routes::barrier(req, env, &db, "jobs_pause").await?;
     }
-    run(env).await?;
-    crate::http::json(&serde_json::json!({ "ok": true }), 200)
+    run(env, true).await?;
+    crate::http::json(&serde_json::json!({ "ok": true, "forced": true }), 200)
 }
 
-/// بيشغّل دورة واحدة من المعالج (بيستخدمها الاختبار والـcron).
-pub async fn tick(env: &Env) -> Result<(), ApiError> {
-    run(env).await
+/// `POST /v1/admin/tick` — نفس سلوك الـcron المجدول بالظبط (بيحترم `jobs.run_interval_minutes`).
+pub async fn tick_now(req: &Request, env: &Env, cfg: &crate::config::Config) -> Result<Response, ApiError> {
+    let expected = cfg
+        .migrate_token
+        .as_deref()
+        .ok_or(ApiError::Forbidden("migrate token is not configured"))?;
+    let provided = req
+        .headers()
+        .get("x-migrate-token")
+        .map_err(|_| ApiError::Internal("failed to read migrate header"))?
+        .unwrap_or_default();
+    if !crate::secure::ct_eq(&provided, expected) {
+        return Err(ApiError::Forbidden("bad migrate token"));
+    }
+    run(env, false).await?;
+    #[derive(Deserialize)]
+    struct LastRun {
+        last_run_at: String,
+    }
+    let db = jobs::db(env)?;
+    let last = bound(
+        &db,
+        "SELECT last_run_at FROM cron_state WHERE name = 'jobs'",
+        &[],
+    )?
+    .first::<LastRun>(None)
+    .await
+    .map_err(|_| ApiError::Internal("failed to read cron state"))?
+    .map(|row| row.last_run_at)
+    .unwrap_or_default();
+    crate::http::json(&serde_json::json!({ "ok": true, "last_run_at": last }), 200)
 }
 
 /// إشعار فوري عند اعتماد أو رفض مصروف.
@@ -276,11 +390,6 @@ pub async fn after_expense(
     if let Some(item) = notification_by_key(db, &key).await? {
         let _ = push::deliver(env, db, &item).await;
     }
-    if approved {
-        if let Some(user) = crate::parts::money::common::employee_user_id(db, employee_id).await? {
-            schedule_receipt_reminder(env, db, &user, employee_id, expense_id).await?;
-        }
-    }
     Ok(())
 }
 
@@ -311,27 +420,3 @@ async fn notification_by_key(db: &D1Database, key: &str) -> Result<Option<push::
     }))
 }
 
-/// مهمة تذكير الاستلام بتتجدول بعد `jobs.receipt_reminder_hours` من الاعتماد النهائي.
-pub async fn schedule_receipt_reminder(
-    env: &Env,
-    db: &D1Database,
-    user_id: &str,
-    employee_id: &str,
-    expense_id: &str,
-) -> Result<bool, ApiError> {
-    let hours = int_setting_checked(env, "jobs.receipt_reminder_hours").await?;
-    let run_after = session::iso_after_minutes(hours * 60);
-    jobs::enqueue(
-        db,
-        jobs::KIND_RECEIPT_REMINDER,
-        &format!("expense_receipt_reminder:{expense_id}"),
-        &serde_json::json!({
-            "user_id": user_id,
-            "employee_id": employee_id,
-            "expense_id": expense_id,
-        })
-        .to_string(),
-        Some(&run_after),
-    )
-    .await
-}

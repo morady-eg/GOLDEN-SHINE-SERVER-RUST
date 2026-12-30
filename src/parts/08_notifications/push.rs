@@ -59,15 +59,23 @@ pub async fn deliver(env: &Env, db: &D1Database, item: &Notification) -> Result<
         set_status(db, &item.id, STATUS_NO_DEVICE, None).await?;
         return Ok(STATUS_NO_DEVICE.to_string());
     }
-    let account = match env.secret("FCM_SERVICE_ACCOUNT") {
-        Ok(secret) => match serde_json::from_str::<ServiceAccount>(&secret.to_string()) {
+    // السر في الإنتاج؛ والـvar مسار اختبار (مفتاح فيه `test` عشان مفيش اتصال شبكة في الاختبار).
+    let raw = match env.secret("FCM_SERVICE_ACCOUNT") {
+        Ok(secret) => Ok(secret.to_string()),
+        Err(_) => env
+            .var("FCM_SERVICE_ACCOUNT")
+            .map(|value| value.to_string())
+            .map_err(|_| ()),
+    };
+    let account = match raw {
+        Ok(text) => match serde_json::from_str::<ServiceAccount>(&text) {
             Ok(account) => account,
             Err(_) => {
                 set_status(db, &item.id, STATUS_FAILED, Some("FCM_SERVICE_ACCOUNT غير صالح")).await?;
                 return Ok(STATUS_FAILED.to_string());
             }
         },
-        // مفيش مفتاح = مفيش إرسال، والإشعار بيفضل مستني في القايمة.
+        // مفيش مفتاح = مفيش إرسال، والإشعار بيفضل مستني في القايمة (والماسح بيعيد بعدين).
         Err(_) => return Ok(STATUS_QUEUED.to_string()),
     };
     let mut sent = 0usize;

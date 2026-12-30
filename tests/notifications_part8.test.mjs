@@ -185,26 +185,125 @@ test("دورتان متزامنتان بحاجز: كل إشعار بيتسجل �
   assert.equal(month, 1, `تنبيه الشهر اتكرر مع دورتين متزامنتين: ${month}`);
 });
 
-test("مهمة تذكير الاستلام: بتتشغّل مرة واحدة، وحالة الطلب ما بتتغيّرش", async () => {
+test("اعتماد مصروف حقيقي بينشئ مهمة تذكير الاستلام، والتذكير بيشتغل مرة واحدة", async () => {
   const headers = await opsSession();
   const employee = await makeEmployee(headers, 31);
   const user = await makeEmployeeUser(headers, employee.id, "31");
+  sql(`INSERT INTO employee_salaries (id, employee_id, basic_piasters, extra_shift_price_piasters, effective_from)
+       VALUES ('sal-p8-${RUN}', '${employee.id}', 300000, 15000, '2026-11-01')`);
   sql(`INSERT INTO expenses (id, employee_id, amount_piasters, description, work_date, status, reference)
-       VALUES ('exp-p8-${RUN}', '${employee.id}', 20000, 'مصاريف', '2026-11-03', 'approved', 'EXP-P8-${RUN}')`);
-  sql(`INSERT INTO jobs (id, kind, payload_json, dedupe_key, status, run_after)
-       VALUES ('job-p8-${RUN}', 'expense_receipt_reminder',
-               '{"user_id":"${user.id}","employee_id":"${employee.id}","expense_id":"exp-p8-${RUN}"}',
-               'expense_receipt_reminder:exp-p8-${RUN}', 'pending',
-               strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 minute'))`);
-  assert.equal((await runJobs()).status, 200);
-  assert.equal((await runJobs()).status, 200);
+       VALUES ('exp-p8-${RUN}', '${employee.id}', 20000, 'مصاريف', '2026-11-03', 'pending', 'EXP-P8-${RUN}')`);
+
+  const approved = await post(`/v1/expenses/exp-p8-${RUN}/approve`, {}, headers);
+  assert.equal(approved.status, 200, `الاعتماد فشل: ${approved.status} ${await approved.clone().text()}`);
+
+  // المهمة اتجدولت من المسار الحقيقي، مش صف مزروع.
+  const job = rows(sql(`SELECT kind, status, run_after FROM jobs WHERE dedupe_key = 'expense_receipt_reminder:exp-p8-${RUN}'`))[0];
+  assert.ok(job, "مفيش مهمة تذكير اتجدولت من الاعتماد");
+  assert.equal(job.kind, "expense_receipt_reminder", `نوع المهمة غلط: ${JSON.stringify(job)}`);
+  const hours = rows(sql(`SELECT CAST((julianday('${job.run_after}') - julianday('now')) * 24 AS INTEGER) AS h`))[0].h;
+  assert.ok(hours >= 29 && hours <= 31, `وقت التذكير مش بعد ٣٠ ساعة: ${hours}`);
+
+  // نخليها مستحقة، ونشغّل مرتين: تذكير واحد بس، وحالة الطلب ما تتغيّرش.
+  sql(`UPDATE jobs SET run_after = strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 minute')
+       WHERE dedupe_key = 'expense_receipt_reminder:exp-p8-${RUN}'`);
+  await runJobs();
+  await runJobs();
   const count = one(sql(`SELECT count(*) AS c FROM notifications
                           WHERE user_id = '${user.id}' AND kind = 'expense_receipt_reminder'`));
   assert.equal(count, 1, `لازم تذكير استلام واحد: ${count}`);
   const status = rows(sql(`SELECT status FROM expenses WHERE id = 'exp-p8-${RUN}'`))[0].status;
   assert.equal(status, "approved", `التذكير غيّر حالة الطلب: ${status}`);
-  const job = rows(sql(`SELECT status, attempts FROM jobs WHERE id = 'job-p8-${RUN}'`))[0];
-  assert.equal(job.status, "done", `المهمة ما خلصتش: ${JSON.stringify(job)}`);
+  const done = rows(sql(`SELECT status FROM jobs WHERE dedupe_key = 'expense_receipt_reminder:exp-p8-${RUN}'`))[0];
+  assert.equal(done.status, "done", `المهمة ما خلصتش: ${JSON.stringify(done)}`);
+});
+
+test("فشل جدولة التذكير ما بيضيّعش الاعتماد ولا المهمة بصمت", async () => {
+  const headers = await opsSession();
+  const employee = await makeEmployee(headers, 32);
+  await makeEmployeeUser(headers, employee.id, "32");
+  sql(`INSERT INTO employee_salaries (id, employee_id, basic_piasters, extra_shift_price_piasters, effective_from)
+       VALUES ('sal-p8b-${RUN}', '${employee.id}', 300000, 15000, '2026-11-01')`);
+  sql(`INSERT INTO expenses (id, employee_id, amount_piasters, description, work_date, status, reference)
+       VALUES ('exp-p8b-${RUN}', '${employee.id}', 15000, 'مصاريف', '2026-11-04', 'pending', 'EXP-P8B-${RUN}')`);
+  const saved = rows(sql(`SELECT value FROM settings WHERE key = 'jobs.receipt_reminder_hours'`))[0]?.value;
+  sql(`DELETE FROM settings WHERE key = 'jobs.receipt_reminder_hours'`);
+
+  const res = await post(`/v1/expenses/exp-p8b-${RUN}/approve`, {}, headers);
+  assert.equal(res.status, 500, `لازم ٥٠٠ لما الإعداد ناقص: ${res.status}`);
+  const status = rows(sql(`SELECT status FROM expenses WHERE id = 'exp-p8b-${RUN}'`))[0].status;
+  assert.equal(status, "pending", `الاعتماد مرّ من غير مهمة تذكير: ${status}`);
+  assert.equal(one(sql(`SELECT count(*) AS c FROM jobs WHERE dedupe_key = 'expense_receipt_reminder:exp-p8b-${RUN}'`)), 0,
+    "فيه مهمة اتسجلت رغم فشل الاعتماد");
+
+  sql(`INSERT OR IGNORE INTO settings(key, value, value_type, section, label_ar, editable_by, min_value, max_value)
+       VALUES ('jobs.receipt_reminder_hours','${saved ?? 30}','int','jobs','ساعات بعد الاعتماد قبل تذكير الاستلام','ops','1','720')`);
+});
+
+test("مهمة فضلت running بعد انتهاء قفلها بتترجع للطابور", async () => {
+  await opsSession();
+  sql(`INSERT INTO jobs (id, kind, payload_json, dedupe_key, status, run_after, locked_until)
+       VALUES ('job-p8-stuck-${RUN}', 'kind_not_handled', '{}', 'stuck-${RUN}', 'running',
+               strftime('%Y-%m-%dT%H:%M:%fZ','now','-10 minutes'),
+               strftime('%Y-%m-%dT%H:%M:%fZ','now','-5 minutes'))`);
+  await runJobs();
+  const job = rows(sql(`SELECT status, attempts FROM jobs WHERE id = 'job-p8-stuck-${RUN}'`))[0];
+  assert.ok(job.attempts >= 1, `المهمة العالقة ما اتعالجتش: ${JSON.stringify(job)}`);
+});
+
+test("فترة التشغيل إعداد مؤثر: الدورة المجدولة بتحترم jobs.run_interval_minutes", async () => {
+  await opsSession();
+  const tick = () => post("/v1/admin/tick", undefined, { "x-migrate-token": MIGRATE });
+  sql(`UPDATE settings SET value = '60' WHERE key = 'jobs.run_interval_minutes'`);
+  const first = await tick();
+  assert.equal(first.status, 200, `الدورة الأولى فشلت: ${first.status}`);
+  const firstAt = (await first.json()).last_run_at;
+  assert.ok(firstAt, "مفيش وقت تشغيل اتسجل");
+  const second = await tick();
+  assert.equal(second.status, 200, `الدورة التانية فشلت: ${second.status}`);
+  assert.equal((await second.json()).last_run_at, firstAt, "الدورة التانية اشتغلت قبل ميعادها");
+  // نرجّع آخر تشغيل ساعتين لورا: بقت مستحقة، ولازم تشتغل تاني.
+  sql(`UPDATE cron_state SET last_run_at = strftime('%Y-%m-%dT%H:%M:%fZ','now','-2 hours') WHERE name = 'jobs'`);
+  const third = await tick();
+  assert.equal(third.status, 200);
+  assert.notEqual((await third.json()).last_run_at, firstAt, "الدورة ما اشتغلتش بعد ما بقت مستحقة");
+  sql(`UPDATE settings SET value = '5' WHERE key = 'jobs.run_interval_minutes'`);
+});
+
+test("إشعار queued بيتحوّل sent بعد توفير مفتاح الإرسال (ماسح الإعادة)", async () => {
+  const headers = await opsSession();
+  const employee = await makeEmployee(headers, 51);
+  const user = await makeEmployeeUser(headers, employee.id, "51");
+  sql(`INSERT INTO push_tokens (id, user_id, token, platform, active)
+       VALUES ('tok-p8-${RUN}', '${user.id}', 'fcm-queued-${RUN}-abcdefghijklmnop', 'android', 1)`);
+  sql(`INSERT INTO notifications (id, user_id, employee_id, kind, title_ar, body_ar, data_json, dedupe_key, status)
+       VALUES ('note-p8-queued-${RUN}', '${user.id}', '${employee.id}', 'checkin_reminder',
+               'تذكير', 'نص', '{}', 'queued-seed-${RUN}', 'queued')`);
+  await runJobs();
+  const row = rows(sql(`SELECT status FROM notifications WHERE id = 'note-p8-queued-${RUN}'`))[0];
+  assert.equal(row.status, "sent", `الإشعار ما اتبعتش بعد الماسح: ${JSON.stringify(row)}`);
+});
+
+test("دورتان متزامنتان مع قفل منتهٍ: المهمة بتتنفذ مرة واحدة", async () => {
+  await opsSession();
+  sql(`CREATE TABLE IF NOT EXISTS _test_barrier (key TEXT NOT NULL, tag TEXT PRIMARY KEY, at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))`);
+  sql(`INSERT INTO jobs (id, kind, payload_json, dedupe_key, status, run_after, locked_until, max_attempts)
+       VALUES ('job-p8-race-${RUN}', 'kind_not_handled', '{}', 'race-${RUN}', 'running',
+               strftime('%Y-%m-%dT%H:%M:%fZ','now','-10 minutes'),
+               strftime('%Y-%m-%dT%H:%M:%fZ','now','-5 minutes'), 5)`);
+  const key = `race-${RUN}-${Date.now()}`;
+  const paused = (tag) => ({
+    "x-migrate-token": MIGRATE, "x-fault": "jobs_pause", "x-barrier": key, "x-barrier-tag": tag,
+    "x-barrier-count": "2",
+  });
+  const [a, b] = await Promise.all([
+    post("/v1/admin/run-jobs", undefined, paused(`a-${key}`)),
+    post("/v1/admin/run-jobs", undefined, paused(`b-${key}`)),
+  ]);
+  assert.equal(a.status, 200, `الدورة الأولى فشلت: ${a.status}`);
+  assert.equal(b.status, 200, `الدورة التانية فشلت: ${b.status}`);
+  const job = rows(sql(`SELECT attempts FROM jobs WHERE id = 'job-p8-race-${RUN}'`))[0];
+  assert.equal(job.attempts, 1, `المهمة اتنفذت أكتر من مرة: ${JSON.stringify(job)}`);
 });
 
 test("الفشل المتكرر: ٣ محاولات وبعدها dead", async () => {
@@ -248,8 +347,13 @@ test("مفيش توكن للجهاز: الإشعار بيتسجل no_device وي
   const headers = await opsSession();
   sql(`DELETE FROM push_tokens`);
   sql(`DELETE FROM notifications WHERE kind = 'month_ready_to_close'`);
-  // نشيل أي حركة مالية سابها اختبار قبلي على موظف من غير أساسي (دي معلّق بيمنع التنبيه).
-  sql(`DELETE FROM expenses WHERE id = 'exp-p8-${RUN}'`);
+  // نشيل أي معلّق سابه اختبار قبلي (معلّقات الشهر بتمنع تنبيه «جاهز للقفل»).
+  sql(`DELETE FROM expenses WHERE id IN ('exp-p8-${RUN}', 'exp-p8b-${RUN}')`);
+  sql(`DELETE FROM expenses WHERE status IN ('pending','first_approved')`);
+  sql(`DELETE FROM penalties WHERE status = 'active' AND ops_approval_status = 'pending'`);
+  sql(`DELETE FROM extra_shifts WHERE status IN ('pending','first_approved')`);
+  sql(`DELETE FROM approval_requests WHERE status = 'pending'`);
+  sql(`UPDATE attendance SET review_status = 'auto' WHERE review_status = 'pending'`);
   const tick = await runJobs();
   assert.equal(tick.status, 200, `تشغيل المهام فشل: ${tick.status} ${await tick.clone().text()}`);
   const item = rows(sql(`SELECT status FROM notifications WHERE kind = 'month_ready_to_close' LIMIT 1`))[0];

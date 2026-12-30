@@ -781,19 +781,12 @@ pub async fn apply_review(
             grant_rest_day(db, env, row, &mut statements).await?;
         }
     }
-    // حارس واحد للمسارين: لو البصمة ما اتحولتش من `pending` (قرار تاني سبق في نفس اللحظة)،
-    // المعاملة كلها ترجع — مفيش راحة ولا رصيد بديل ولا تدقيق بيتكتبوا لوحدهم.
+    // حارس على **التحديث نفسه**، مش على حالة الصف: `changes()` = عدد الصفوف اللي الجملة
+    // اللي قبله عدّلتها. قرار تاني (حتى من نفس المستخدم) بيلاقي الصف مش `pending` فالتحديث
+    // بيعدّل صفر صفوف، والحارس بيفشل المعاملة كلها — مفيش راحة ولا رصيد بديل ولا تدقيق جزئي.
     statements.push((
-        "INSERT INTO audit_log (actor_user_id)
-         SELECT NULL WHERE NOT EXISTS (
-           SELECT 1 FROM attendance
-            WHERE id = ?1
-              AND review_status IN ('approved','edited','rejected')
-              AND reviewed_by_user_id = ?2)",
-        vec![
-            wasm_bindgen::JsValue::from_str(&row.id),
-            wasm_bindgen::JsValue::from_str(&actor.id),
-        ],
+        "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+        Vec::new(),
     ));
     Ok(statements)
 }

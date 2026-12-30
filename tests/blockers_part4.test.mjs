@@ -484,3 +484,35 @@ test("مراجعة الإغلاق ٢ — مانع ٢: اعتماد نقل موق
   const profile = await (await get(`/v1/employees/${target.employee.id}`, await ops())).json();
   assert.equal(profile.site_id, target.site.id, `موقع الموظف اتغيّر لموقع مقفول: ${profile.site_id}`);
 });
+
+test("مراجعة الإغلاق ٣ — قرار تاني من نفس المستخدم على بصمة محسومة: ٤٠٩ ومفيش أثر جزئي", async () => {
+  const worker = await makeWorker(`${RUN}61`);
+  const emp = { authorization: `Bearer ${worker.token}` };
+  const day = today();
+
+  const leave = await (await post("/v1/leaves", { date: day }, emp)).json();
+  await post(`/v1/leaves/${leave.id}/approve`, {}, await ops());
+
+  const attendance = await (await post("/v1/attendance/check-in", {
+    lat: worker.lat, lng: worker.lng, accuracy_m: 15, captured_at: isoUtc(), offline: true,
+  }, emp)).json();
+  assert.equal(attendance.needs_review, true, "أوفلاين = مراجعة");
+
+  const headers = await ops();
+  const approved = await post(`/v1/attendance/${attendance.id}/review/approve`, {}, headers);
+  assert.equal(approved.status, 200, `الاعتماد الأول: ${approved.status}`);
+
+  const before = await restDayState(worker.employee.id, day);
+  assert.equal(before.day?.status, "attended", `بعد الاعتماد: ${before.day?.status}`);
+  assert.equal(before.substitutes.length, 1, `بعد الاعتماد: ${before.substitutes.length}`);
+
+  // نفس المستخدم (ops) بيحاول قرار تاني على نفس البصمة — الصف مش pending، فالتحديث بيعدّل صفر صفوف.
+  const second = await post(`/v1/attendance/${attendance.id}/review/reject`, { reason: "قرار تاني" }, await ops());
+  assert.equal(second.status, 409, `قرار تاني لازم ٤٠٩: ${second.status} ${await second.clone().text()}`);
+
+  const after = await restDayState(worker.employee.id, day);
+  assert.equal(after.day?.status, "attended", `الراحة ما اتغيرتش: ${after.day?.status}`);
+  assert.equal(after.substitutes.length, 1, `الرصيد ما اتغيرش: ${after.substitutes.length}`);
+  const finalDay = await (await get(`/v1/attendance/day?employee_id=${worker.employee.id}&date=${day}`, await ops())).json();
+  assert.equal(finalDay.review_status, "approved", `حالة البصمة: ${finalDay.review_status}`);
+});

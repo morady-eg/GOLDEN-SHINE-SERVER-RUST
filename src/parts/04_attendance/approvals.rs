@@ -208,15 +208,12 @@ async fn apply_request(
                     AND (?1 IS NULL OR EXISTS (SELECT 1 FROM sites WHERE id = ?1 AND status = 'active'))",
                 vec![site, wasm_bindgen::JsValue::from_str(&employee_id)],
             ));
-            // حارس: لو التحديث ما نفذش (الموقع مقفول)، المعاملة كلها ترجع ٤٠٩.
+            // حارس على التحديث نفسه: `changes()` = عدد الصفوف اللي الجملة اللي قبله عدّلتها.
+            // صفر صفوف (الموقع مقفول أو مفيش تغيير) = المعاملة كلها ترجع ٤٠٩.
+            let _ = expected_site;
             statements.push((
-                "INSERT INTO audit_log (actor_user_id)
-                 SELECT NULL WHERE NOT EXISTS (
-                   SELECT 1 FROM employees WHERE id = ?1 AND site_id IS ?2)",
-                vec![
-                    wasm_bindgen::JsValue::from_str(&employee_id),
-                    expected_site,
-                ],
+                "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+                Vec::new(),
             ));
         }
         "work_time_change" => {
@@ -234,13 +231,8 @@ async fn apply_request(
                 ],
             ));
             statements.push((
-                "INSERT INTO audit_log (actor_user_id)
-                 SELECT NULL WHERE NOT EXISTS (
-                   SELECT 1 FROM employees WHERE id = ?1 AND shift_id = ?2)",
-                vec![
-                    wasm_bindgen::JsValue::from_str(&employee_id),
-                    wasm_bindgen::JsValue::from_str(shift),
-                ],
+                "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+                Vec::new(),
             ));
         }
         "weekly_leave" => {
@@ -284,6 +276,11 @@ async fn apply_request(
                         wasm_bindgen::JsValue::from_str(work_date),
                     ],
                 ));
+                // حارس بعد إقفال الطلب مباشرة: صفر صفوف = الطلب اتغيّر أو اتحسم — المعاملة ترجع.
+                statements.push((
+                    "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+                    Vec::new(),
+                ));
                 // ٢) يوم الراحة بيتعمل من صف الطلب نفسه — فلو التاريخ اتغيّر مفيش صف.
                 let rest_day_id = crate::parts::security::session::uuid_like()?;
                 statements.push((
@@ -301,18 +298,13 @@ async fn apply_request(
                     ],
                 ));
             }
-            // ٣) حارس: لو الطلب ما اتقفلش بالحالة والتاريخ المتفق عليهم، المعاملة كلها ترجع.
-            statements.push((
-                "INSERT INTO audit_log (actor_user_id)
-                 SELECT NULL WHERE NOT EXISTS (
-                   SELECT 1 FROM rest_day_requests
-                    WHERE id = ?1 AND status = ?2 AND effective_from = ?3)",
-                vec![
-                    wasm_bindgen::JsValue::from_str(leave_request),
-                    wasm_bindgen::JsValue::from_str(if action == "reject" { "rejected" } else { "approved" }),
-                    wasm_bindgen::JsValue::from_str(work_date),
-                ],
-            ));
+            // ٣) في الرفض كمان: حارس بعد التحديث مباشرة.
+            if action == "reject" {
+                statements.push((
+                    "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+                    Vec::new(),
+                ));
+            }
         }
         "attendance_review" => {
             // نفس مسار المراجعة المباشرة بالحرف: قرار واحد، تنفيذ واحد.
@@ -421,6 +413,11 @@ async fn decide(
             wasm_bindgen::JsValue::from_str(id),
         ],
     ));
+    // حارس مباشرة بعد تحديث حالة الطلب: صفر صفوف = حد سبقنا، والمعاملة كلها ترجع.
+    statements.push((
+        "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+        Vec::new(),
+    ));
     statements.push((
         "INSERT INTO audit_log (actor_user_id, actor_role, action, entity_type, entity_id, old_value, new_value)
          VALUES (?1, ?2, ?3, 'approval_request', ?4, 'pending', ?5)",
@@ -434,17 +431,6 @@ async fn decide(
             }),
             wasm_bindgen::JsValue::from_str(id),
             wasm_bindgen::JsValue::from_str(&format!("by:{}", actor.role_code)),
-        ],
-    ));
-    // لو حد سبقنا في نفس اللحظة، التحديث المشروط بيفشل (صفر صفوف) والحارس بيرجّع المعاملة.
-    statements.push((
-        "INSERT INTO audit_log (actor_user_id)
-         SELECT NULL WHERE NOT EXISTS (
-           SELECT 1 FROM approval_requests WHERE id = ?1 AND status = ?2 AND decided_by_user_id = ?3)",
-        vec![
-            wasm_bindgen::JsValue::from_str(id),
-            wasm_bindgen::JsValue::from_str(decision),
-            wasm_bindgen::JsValue::from_str(&actor.id),
         ],
     ));
     if inject_failure {

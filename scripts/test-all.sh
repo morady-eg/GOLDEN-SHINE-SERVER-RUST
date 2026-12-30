@@ -146,6 +146,31 @@ if [ -n "${TEST_ALL_LINES:-}" ]; then
   exit "$rc"
 fi
 
+# worker-build ساعات بيضيّع ملف snippet (inline0.js) من مخرجات wasm-bindgen بسبب
+# سباق على مجلد build/.tmp — والنتيجة إن wrangler بيفشل في بناء الوركر. بنتأكد إن
+# كل ملفات الـsnippet موجودة، ولو ناقص ملف بنعيد توليده من نفس الـwasm.
+# التعريف هنا (في التهيئة قبل أول مرحلة) عشان أي قطع للسكربت بـTEST_ALL_LINES يلاقيها.
+ensure_snippets() {
+  local missing=0 dir
+  for dir in build/snippets/*/; do
+    [ -d "$dir" ] || continue
+    [ -f "$dir/inline0.js" ] || missing=1
+  done
+  if [ "$missing" = "1" ]; then
+    rm -rf /tmp/wb-fix
+    "$WASM_BINDGEN_BIN" --target bundler --out-dir /tmp/wb-fix \
+      target/wasm32-unknown-unknown/release/gs_payroll_server.wasm >/dev/null 2>&1
+    cp -a /tmp/wb-fix/snippets/. build/snippets/ 2>/dev/null
+    note "ملفات snippet ناقصة: اتعاد توليدها"
+  fi
+  # تحقق نهائي: لو لسه ناقص، الفشل حقيقي ومش بيتعدّى.
+  for dir in build/snippets/*/; do
+    [ -d "$dir" ] || continue
+    [ -f "$dir/inline0.js" ] || return 1
+  done
+  return 0
+}
+
 cleanup() {
   kill_all
   [ -n "$SERVER_PID" ] && kill -9 "$SERVER_PID" 2>/dev/null
@@ -160,24 +185,6 @@ wait_gone || { note "منافذ لسه مشغولة"; exit 1; }
 note "تمام"
 
 
-# worker-build ساعات بيضيّع ملف snippet (inline0.js) من مخرجات wasm-bindgen بسبب
-# سباق على مجلد build/.tmp — والنتيجة إن wrangler بيفشل في بناء الوركر. بنتأكد إن
-# كل ملفات الـsnippet موجودة، ولو ناقص ملف بنعيد توليده من نفس الـwasm.
-ensure_snippets() {
-  local missing=0 dir
-  for dir in build/snippets/*/; do
-    [ -d "$dir" ] || continue
-    [ -f "$dir/inline0.js" ] || missing=1
-  done
-  if [ "$missing" = "1" ]; then
-    rm -rf /tmp/wb-fix
-    # بنولّد من مخرَج cargo نفسه (قبل wasm-opt)، لأنه اللي بيطلّع كل ملفات الـsnippet.
-    "$WASM_BINDGEN_BIN" --target bundler --out-dir /tmp/wb-fix \
-      target/wasm32-unknown-unknown/release/gs_payroll_server.wasm >/dev/null 2>&1
-    cp -a /tmp/wb-fix/snippets/. build/snippets/ 2>/dev/null
-    note "ملفات snippet ناقصة: اتعاد توليدها"
-  fi
-}
 
 say "١ب) حارس الترحيلات: كل ملف في migrations/ مسجّل في src/migrations.rs والعكس"
 files_list=$(ls migrations/*.sql | xargs -n1 basename | sed 's/\.sql$//' | sort)
@@ -215,7 +222,8 @@ rm -rf build
 # (بنمسح آرتيفاكت الحزمة بدل لمس الملف: لمس الملف على الفوليوم ده ساعات بيخليه مقروء كـNUL)
 cargo clean -p gs-payroll-server >/dev/null 2>&1 || true
 worker-build --release --features fault-injection >/tmp/build.log 2>&1 || { tail -20 /tmp/build.log; exit 1; }
-ensure_snippets
+ensure_snippets || { note "ملفات snippet لسه ناقصة — البناء مش صالح"; FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- ملفات snippet ناقصة بعد إعادة التوليد"; }
 FAULT_COUNT=$(strings build/index_bg.wasm | grep -c 'x-fault')
 note "عدد مرات ظهور x-fault في wasm الاختبار: $FAULT_COUNT (المطلوب > 0)"
 [ "$FAULT_COUNT" -gt 0 ] || { note "بناء الاختبار من غير ميزة حقن الأعطال — وقفت"; exit 1; }
@@ -531,7 +539,8 @@ kill_all; wait_gone || true
 
 say "٥) بناء الإنتاج (بدون ميزة حقن الأعطال) وإثبات إن الهيدر مش موجود في الملف"
 worker-build --release >/tmp/build-prod.log 2>&1 || { tail -20 /tmp/build-prod.log; exit 1; }
-ensure_snippets
+ensure_snippets || { note "ملفات snippet لسه ناقصة في بناء الإنتاج"; FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- ملفات snippet ناقصة في بناء الإنتاج"; }
 COUNT=$(strings build/index_bg.wasm | grep -c 'x-fault')
 note "عدد مرات ظهور x-fault في wasm الإنتاج: $COUNT (المطلوب 0)"
 [ "$COUNT" = "0" ] || { note "الفشل: الهيدر موجود في بناء الإنتاج"; FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES

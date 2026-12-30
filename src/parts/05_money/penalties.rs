@@ -214,15 +214,20 @@ pub struct PenaltyRow {
     pub created_by_user_id: Option<String>,
     pub created_at: String,
     pub cancel_reason: Option<String>,
+    pub cancel_requested_by_user_id: Option<String>,
+    pub cancel_requested_at: Option<String>,
+    pub cancel_request_reason: Option<String>,
 }
 
 const COLUMNS: &str = "p.id, p.employee_id, NULL AS employee_name, p.catalog_id, p.amount_piasters,
      p.work_date, p.reason, p.status, p.ops_approval_status, p.reference, p.created_by_user_id,
-     p.created_at, p.cancel_reason";
+     p.created_at, p.cancel_reason, p.cancel_requested_by_user_id, p.cancel_requested_at,
+     p.cancel_request_reason";
 
 const LIST_COLUMNS: &str = "p.id, p.employee_id, m.name_ar AS employee_name, p.catalog_id, p.amount_piasters,
      p.work_date, p.reason, p.status, p.ops_approval_status, p.reference, p.created_by_user_id,
-     p.created_at, p.cancel_reason";
+     p.created_at, p.cancel_reason, p.cancel_requested_by_user_id, p.cancel_requested_at,
+     p.cancel_request_reason";
 
 async fn load(db: &worker::D1Database, id: &str) -> Result<PenaltyRow, ApiError> {
     bound(
@@ -299,10 +304,8 @@ pub async fn sign(mut req: Request, env: &Env) -> Result<Response, ApiError> {
     if amount <= 0 {
         return Err(ApiError::Validation("مبلغ الجزاء لازم يكون أكبر من صفر"));
     }
-    let Some(budget) = cap::budget_for(env, &db, &body.employee_id, &date, None).await? else {
-        return Err(ApiError::Validation("ملف الموظف مفيهوش أساسي"));
-    };
-    if amount > budget.available_piasters {
+    let month = month_of(&date).to_string();
+    if !cap::cap_allows(&db, amount, &body.employee_id, &month, None, None, &date).await? {
         return Err(ApiError::Validation("تم الوصول للحد الأقصى"));
     }
     let limit = int_setting_checked(env, "penalties.max_same_type_per_day").await?;
@@ -322,35 +325,33 @@ pub async fn sign(mut req: Request, env: &Env) -> Result<Response, ApiError> {
     let id = crate::parts::security::session::uuid_like()?;
     let reference = reference("PEN")?;
     let month = month_of(&date).to_string();
-    let limit_amount = budget.basic_piasters - budget.floor_piasters;
 
     let mut statements: Vec<Statement> = vec![(
-        "INSERT INTO penalties (id, employee_id, catalog_id, amount_piasters, work_date, reason, status,
-                                created_by_user_id, reference, ops_approval_status)
-         SELECT ?1, ?2, ?3, ?4, ?5, ?6, 'active', ?7, ?8, ?9
-          WHERE (SELECT count(*) FROM penalties
-                  WHERE employee_id = ?2 AND catalog_id = ?3 AND work_date = ?5) < ?10
-            AND (?4 + COALESCE((SELECT SUM(e.amount_piasters) FROM expenses e
-                                 WHERE e.employee_id = ?2 AND e.status = 'approved'
-                                   AND substr(e.work_date, 1, 7) = ?11), 0)
-                 + COALESCE((SELECT SUM(p.amount_piasters) FROM penalties p
-                                 WHERE p.employee_id = ?2 AND p.status = 'active'
-                                   AND p.ops_approval_status IN ('not_required','approved')
-                                   AND substr(p.work_date, 1, 7) = ?11), 0)) <= ?12",
-        vec![
-            text(&id),
-            text(&body.employee_id),
-            text(&body.catalog_id),
-            number(amount),
-            text(&date),
-            text(&reason),
-            text(&actor.id),
-            text(&reference),
-            text(ops_approval),
-            number(limit),
-            text(&month),
-            number(limit_amount),
-        ],
+        concat!(
+            "INSERT INTO penalties (id, employee_id, catalog_id, amount_piasters, work_date, reason, status,
+                                    created_by_user_id, reference, ops_approval_status)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, 'active', ?7, ?8, ?9
+              WHERE (SELECT count(*) FROM penalties
+                      WHERE employee_id = ?2 AND catalog_id = ?3 AND work_date = ?5) < ?10
+                AND ",
+            crate::cap_sql!(11)
+        ),
+        {
+            let mut values: Vec<wasm_bindgen::JsValue> = vec![
+                text(&id),
+                text(&body.employee_id),
+                text(&body.catalog_id),
+                number(amount),
+                text(&date),
+                text(&reason),
+                text(&actor.id),
+                text(&reference),
+                text(ops_approval),
+                number(limit),
+            ];
+            values.extend(cap::cap_values(amount, &body.employee_id, &month, None, None, &date));
+            values
+        },
     )];
     statements.push((
         "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
@@ -370,7 +371,7 @@ pub async fn sign(mut req: Request, env: &Env) -> Result<Response, ApiError> {
     ));
     if ops_approval == "pending" {
         statements.push(notify_roles(
-            "'ops'",
+            "ops",
             Some(&body.employee_id),
             "penalty_pending_approval",
             "جزاء مستني اعتمادك",
@@ -424,14 +425,33 @@ pub async fn approve(req: Request, env: &Env, id: &str) -> Result<Response, ApiE
         return Err(ApiError::Conflict("الجزاء ملغي"));
     }
     ensure_month_open(&db, &row.work_date).await?;
+    if cap::basic_salary(&db, &row.employee_id, &row.work_date).await?.is_none() {
+        return Err(ApiError::Validation("ملف الموظف مفيهوش أساسي"));
+    }
+    let month = month_of(&row.work_date).to_string();
 
-    let statements: Vec<Statement> = vec![
+    let mut statements: Vec<Statement> = vec![
         (
-            "UPDATE penalties
-                SET ops_approval_status = 'approved', ops_approved_by_user_id = ?1,
-                    ops_approved_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-              WHERE id = ?2 AND ops_approval_status = 'pending' AND status = 'active'",
-            vec![text(&actor.id), text(id)],
+            concat!(
+                "UPDATE penalties
+                    SET ops_approval_status = 'approved', ops_approved_by_user_id = ?1,
+                        ops_approved_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+                  WHERE id = ?2 AND ops_approval_status = 'pending' AND status = 'active'
+                    AND ",
+                crate::cap_sql!(3)
+            ),
+            {
+                let mut values: Vec<wasm_bindgen::JsValue> = vec![text(&actor.id), text(id)];
+                values.extend(cap::cap_values(
+                    row.amount_piasters,
+                    &row.employee_id,
+                    &month,
+                    None,
+                    Some(id),
+                    &row.work_date,
+                ));
+                values
+            },
         ),
         (
             "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
@@ -440,6 +460,17 @@ pub async fn approve(req: Request, env: &Env, id: &str) -> Result<Response, ApiE
         step_statement("penalty", id, "approved", "approved", Some(&actor), None)?,
         audit(&actor, "penalty.approved", "penalty", id, "pending", "approved"),
     ];
+    if let Some(user) = employee_user_id(&db, &row.employee_id).await? {
+        statements.push(notify_user(
+            &user,
+            Some(&row.employee_id),
+            "penalty_approved",
+            "جزاء اتعتمد",
+            "الجزاء اتعتمد وبيتخصم من مرتب الشهر",
+            serde_json::json!({ "penalty_id": id }),
+            &format!("penalty_approved:{id}"),
+        )?);
+    }
     run_batch_n(&db, statements)
         .await
         .map_err(|_| ApiError::Conflict("الجزاء اتحسم في نفس اللحظة"))?;
@@ -527,7 +558,7 @@ pub async fn cancel(mut req: Request, env: &Env, id: &str) -> Result<Response, A
             Vec::new(),
         ),
         notify_roles(
-            "'ops'",
+            "ops",
             Some(&row.employee_id),
             "penalty_cancel_requested",
             "طلب إلغاء جزاء",
@@ -582,4 +613,113 @@ pub async fn list(req: &Request, env: &Env) -> Result<Response, ApiError> {
         .results::<PenaltyRow>()
         .map_err(|_| ApiError::Internal("failed to read penalties"))?;
     http::json(&serde_json::json!({ "penalties": rows }), 200)
+}
+
+#[derive(Deserialize)]
+struct CancelRequestDecision {
+    decision: String,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+/// `POST /v1/penalties/:id/cancel-request` — قرار مدير التشغيل في طلب إلغاء المشرف.
+///
+/// الموافقة بتلغي الجزاء بسبب الطلب، والرفض بيصفّر الطلب (فالمشرف يقدر يطلب تاني بعدين).
+pub async fn decide_cancel_request(mut req: Request, env: &Env, id: &str) -> Result<Response, ApiError> {
+    let actor = crate::parts::security::routes::require(&req, env, "penalties.cancel").await?;
+    let body: CancelRequestDecision = req
+        .json()
+        .await
+        .map_err(|_| ApiError::Validation("بيانات القرار غير صحيحة"))?;
+    let db = db(env)?;
+    let row = load(&db, id).await?;
+    if row.cancel_requested_at.is_none() {
+        return Err(ApiError::Conflict("مفيش طلب إلغاء على الجزاء ده"));
+    }
+    if row.status != "active" {
+        return Err(ApiError::Conflict("الجزاء ملغي بالفعل"));
+    }
+    ensure_month_open(&db, &row.work_date).await?;
+    let requested_reason = row
+        .cancel_request_reason
+        .clone()
+        .unwrap_or_else(|| "طلب إلغاء من المشرف العام".to_string());
+    let reason = body
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .unwrap_or(requested_reason);
+
+    let mut statements: Vec<Statement>;
+    let status;
+    if body.decision == "approve" {
+        status = "cancelled";
+        statements = vec![
+            (
+                "UPDATE penalties
+                    SET status = 'cancelled', cancelled_by_user_id = ?1,
+                        cancelled_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'), cancel_reason = ?2,
+                        cancel_requested_at = NULL, cancel_requested_by_user_id = NULL,
+                        cancel_request_reason = NULL
+                  WHERE id = ?3 AND status = 'active' AND cancel_requested_at IS NOT NULL",
+                vec![text(&actor.id), text(&reason), text(id)],
+            ),
+            (
+                "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+                Vec::new(),
+            ),
+            step_statement("penalty", id, "cancelled", "cancelled", Some(&actor), Some(&reason))?,
+            audit(&actor, "penalty.cancel_request_approved", "penalty", id, "active", "cancelled"),
+        ];
+        if let Some(user) = employee_user_id(&db, &row.employee_id).await? {
+            statements.push(notify_user(
+                &user,
+                Some(&row.employee_id),
+                "penalty_cancelled",
+                "جزاء اتلغى",
+                &format!("سبب الإلغاء: {reason}"),
+                serde_json::json!({ "penalty_id": id }),
+                &format!("penalty_cancelled:{id}"),
+            )?);
+        }
+    } else if body.decision == "reject" {
+        status = "active";
+        statements = vec![
+            (
+                "UPDATE penalties
+                    SET cancel_requested_at = NULL, cancel_requested_by_user_id = NULL,
+                        cancel_request_reason = NULL
+                  WHERE id = ?1 AND status = 'active' AND cancel_requested_at IS NOT NULL",
+                vec![text(id)],
+            ),
+            (
+                "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+                Vec::new(),
+            ),
+            audit(&actor, "penalty.cancel_request_rejected", "penalty", id, "requested", "rejected"),
+        ];
+        if let Some(requester) = row.cancel_requested_by_user_id.as_deref() {
+            statements.push(notify_user(
+                requester,
+                Some(&row.employee_id),
+                "penalty_cancel_requested",
+                "طلب إلغاء الجزاء اترفض",
+                &format!("مدير التشغيل رفض طلب إلغاء الجزاء: {reason}"),
+                serde_json::json!({ "penalty_id": id }),
+                &format!("penalty_cancel_rejected:{id}"),
+            )?);
+        }
+    } else {
+        return Err(ApiError::Validation("القرار لازم يكون approve أو reject"));
+    }
+    run_batch_n(&db, statements)
+        .await
+        .map_err(|_| ApiError::Conflict("الطلب اتحسم في نفس اللحظة"))?;
+
+    http::json(
+        &serde_json::json!({ "id": id, "status": status, "cancel_request": body.decision }),
+        200,
+    )
 }

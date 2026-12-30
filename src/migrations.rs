@@ -66,4 +66,5 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: "0058_leave_approval_snapshot", sql: include_str!("../migrations/0058_leave_approval_snapshot.sql") },
     Migration { version: "0059_rule_limits", sql: include_str!("../migrations/0059_rule_limits.sql") },
     Migration { version: "0060_money_part5", sql: include_str!("../migrations/0060_money_part5.sql") },
+    Migration { version: "0061_money_cap_atomic", sql: include_str!("../migrations/0061_money_cap_atomic.sql") },
 ];

@@ -14,8 +14,8 @@ use crate::parts::security::routes::{authenticate, bound, permissions_of, run_ba
 
 use super::cap;
 use super::common::{
-    audit, db, employee_user_id, maybe, month_of, notify_roles, notify_user, number, reference,
-    step_statement, text, today_cairo, Statement,
+    audit, db, employee_user_id, ensure_month_open, maybe, month_of, notify_roles, notify_user,
+    number, reference, step_statement, text, today_cairo, Statement,
 };
 
 #[derive(Deserialize, serde::Serialize)]
@@ -68,6 +68,8 @@ struct TargetRow {
     work_date: String,
     status: String,
     amount_piasters: i64,
+    #[serde(default)]
+    ops_approval_status: Option<String>,
 }
 
 /// الحركة المعتمد اللي ينفع يتعترض عليها.
@@ -78,7 +80,7 @@ async fn load_target(
 ) -> Result<TargetRow, ApiError> {
     let sql = match target_type {
         "expense" => "SELECT employee_id, work_date, status, amount_piasters FROM expenses WHERE id = ?1",
-        "penalty" => "SELECT employee_id, work_date, status, amount_piasters FROM penalties WHERE id = ?1",
+        "penalty" => "SELECT employee_id, work_date, status, amount_piasters, ops_approval_status FROM penalties WHERE id = ?1",
         "bonus" => "SELECT employee_id, work_date, status, amount_piasters FROM bonuses WHERE id = ?1",
         "extra_shift" => "SELECT employee_id, work_date, status, price_piasters AS amount_piasters FROM extra_shifts WHERE id = ?1",
         _ => return Err(ApiError::Validation("نوع الحركة مش معروف")),
@@ -112,7 +114,12 @@ pub async fn create(mut req: Request, env: &Env) -> Result<Response, ApiError> {
     }
     let approved = match body.target_type.as_str() {
         "expense" | "extra_shift" => target.status == "approved",
-        "penalty" | "bonus" => target.status == "active",
+        // جزاء المشرف اللي لسه مستني اعتماد ops مش حركة معتمدة، فمايتعترضش عليه.
+        "penalty" => {
+            target.status == "active"
+                && !matches!(target.ops_approval_status.as_deref(), Some("pending") | Some("rejected"))
+        }
+        "bonus" => target.status == "active",
         _ => false,
     };
     if !approved {
@@ -141,7 +148,7 @@ pub async fn create(mut req: Request, env: &Env) -> Result<Response, ApiError> {
         step_statement("objection", &id, "requested", "open", Some(&actor), None)?,
         audit(&actor, "objection.created", "objection", &id, "none", &body.target_type),
         notify_roles(
-            "'ops'",
+            "ops",
             Some(&employee_id),
             "objection_created",
             "اعتراض جديد",
@@ -200,6 +207,7 @@ pub async fn decide(mut req: Request, env: &Env, id: &str) -> Result<Response, A
     }
     let reason = body.reason.as_deref().map(str::trim).filter(|value| !value.is_empty());
     let target = load_target(&db, &row.target_type, &row.target_id).await?;
+    ensure_month_open(&db, &target.work_date).await?;
 
     let (status, decision) = match body.decision.as_str() {
         "kept" => ("kept", "kept"),
@@ -227,33 +235,37 @@ pub async fn decide(mut req: Request, env: &Env, id: &str) -> Result<Response, A
             "extra_shift" => "extra_shifts",
             _ => return Err(ApiError::Validation("نوع الحركة مش معروف")),
         };
-        if table == "expenses" || table == "penalties" {
-            // تغيير المبلغ مايعديش سقف الشهر.
-            let Some(budget) = cap::budget_for(env, &db, &target.employee_id, &target.work_date, None).await? else {
-                return Err(ApiError::Validation("ملف الموظف مفيهوش أساسي"));
-            };
-            let limit = budget.basic_piasters - budget.floor_piasters;
-            let month = month_of(&target.work_date).to_string();
-            let penalties = cap::active_penalties(&db, &target.employee_id, &month).await?;
-            let other = if table == "expenses" {
-                cap::approved_expenses(&db, &target.employee_id, &month, Some(&row.target_id)).await?
-                    + penalties
-            } else {
-                // الجزاء نفسه بيتشال من الحساب وبعدها نضيف المبلغ الجديد.
-                cap::approved_expenses(&db, &target.employee_id, &month, None).await?
-                    + (penalties - target.amount_piasters).max(0)
-            };
-            if amount + other > limit {
-                return Err(ApiError::Validation("تم الوصول للحد الأقصى"));
-            }
-        }
+        // تغيير المبلغ بيتقيد بالسقف في نفس الجملة (مصاريف وجزاء)، ومفيش حساب سقف في Rust.
         let sql: &'static str = match row.target_type.as_str() {
-            "expense" => "UPDATE expenses SET amount_piasters = ?1 WHERE id = ?2 AND status = 'approved'",
-            "penalty" => "UPDATE penalties SET amount_piasters = ?1 WHERE id = ?2 AND status = 'active'",
+            "expense" => concat!(
+                "UPDATE expenses SET amount_piasters = ?1
+                  WHERE id = ?2 AND status = 'approved' AND ",
+                crate::cap_sql!(3)
+            ),
+            "penalty" => concat!(
+                "UPDATE penalties SET amount_piasters = ?1
+                  WHERE id = ?2 AND status = 'active' AND ",
+                crate::cap_sql!(3)
+            ),
             "bonus" => "UPDATE bonuses SET amount_piasters = ?1 WHERE id = ?2 AND status = 'active'",
             _ => "UPDATE extra_shifts SET price_piasters = ?1 WHERE id = ?2 AND status = 'approved'",
         };
-        statements.push((sql, vec![number(amount), text(&row.target_id)]));
+        let mut values: Vec<wasm_bindgen::JsValue> = vec![number(amount), text(&row.target_id)];
+        if row.target_type == "expense" || row.target_type == "penalty" {
+            if cap::basic_salary(&db, &target.employee_id, &target.work_date).await?.is_none() {
+                return Err(ApiError::Validation("ملف الموظف مفيهوش أساسي"));
+            }
+            let month = month_of(&target.work_date).to_string();
+            values.extend(cap::cap_values(
+                amount,
+                &target.employee_id,
+                &month,
+                Some(&row.target_id),
+                Some(&row.target_id),
+                &target.work_date,
+            ));
+        }
+        statements.push((sql, values));
         statements.push((
             "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
             Vec::new(),

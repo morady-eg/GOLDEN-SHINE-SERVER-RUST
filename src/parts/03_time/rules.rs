@@ -259,6 +259,26 @@ pub fn parse_utc(text: &str) -> Option<i64> {
     Some(super::cairo::days_from_civil(year, month, day) * 86_400 + hour * 3_600 + minute * 60 + second)
 }
 
+/// مبلغ خصم التأخير لدقايق محددة: الشريحة اللي التأخير واقع فيها بتغلب معدل الدقيقة،
+/// ولو مفيش شرائح بيبقى الدقايق × المعدل.
+pub fn late_amount(rules: &Rules, minutes: i64) -> i64 {
+    if minutes <= 0 || rules.late_deduction_enabled == 0 {
+        return 0;
+    }
+    if let Some(raw) = rules.late_deduction_tiers_json.as_deref() {
+        if let Ok(serde_json::Value::Array(tiers)) = serde_json::from_str::<serde_json::Value>(raw) {
+            for tier in tiers {
+                let up_to = tier.get("up_to_minutes").and_then(|value| value.as_i64()).unwrap_or(0);
+                let amount = tier.get("amount_piasters").and_then(|value| value.as_i64()).unwrap_or(0);
+                if minutes <= up_to {
+                    return amount;
+                }
+            }
+        }
+    }
+    minutes * rules.late_minute_rate_piasters
+}
+
 /// تطبيع شرائح التأخير: مصفوفة مرتبة تصاعديًا أو `None`.
 pub fn normalize_tiers(value: &serde_json::Value) -> Result<Option<String>, ApiError> {
     if value.is_null() {

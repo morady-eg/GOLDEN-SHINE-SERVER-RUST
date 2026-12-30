@@ -423,12 +423,16 @@ pub async fn check_in(mut req: Request, env: &Env) -> Result<Response, ApiError>
         "present"
     };
 
+    // خصم التأخير بيتحسب مرة واحدة وقت تحديد التأخير وبيتخزن على الصف، والسقف بيجمعه من
+    // القاعدة (مراجعة الجزء ٥ جولة ١: مفيش حساب سقف في Rust).
+    let late_deduction = crate::parts::time::rules::late_amount(&rules, late_minutes);
     let id = crate::parts::security::session::uuid_like()?;
     let mut statements: Vec<(&str, Vec<wasm_bindgen::JsValue>)> = vec![(
         "INSERT INTO attendance (id, employee_id, site_id, shift_id, work_date, check_in_at, captured_at,
                                  lat, lng, accuracy_m, distance_m, status, late_minutes,
-                                 counts_as_paid_day, review_status, review_reason, client_uuid, source)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+                                 counts_as_paid_day, review_status, review_reason, client_uuid, source,
+                                 late_deduction_piasters)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
         vec![
             wasm_bindgen::JsValue::from_str(&id),
             wasm_bindgen::JsValue::from_str(&employee_id),
@@ -454,6 +458,7 @@ pub async fn check_in(mut req: Request, env: &Env) -> Result<Response, ApiError>
                 None => wasm_bindgen::JsValue::NULL,
             },
             wasm_bindgen::JsValue::from_str(if body.offline { "offline" } else { "gps" }),
+            wasm_bindgen::JsValue::from_f64(late_deduction as f64),
         ],
     )];
 
@@ -802,11 +807,14 @@ pub async fn apply_review(
                 .or_else(|| row.shift_id.clone());
             // الوقت أو الوردية اتغيّروا: التأخير بيتحسب من جديد بنفس قواعد الموقع السارية.
             let late = recompute_late(db, row, shift.as_deref(), &check_in).await?;
+            let (late_rules, _) = crate::parts::time::rules::resolve_rules(db, row.site_id.as_deref()).await?;
+            let late_deduction = crate::parts::time::rules::late_amount(&late_rules, late);
             statements.push((
                 "UPDATE attendance
                     SET status = CASE WHEN ?7 > 0 THEN 'late' ELSE 'present' END,
                         review_status = 'edited', counts_as_paid_day = 1,
                         check_in_at = ?1, shift_id = ?2, late_minutes = ?7,
+                        late_deduction_piasters = ?8,
                         reviewed_by_user_id = ?3, reviewed_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
                         review_note = ?4, original_json = ?5
                   WHERE id = ?6 AND review_status = 'pending'",
@@ -821,6 +829,7 @@ pub async fn apply_review(
                     wasm_bindgen::JsValue::from_str(&original),
                     wasm_bindgen::JsValue::from_str(&row.id),
                     wasm_bindgen::JsValue::from_f64(late as f64),
+                    wasm_bindgen::JsValue::from_f64(late_deduction as f64),
                 ],
             ));
             // حارس مباشرة بعد تحديث البصمة: `changes()` = عدد الصفوف اللي الجملة اللي قبله

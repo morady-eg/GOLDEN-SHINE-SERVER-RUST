@@ -951,7 +951,11 @@ pub async fn set_salary(mut req: Request, env: &Env, id: &str) -> Result<Respons
     .await
     .map_err(|_| ApiError::Internal("failed to read salary history"))?
     .is_some();
-    let effective_from = if has_salary { next_month_first_day() } else { current_month_first_day() };
+    let effective_from = if has_salary {
+        next_month_first_day()
+    } else {
+        current_month_first_day()?
+    };
     let result = run_batch_n(
         &db,
         vec![
@@ -997,10 +1001,12 @@ pub async fn set_salary(mut req: Request, env: &Env, id: &str) -> Result<Respons
     )
 }
 
-/// أول يوم في الشهر الحالي (UTC) — بصيغة YYYY-MM-DD.
-fn current_month_first_day() -> String {
-    let now = crate::parts::security::session::now_iso();
-    format!("{}-{}-01", &now[0..4], &now[5..7])
+/// أول يوم في الشهر الحالي **بتوقيت القاهرة** — بصيغة YYYY-MM-DD.
+///
+/// التوقيت مهم: آخر ساعات الشهر في القاهرة بتوافق الشهر اللي بعده في UTC.
+fn current_month_first_day() -> Result<String, ApiError> {
+    let today = crate::parts::attendance::leaves::today_cairo()?;
+    Ok(format!("{}-01", &today[0..7]))
 }
 
 /// أول يوم في الشهر اللي بعد الشهر الحالي (UTC) — بصيغة YYYY-MM-DD.

@@ -189,7 +189,10 @@ pub fn notify_user(
     ))
 }
 
-/// إشعار لكل حسابات الأدوار المطلوبة (مدير التشغيل ونائب المدير العام مثلًا).
+/// إشعار لكل حسابات الأدوار المطلوبة.
+///
+/// الأدوار بتتحط في SQL كنص ثابت (`'ops'` أو `'ops','deputy'`) لأنها أسماء أدوار معروفة في
+/// الكود، مش قيمة جاية من العميل — ربطها كـ`?` كان بيرجّع صفر صفوف.
 pub fn notify_roles(
     roles: &str,
     employee_id: Option<&str>,
@@ -199,13 +202,24 @@ pub fn notify_roles(
     data: serde_json::Value,
     dedupe_prefix: &str,
 ) -> Result<Statement, ApiError> {
+    let sql: &'static str = match roles {
+        "ops,deputy" => {
+            "INSERT INTO notifications (id, user_id, employee_id, kind, title_ar, body_ar, data_json, dedupe_key)
+             SELECT lower(hex(randomblob(16))), u.id, ?1, ?2, ?3, ?4, ?5, ?6 || u.id
+               FROM users u JOIN roles r ON r.id = u.role_id
+              WHERE r.code IN ('ops','deputy') AND u.status = 'active'
+             ON CONFLICT(dedupe_key) DO NOTHING"
+        }
+        _ => {
+            "INSERT INTO notifications (id, user_id, employee_id, kind, title_ar, body_ar, data_json, dedupe_key)
+             SELECT lower(hex(randomblob(16))), u.id, ?1, ?2, ?3, ?4, ?5, ?6 || u.id
+               FROM users u JOIN roles r ON r.id = u.role_id
+              WHERE r.code = 'ops' AND u.status = 'active'
+             ON CONFLICT(dedupe_key) DO NOTHING"
+        }
+    };
     Ok((
-        "INSERT INTO notifications (id, user_id, employee_id, kind, title_ar, body_ar, data_json, dedupe_key)
-         SELECT lower(hex(randomblob(16))), u.id, ?1, ?2, ?3, ?4, ?5, ?6 || u.id
-           FROM users u JOIN roles r ON r.id = u.role_id
-          WHERE r.code IN (?7)
-            AND u.status = 'active'
-         ON CONFLICT(dedupe_key) DO NOTHING",
+        sql,
         vec![
             maybe(employee_id),
             text(kind),
@@ -213,7 +227,6 @@ pub fn notify_roles(
             text(body),
             text(&data.to_string()),
             text(dedupe_prefix),
-            text(roles),
         ],
     ))
 }

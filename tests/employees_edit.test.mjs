@@ -100,7 +100,8 @@ test("بند ٨: أول مرتب بيسري من أول الشهر الحالي�
   const body = await salary.json();
   assert.match(body.effective_from, /^\d{4}-\d{2}-01$/, `تاريخ سريان غلط: ${body.effective_from}`);
   // قرار ٣٠ ديسمبر ٢٠٢٦: أول مرتب ساري من أول الشهر الحالي.
-  const now = new Date();
+  // الشهر بتوقيت القاهرة (+٢ شتوي) — نفس توقيت السيرفر.
+  const now = new Date(Date.now() + 2 * 60 * 60 * 1000);
   const currentMonth = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}-01`;
   assert.equal(body.effective_from, currentMonth, `أول مرتب لازم يبدأ من الشهر الحالي: ${body.effective_from}`);
 

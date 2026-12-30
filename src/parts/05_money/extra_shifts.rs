@@ -216,7 +216,7 @@ pub async fn create(mut req: Request, env: &Env) -> Result<Response, ApiError> {
         }
     } else {
         statements.push(notify_roles(
-            "'ops'",
+            "ops",
             Some(&body.employee_id),
             "extra_shift_requested",
             "تطبيق مستني اعتمادك",
@@ -282,6 +282,15 @@ pub async fn approve(req: Request, env: &Env, id: &str) -> Result<Response, ApiE
             ),
             step_statement("extra_shift", id, "first_approved", "approved", Some(&actor), None)?,
             audit(&actor, "extra_shift.first_approved", "extra_shift", id, "pending", "first_approved"),
+            notify_roles(
+                "ops",
+                Some(&row.employee_id),
+                "extra_shift_requested",
+                "تطبيق مستني اعتمادك",
+                "المشرف العام وافق على تطبيق، ومستني اعتمادك",
+                serde_json::json!({ "extra_shift_id": id }),
+                &format!("extra_shift_first:{id}:"),
+            )?,
         ];
         run_batch_n(&db, statements)
             .await
@@ -481,6 +490,10 @@ pub async fn set_price(mut req: Request, env: &Env, id: &str) -> Result<Response
                     price_updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
               WHERE id = ?3",
             vec![number(body.price_piasters), text(&actor.id), text(id)],
+        ),
+        (
+            "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+            Vec::new(),
         ),
         audit(
             &actor,

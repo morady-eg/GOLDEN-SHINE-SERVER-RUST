@@ -125,10 +125,11 @@ pub async fn create(mut req: Request, env: &Env) -> Result<Response, ApiError> {
     ensure_month_open(&db, &date).await?;
 
     let daily_limit = int_setting_checked(env, "expenses.daily_limit").await?;
-    let Some(budget) = cap::budget_for(env, &db, &employee_id, &date, None).await? else {
+    if cap::basic_salary(&db, &employee_id, &date).await?.is_none() {
         return Err(ApiError::Validation("ملف الموظف مفيهوش أساسي — مينفعش يتسجل مصاريف"));
-    };
-    if body.amount_piasters > budget.available_piasters {
+    }
+    let month = month_of(&date).to_string();
+    if !cap::cap_allows(&db, body.amount_piasters, &employee_id, &month, None, None, &date).await? {
         return Err(ApiError::Validation("تم الوصول للحد الأقصى"));
     }
 
@@ -177,7 +178,7 @@ pub async fn create(mut req: Request, env: &Env) -> Result<Response, ApiError> {
             &format!("expense_requested:{id}"),
         )?),
         None => statements.push(notify_roles(
-            "'ops','deputy'",
+            "ops,deputy",
             Some(&employee_id),
             "expense_requested",
             "طلب مصاريف جديد",
@@ -198,7 +199,6 @@ pub async fn create(mut req: Request, env: &Env) -> Result<Response, ApiError> {
             "work_date": date,
             "status": "pending",
             "reference": reference,
-            "available_piasters": budget.available_piasters - body.amount_piasters,
         }),
         201,
     )
@@ -233,10 +233,11 @@ pub async fn edit(mut req: Request, env: &Env, id: &str) -> Result<Response, Api
         return Err(ApiError::Validation("المبلغ لازم يكون أكبر من صفر وأقل من ١٠٠ ألف جنيه"));
     }
     ensure_month_open(&db, &row.work_date).await?;
-    let Some(budget) = cap::budget_for(env, &db, &row.employee_id, &row.work_date, Some(id)).await? else {
+    if cap::basic_salary(&db, &row.employee_id, &row.work_date).await?.is_none() {
         return Err(ApiError::Validation("ملف الموظف مفيهوش أساسي"));
-    };
-    if body.amount_piasters > budget.available_piasters {
+    }
+    let month = month_of(&row.work_date).to_string();
+    if !cap::cap_allows(&db, body.amount_piasters, &row.employee_id, &month, Some(id), None, &row.work_date).await? {
         return Err(ApiError::Validation("تم الوصول للحد الأقصى"));
     }
 
@@ -304,6 +305,7 @@ pub async fn approve(req: Request, env: &Env, id: &str) -> Result<Response, ApiE
         if row.status != "pending" {
             return Err(ApiError::Conflict("الطلب مستني اعتماد مدير التشغيل"));
         }
+        ensure_month_open(&db, &row.work_date).await?;
         let mut statements: Vec<Statement> = vec![
             (
                 "UPDATE expenses
@@ -319,7 +321,7 @@ pub async fn approve(req: Request, env: &Env, id: &str) -> Result<Response, ApiE
             step_statement("expense", id, "first_approved", "approved", Some(&actor), None)?,
             audit(&actor, "expense.first_approved", "expense", id, "pending", "first_approved"),
             notify_roles(
-                "'ops'",
+                "ops",
                 Some(&row.employee_id),
                 "expense_first_approved",
                 "طلب مصاريف جاهز للاعتماد",
@@ -354,34 +356,34 @@ pub async fn approve(req: Request, env: &Env, id: &str) -> Result<Response, ApiE
         );
     }
 
-    // اعتماد نهائي: نفس شرط الحد بيتنفذ جوه المعاملة.
+    // اعتماد نهائي: شرط السقف الموحّد (مصاريف + جزاءات معتمدة + تأخير) جوه نفس الجملة.
     ensure_month_open(&db, &row.work_date).await?;
-    let Some(budget) = cap::budget_for(env, &db, &row.employee_id, &row.work_date, Some(id)).await? else {
+    if cap::basic_salary(&db, &row.employee_id, &row.work_date).await?.is_none() {
         return Err(ApiError::Validation("ملف الموظف مفيهوش أساسي"));
-    };
-    let limit = budget.basic_piasters - budget.floor_piasters;
+    }
     let month = month_of(&row.work_date).to_string();
     let mut statements: Vec<Statement> = vec![
         (
-            "UPDATE expenses
-                SET status = 'approved', approved_by_user_id = ?1,
-                    approved_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'), reject_reason = NULL
-              WHERE id = ?2 AND status IN ('pending','first_approved')
-                AND (?3 + COALESCE((SELECT SUM(e.amount_piasters) FROM expenses e
-                                     WHERE e.employee_id = ?4 AND e.status = 'approved'
-                                       AND substr(e.work_date, 1, 7) = ?5 AND e.id <> ?2), 0)
-                     + COALESCE((SELECT SUM(p.amount_piasters) FROM penalties p
-                                     WHERE p.employee_id = ?4 AND p.status = 'active'
-                                       AND p.ops_approval_status IN ('not_required','approved')
-                                       AND substr(p.work_date, 1, 7) = ?5), 0)) <= ?6",
-            vec![
-                text(&actor.id),
-                text(id),
-                number(row.amount_piasters),
-                text(&row.employee_id),
-                text(&month),
-                number(limit),
-            ],
+            concat!(
+                "UPDATE expenses
+                    SET status = 'approved', approved_by_user_id = ?1,
+                        approved_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'), reject_reason = NULL
+                  WHERE id = ?2 AND status IN ('pending','first_approved')
+                    AND ",
+                crate::cap_sql!(3)
+            ),
+            {
+                let mut values: Vec<wasm_bindgen::JsValue> = vec![text(&actor.id), text(id)];
+                values.extend(cap::cap_values(
+                    row.amount_piasters,
+                    &row.employee_id,
+                    &month,
+                    Some(id),
+                    None,
+                    &row.work_date,
+                ));
+                values
+            },
         ),
         (
             "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
@@ -410,7 +412,6 @@ pub async fn approve(req: Request, env: &Env, id: &str) -> Result<Response, ApiE
             "id": id,
             "status": "approved",
             "reference": row.reference,
-            "available_piasters": limit - budget.other_deductions_piasters - row.amount_piasters,
         }),
         200,
     )

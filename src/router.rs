@@ -309,7 +309,7 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         "/v1/penalty-catalog" => &["GET", "POST"],
         _ if money_action(&path, "/v1/expenses/", &["approve", "reject", "cancel"]).is_some() => &["POST"],
         _ if money_action(&path, "/v1/extra-shifts/", &["approve", "reject", "cancel", "price"]).is_some() => &["POST"],
-        _ if money_action(&path, "/v1/penalties/", &["approve", "cancel"]).is_some() => &["POST"],
+        _ if money_action(&path, "/v1/penalties/", &["approve", "cancel", "cancel-request"]).is_some() => &["POST"],
         _ if money_action(&path, "/v1/bonuses/", &["cancel"]).is_some() => &["POST"],
         _ if money_action(&path, "/v1/objections/", &["decide"]).is_some() => &["POST"],
         _ if money_id(&path, "/v1/expenses/").is_some() => &["PATCH"],
@@ -466,11 +466,12 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
             "GET" => crate::parts::money::penalties::list(&req, env).await,
             _ => crate::parts::money::penalties::sign(req, env).await,
         },
-        _ if money_action(&path, "/v1/penalties/", &["approve", "cancel"]).is_some() => {
-            let (action, id) = money_action(&path, "/v1/penalties/", &["approve", "cancel"]).unwrap_or_default();
+        _ if money_action(&path, "/v1/penalties/", &["approve", "cancel", "cancel-request"]).is_some() => {
+            let (action, id) = money_action(&path, "/v1/penalties/", &["approve", "cancel", "cancel-request"]).unwrap_or_default();
             match action {
                 "approve" => crate::parts::money::penalties::approve(req, env, &id).await,
-                _ => crate::parts::money::penalties::cancel(req, env, &id).await,
+                "cancel" => crate::parts::money::penalties::cancel(req, env, &id).await,
+                _ => crate::parts::money::penalties::decide_cancel_request(req, env, &id).await,
             }
         }
         "/v1/bonuses" => match method {

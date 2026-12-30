@@ -23,6 +23,11 @@ async function opsToken() {
   return (await res.json()).token;
 }
 
+// أرقام فريدة لكل تشغيل: الاختبارات ما تعتمدش على إن القاعدة فاضية ولا على ترتيب التشغيل.
+const SEED = String(Math.floor(Math.random() * 9000) + 1000);
+const uniqueMobile = (index) => `010${SEED}${String(index).padStart(4, "0")}`;
+const uniqueNationalId = (index) => `2900101${SEED.slice(0, 3)}${String(index).padStart(4, "0")}`;
+
 const fixture = async () => JSON.parse(await readFile(new URL("./fixtures/employees-import.json", import.meta.url), "utf8"));
 
 test("بند ١٣: فحص جاف بيرجّع كل الصفوف صالحة من غير أي كتابة", async () => {
@@ -114,16 +119,13 @@ test("بند ١٤: استيراد ٥٠٠ صف — كل الأكواد مختلف
   const token = await opsToken();
   const payload = await fixture();
   const template = payload.rows[0];
-  const rows = Array.from({ length: 500 }, (_, index) => {
-    const serial = String(7000 + index);
-    return {
-      ...template,
-      name_ar: `موظف استيراد ${serial}`,
-      mobile: `0100006${serial}`,
-      national_id: `2900101999${serial}`,
-      hired_at: "2026-12-01",
-    };
-  });
+  const rows = Array.from({ length: 500 }, (_, index) => ({
+    ...template,
+    name_ar: `موظف استيراد ${SEED}-${7000 + index}`,
+    mobile: uniqueMobile(index),
+    national_id: uniqueNationalId(index),
+    hired_at: "2026-12-01",
+  }));
   const res = await post("/v1/employees/import", { rows }, { authorization: `Bearer ${token}` });
   const body = await res.json();
   assert.equal(res.status, 201, `استيراد ٥٠٠ صف فشل: ${res.status} ${JSON.stringify(body).slice(0, 300)}`);

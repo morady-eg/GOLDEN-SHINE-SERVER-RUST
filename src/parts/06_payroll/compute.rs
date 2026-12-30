@@ -444,6 +444,49 @@ pub async fn compute_month(
     // ٧) التجميد (الجزء ٧): في نفس المعاملة — الكشوف تبقى لقطة، والشهر يستنى الاعتماد،
     // والمجاميع تتسجل في `totals_json`.
     if let Some(freeze) = freeze {
+        // حارس الحالة: لو الشهر اتقفل/اتغيّر بين القراءة والمعاملة، الصف ده بيكسر الـCHECK
+        // فالمعاملة كلها بترجع (والـroute بيحوّلها ٤٠٩).
+        owned.push((
+            "INSERT INTO payroll_months (month, status)
+             SELECT ?1, 'stale_close'
+              WHERE EXISTS (SELECT 1 FROM payroll_months WHERE month = ?1 AND status <> 'open')"
+                .to_string(),
+            vec![text(month)],
+        ));
+        // حارس المعلقات جوه المعاملة: أي معلّق جديد بين القراءة والقفل بيوقف القفل.
+        owned.push((
+            "INSERT INTO payroll_months (month, status)
+             SELECT ?1, 'blockers_present'
+              WHERE EXISTS (SELECT 1 FROM attendance a
+                             WHERE a.work_date BETWEEN ?2 AND ?3 AND a.review_status = 'pending')
+                 OR EXISTS (SELECT 1 FROM expenses x
+                             WHERE x.work_date BETWEEN ?2 AND ?3 AND x.status IN ('pending','first_approved'))
+                 OR EXISTS (SELECT 1 FROM penalties x
+                             WHERE x.work_date BETWEEN ?2 AND ?3 AND x.status = 'active'
+                               AND x.ops_approval_status = 'pending')
+                 OR EXISTS (SELECT 1 FROM extra_shifts x
+                             WHERE x.work_date BETWEEN ?2 AND ?3 AND x.status IN ('pending','first_approved'))
+                 OR EXISTS (SELECT 1 FROM rest_day_requests r
+                             WHERE substr(r.effective_from, 1, 7) = substr(?2, 1, 7)
+                               AND r.status = 'pending')
+                 OR EXISTS (SELECT 1 FROM approval_requests r
+                             WHERE r.status = 'pending' AND substr(r.created_at, 1, 7) = substr(?2, 1, 7))
+                 OR EXISTS (SELECT 1 FROM employees e
+                             WHERE NOT EXISTS (SELECT 1 FROM employee_salaries s
+                                                WHERE s.employee_id = e.id AND s.effective_from <= ?3)
+                               AND (EXISTS (SELECT 1 FROM attendance a
+                                             WHERE a.employee_id = e.id AND a.work_date BETWEEN ?2 AND ?3)
+                                 OR EXISTS (SELECT 1 FROM expenses x
+                                             WHERE x.employee_id = e.id AND x.work_date BETWEEN ?2 AND ?3)
+                                 OR EXISTS (SELECT 1 FROM penalties x
+                                             WHERE x.employee_id = e.id AND x.work_date BETWEEN ?2 AND ?3)
+                                 OR EXISTS (SELECT 1 FROM bonuses x
+                                             WHERE x.employee_id = e.id AND x.work_date BETWEEN ?2 AND ?3)
+                                 OR EXISTS (SELECT 1 FROM extra_shifts x
+                                             WHERE x.employee_id = e.id AND x.work_date BETWEEN ?2 AND ?3)))"
+                .to_string(),
+            vec![text(month), text(&first), text(&last)],
+        ));
         owned.push((
             "UPDATE payslips SET is_final = 1 WHERE month = ?1 AND is_final = 0".to_string(),
             vec![text(month)],
@@ -492,10 +535,11 @@ pub async fn compute_month(
         .await
         .map_err(|_| ApiError::Internal("failed to compute the month payroll"))?;
 
+    let frozen = freeze.is_some();
     let row = bound(
         &db,
-        "SELECT count(*) AS c FROM payslips WHERE month = ?1 AND is_final = 0",
-        &[text(month)],
+        "SELECT count(*) AS c FROM payslips WHERE month = ?1 AND is_final = ?2",
+        &[text(month), number(if frozen { 1 } else { 0 })],
     )?
     .first::<CountRow>(None)
     .await

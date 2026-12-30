@@ -60,6 +60,106 @@ pub(crate) fn fault(_req: &Request, _cfg: &Config, _name: &str) -> Result<bool, 
     Ok(false)
 }
 
+/// حاجز تزامن حتمي (بناء الاختبار بس).
+///
+/// بيوقف الطلب عند نقطة محددة لحد ما عدد الطلبات المطلوب يوصل، وبعدها (لو اتطلب إشارة
+/// انطلاق) لحد ما الاختبار يكتب صف `go`. الهيدرز: `x-fault: <اسم النقطة>`, `x-barrier`,
+/// `x-barrier-tag`, واختياري `x-barrier-count` و`x-barrier-go`. الجدول `_test_barrier`
+/// بيعمله الاختبار؛ مفيش أي أثر في الإنتاج ولا في الترحيلات.
+#[cfg(feature = "fault-injection")]
+pub(crate) async fn barrier(
+    req: &Request,
+    env: &Env,
+    db: &worker::D1Database,
+    name: &str,
+) -> Result<(), ApiError> {
+    let cfg = Config::from_env(env);
+    if !fault(req, &cfg, name)? {
+        return Ok(());
+    }
+    let header = |name: &str| -> Option<String> {
+        req.headers()
+            .get(name)
+            .ok()
+            .flatten()
+            .filter(|value| !value.is_empty())
+    };
+    let (Some(key), Some(tag)) = (header("x-barrier"), header("x-barrier-tag")) else {
+        return Ok(());
+    };
+    let wanted: i64 = header("x-barrier-count")
+        .and_then(|value| value.parse::<i64>().ok())
+        .unwrap_or(2)
+        .max(1);
+    let wait_for_go = header("x-barrier-go").is_some();
+    run_batch_n(
+        db,
+        vec![(
+            "INSERT OR IGNORE INTO _test_barrier (key, tag) VALUES (?1, ?2)",
+            vec![
+                wasm_bindgen::JsValue::from_str(&key),
+                wasm_bindgen::JsValue::from_str(&tag),
+            ],
+        )],
+    )
+    .await
+    .map_err(|_| ApiError::Internal("test barrier is missing"))?;
+    #[derive(Deserialize)]
+    struct CountRow {
+        c: i64,
+    }
+    let read = |sql: &'static str| -> Result<worker::D1PreparedStatement, ApiError> {
+        db.prepare(sql)
+            .bind(&[wasm_bindgen::JsValue::from_str(&key)])
+            .map_err(|_| ApiError::Internal("failed to bind barrier query"))
+    };
+    let mut arrived = 0i64;
+    let mut released = false;
+    for _ in 0..400 {
+        arrived = read(
+            "SELECT count(*) AS c FROM _test_barrier WHERE key = ?1 AND tag NOT LIKE 'go:%'",
+        )?
+        .first::<CountRow>(None)
+        .await
+        .map_err(|_| ApiError::Internal("failed to read test barrier"))?
+        .map(|row| row.c)
+        .unwrap_or(0);
+        if arrived >= wanted {
+            if !wait_for_go {
+                released = true;
+                break;
+            }
+            let go = read("SELECT count(*) AS c FROM _test_barrier WHERE key = ?1 AND tag = 'go:' || ?1")?
+                .first::<CountRow>(None)
+                .await
+                .map_err(|_| ApiError::Internal("failed to read test barrier go"))?
+                .map(|row| row.c)
+                .unwrap_or(0);
+            if go > 0 {
+                released = true;
+                break;
+            }
+        }
+        worker::Delay::from(std::time::Duration::from_millis(50)).await;
+    }
+    if !released {
+        return Err(ApiError::Internal(
+            "test barrier timed out: الطلبات ما وصلتش نقطة الوقفة",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(feature = "fault-injection"))]
+pub(crate) async fn barrier(
+    _req: &Request,
+    _env: &Env,
+    _db: &worker::D1Database,
+    _name: &str,
+) -> Result<(), ApiError> {
+    Ok(())
+}
+
 /// الأسماء المسموحة في `x-fault`. أي اسم تاني بيترفض.
 const FAULT_NAMES: &[&str] = &[
     "attempts",
@@ -77,6 +177,8 @@ const FAULT_NAMES: &[&str] = &[
     "approval_tx",
     "review_pause",
     "cap_pause",
+    "close_pause",
+    "approve_pause",
 ];
 
 /// طول كلمة المرور الأدنى: من الإعدادات بس. القيمة الناقصة أو الخارجة عن حدودها

@@ -272,13 +272,22 @@ async fn blockers(
               GROUP BY r.target_employee_id",
         ),
         (
+            // نفس شرط إنشاء الكشف بالظبط: أي موظف هيطلع له كشف (حضور أو حركة مالية) وأساسيه
+            // فاضي — مش بس النشطين ومش بس اللي ليهم حضور.
             "no_basic_salary",
             "SELECT e.name_ar AS name FROM employees e
-              WHERE e.status = 'active'
-                AND NOT EXISTS (SELECT 1 FROM employee_salaries s
+              WHERE NOT EXISTS (SELECT 1 FROM employee_salaries s
                                  WHERE s.employee_id = e.id AND s.effective_from <= ?2)
-                AND EXISTS (SELECT 1 FROM attendance a
-                             WHERE a.employee_id = e.id AND a.work_date BETWEEN ?1 AND ?2)
+                AND (EXISTS (SELECT 1 FROM attendance a
+                              WHERE a.employee_id = e.id AND a.work_date BETWEEN ?1 AND ?2)
+                  OR EXISTS (SELECT 1 FROM expenses x
+                              WHERE x.employee_id = e.id AND x.work_date BETWEEN ?1 AND ?2)
+                  OR EXISTS (SELECT 1 FROM penalties x
+                              WHERE x.employee_id = e.id AND x.work_date BETWEEN ?1 AND ?2)
+                  OR EXISTS (SELECT 1 FROM bonuses x
+                              WHERE x.employee_id = e.id AND x.work_date BETWEEN ?1 AND ?2)
+                  OR EXISTS (SELECT 1 FROM extra_shifts x
+                              WHERE x.employee_id = e.id AND x.work_date BETWEEN ?1 AND ?2))
               GROUP BY e.id",
         ),
     ];
@@ -362,11 +371,28 @@ pub async fn close_month(mut req: Request, env: &Env, month: &str) -> Result<Res
     if !blockers(&db, month).await?.is_empty() {
         return Err(ApiError::Conflict("فيه معلقات بتمنع قفل الشهر"));
     }
+    // حاجز الاختبار: بيوقف الطلب بعد الفحص المسبق وقبل معاملة القفل.
+    #[cfg(feature = "fault-injection")]
+    crate::parts::security::routes::barrier(&req, env, &db, "close_pause").await?;
     let freeze = compute::Freeze {
         actor_id: actor.id.clone(),
         note: body.note.clone(),
     };
-    let count = compute::compute_month(env, month, Some(&freeze)).await?;
+    let count = match compute::compute_month(env, month, Some(&freeze)).await {
+        Ok(count) => count,
+        Err(error) => {
+            // حُرّاس المعاملة بيرجعوا فشل عام؛ بنحوّله لـ٤٠٩ لو السبب إن الشهر اتغيّر أو
+            // ظهر معلّق بين القراءة والقفل.
+            let status_now = month_status(&db, month).await.unwrap_or_default();
+            if status_now != "open" {
+                return Err(ApiError::Conflict("الشهر اتغيّر قبل القفل — أعد المحاولة"));
+            }
+            if !blockers(&db, month).await.unwrap_or_default().is_empty() {
+                return Err(ApiError::Conflict("ظهر معلّق قبل القفل — أعد المحاولة"));
+            }
+            return Err(error);
+        }
+    };
     http::json(
         &serde_json::json!({ "month": month, "payslips": count, "status": "awaiting_approval" }),
         200,
@@ -386,7 +412,10 @@ pub async fn approve_month(mut req: Request, env: &Env, month: &str) -> Result<R
     if month_status(&db, month).await? != "awaiting_approval" {
         return Err(ApiError::Conflict("الشهر مش مستني اعتماد"));
     }
-    run_batch_n(
+    // حاجز الاختبار: الطلبين بيعدّوا فحص الحالة الأولي قبل ما أي واحد ينفّذ الاعتماد.
+    #[cfg(feature = "fault-injection")]
+    crate::parts::security::routes::barrier(&req, env, &db, "approve_pause").await?;
+    let result = run_batch_n(
         &db,
         vec![
             (
@@ -395,6 +424,11 @@ pub async fn approve_month(mut req: Request, env: &Env, month: &str) -> Result<R
                         approved_by_user_id = ?2, approval_note = ?3
                   WHERE month = ?1 AND status = 'awaiting_approval'",
                 vec![text(month), text(&actor.id), text(body.note.as_deref().unwrap_or(""))],
+            ),
+            // حارس: صفر صفوف في الـUPDATE = طلب تاني اعتمد قبله — المعاملة ترجع (٤٠٩).
+            (
+                "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+                Vec::new(),
             ),
             (
                 "INSERT INTO audit_log (actor_user_id, actor_role, action, entity_type, entity_id, new_value)
@@ -409,7 +443,14 @@ pub async fn approve_month(mut req: Request, env: &Env, month: &str) -> Result<R
         ],
     )
     .await
-    .map_err(|_| ApiError::Internal("failed to approve the month"))?;
+    .map_err(|_| ApiError::Internal("failed to approve the month"));
+    if let Err(error) = result {
+        // حارس «صفر صفوف» = اعتماد تاني متزامن؛ بنرجّع ٤٠٩ بدل ٥٠٠.
+        if month_status(&db, month).await.unwrap_or_default() != "awaiting_approval" {
+            return Err(ApiError::Conflict("الشهر اتعمد قبل كده"));
+        }
+        return Err(error);
+    }
     http::json(&serde_json::json!({ "month": month, "status": "approved" }), 200)
 }
 

@@ -668,7 +668,13 @@ mkdir -p docs/review
   echo "- **SHA الكود المختبر:** \`$local_head\`"
   echo "- **وقت التشغيل:** $(date -Iseconds)"
   echo "- **أمر التشغيل:** \`bash scripts/test-all.sh\`"
-  echo "- الحالة: شجرة نضيفة، و\`main\` على GitHub مطابق للـHEAD المحلي وقت التشغيل."
+  echo "- الشجرة: نضيفة وقت التشغيل."
+  echo "- \`main\` على GitHub = \`${remote_head:-غير متاح}\`، والـHEAD المحلي = \`$local_head\`."
+  if [ "$local_head" = "$remote_head" ]; then
+    echo "- الـHEAD مطابق لـ\`main\` على GitHub."
+  else
+    echo "- الـHEAD **مش** مطابق لـ\`main\`: التشغيل على فرع، ومطابقة الريموت اتخطّت (\`SKIP_REMOTE_MATCH=${SKIP_REMOTE_MATCH:-0}\`)."
+  fi
   echo "- السيرفر: wrangler dev محلي، قاعدة D1 محلية فاضية لكل مرحلة"
   echo
   echo "| المجموعة | نجح | فشل |"

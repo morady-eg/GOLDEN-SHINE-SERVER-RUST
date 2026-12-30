@@ -142,6 +142,8 @@ test("القفل: ممنوع في الشهر الحالي، وبينجح في ش
 
   const close = await post(`/v1/payroll/months/${MONTH}/close`, { note: "قفل تجريبي" }, headers);
   assert.equal(close.status, 200, `القفل فشل: ${close.status} ${await close.clone().text()}`);
+  const closeBody = await close.clone().json();
+  assert.ok(closeBody.payslips > 0, `رد القفل لازم يقول عدد الكشوف المتجمدة: ${JSON.stringify(closeBody)}`);
   const state = readState(sql(`SELECT status, totals_json, closed_by_user_id FROM payroll_months WHERE month = '${MONTH}'`));
   assert.equal(state.status, "awaiting_approval", `الحالة بعد القفل: ${JSON.stringify(state)}`);
   assert.ok(state.totals_json && state.totals_json.includes("net_piasters"), `المجاميع متسجلة: ${JSON.stringify(state)}`);
@@ -272,3 +274,143 @@ async function catalogId(headers, tag) {
   assert.ok(catalog.id, `بند الجزاء ما اتخلقش: ${JSON.stringify(catalog)}`);
   return catalog.id;
 }
+
+test("موظف هيطلع له كشف من غير أساسي = معلّق بالاسم (نفس شرط إنشاء الكشوف)", async () => {
+  await opsSession();
+  const headers = await ops();
+  // (أ) موظف **موقوف** ليه مكافأة في الشهر ومن غير أساسي.
+  const suspended = await makeEmployee(41, 300000);
+  sql(`DELETE FROM employee_salaries WHERE employee_id = '${suspended.id}'`);
+  sql(`UPDATE employees SET status = 'suspended' WHERE id = '${suspended.id}'`);
+  sql(`INSERT INTO bonuses (id, employee_id, amount_piasters, reason, work_date, status, reference)
+       VALUES ('bon-p7-${RUN}', '${suspended.id}', 5000, 'مكافأة', '${MONTH}-09', 'active', 'BON-P7-${RUN}')`);
+  // (ب) موظف نشط من غير حضور وليه مصروف ومن غير أساسي.
+  const active = await makeEmployee(42, 300000);
+  sql(`DELETE FROM employee_salaries WHERE employee_id = '${active.id}'`);
+  sql(`INSERT INTO expenses (id, employee_id, amount_piasters, description, work_date, status, reference)
+       VALUES ('exp-p7b-${RUN}', '${active.id}', 7000, 'مصروف', '${MONTH}-10', 'approved', 'EXP-P7B-${RUN}')`);
+
+  // (ج) موظف نشط من غير أساسي **ومن غير أي حركة** — مالوش كشف أصلًا، فما يظهرش في المعلقات.
+  const idle = await makeEmployee(43, 300000);
+  sql(`DELETE FROM employee_salaries WHERE employee_id = '${idle.id}'`);
+
+  const readiness = await (await get(`/v1/payroll/months/${MONTH}/readiness`, headers)).json();
+  const names = readiness.blockers.no_basic_salary?.names ?? [];
+  assert.equal(readiness.ready, false, `لازم تكون غير جاهزة: ${JSON.stringify(readiness)}`);
+  assert.ok(names.some((name) => name.includes(`قفل 41-${RUN}`)), `الموقوف لازم يظهر: ${JSON.stringify(names)}`);
+  assert.ok(names.some((name) => name.includes(`قفل 42-${RUN}`)), `النشط من غير حضور لازم يظهر: ${JSON.stringify(names)}`);
+  assert.ok(!names.some((name) => name.includes(`قفل 43-${RUN}`)), `اللي بلا أساسي وبلا حركة ما يظهرش: ${JSON.stringify(names)}`);
+});
+
+test("اعتمادان متزامنان: واحد ٢٠٠ والتاني ٤٠٩ وسط تدقيق واحد", async () => {
+  await opsSession();
+  const headers = await ops();
+  const worker = await makeEmployee(51, 300000);
+  sql(`UPDATE employee_salaries SET effective_from = '${MONTH}-01' WHERE employee_id = '${worker.id}'`);
+  seedAttendance(worker.id, MONTH, 4);
+  // نرجّع الشهر مفتوح (الاختبار اللي قبله سابه مقفول) ونشيل معلقات الاختبار اللي قبله.
+  sql(`DELETE FROM payroll_months WHERE month = '${MONTH}'`);
+  sql(`UPDATE payslips SET is_final = 0 WHERE month = '${MONTH}'`);
+  sql(`UPDATE attendance SET review_status = 'auto' WHERE review_status = 'pending'`);
+  sql(`DELETE FROM bonuses WHERE reference = 'BON-P7-${RUN}'`);
+  sql(`DELETE FROM expenses WHERE reference = 'EXP-P7B-${RUN}'`);
+  sql(`UPDATE employees SET status = 'active' WHERE id IN ('${worker.id}')`);
+
+  const closed = await post(`/v1/payroll/months/${MONTH}/close`, {}, headers);
+  assert.equal(closed.status, 200, `القفل فشل: ${closed.status} ${await closed.clone().text()}`);
+
+  const auditSql = `SELECT count(*) AS c FROM audit_log
+                    WHERE action = 'payroll.month_approved' AND entity_id = '${MONTH}'`;
+  const auditsBefore = one(sql(auditSql));
+  sql(`CREATE TABLE IF NOT EXISTS _test_barrier (key TEXT NOT NULL, tag TEXT PRIMARY KEY, at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))`);
+  // حاجز: الطلبين بيعدّوا فحص الحالة الأولي (awaiting_approval) قبل ما أي واحد ينفّذ الاعتماد.
+  const barrier = `approve-${RUN}-${Date.now()}`;
+  const paused = (tag) => ({ ...headers, "x-fault": "approve_pause", "x-barrier": barrier, "x-barrier-tag": tag });
+  const [first, second] = await Promise.all([
+    post(`/v1/payroll/months/${MONTH}/approve`, {}, paused(`a-${barrier}`)),
+    post(`/v1/payroll/months/${MONTH}/approve`, {}, paused(`b-${barrier}`)),
+  ]);
+  assert.equal(one(sql(`SELECT count(*) AS c FROM _test_barrier WHERE key = '${barrier}'`)), 2,
+    "الطلبين ما وصلوش الحاجز — يعني واحد منهم ما عدّاش الفحص الأولي");
+  const codes = [first.status, second.status].sort();
+  assert.deepEqual(codes, [200, 409], `اعتمادين متزامنين: ${codes}`);
+  const audits = one(sql(auditSql)) - auditsBefore;
+  assert.equal(audits, 1, `سطر تدقيق واحد بس للاعتمادين: ${audits}`);
+});
+
+const resetMonth = () => {
+  sql(`DELETE FROM payroll_months WHERE month = '${MONTH}'`);
+  sql(`UPDATE payslips SET is_final = 0 WHERE month = '${MONTH}'`);
+  sql(`UPDATE attendance SET review_status = 'auto' WHERE review_status = 'pending'`);
+  sql(`DELETE FROM bonuses WHERE reference = 'BON-P7-${RUN}'`);
+  sql(`DELETE FROM expenses WHERE reference IN ('EXP-P7B-${RUN}', 'EXP-P7R-${RUN}')`);
+  sql(`DELETE FROM approval_requests WHERE status = 'pending'`);
+  sql(`CREATE TABLE IF NOT EXISTS _test_barrier (key TEXT NOT NULL, tag TEXT PRIMARY KEY, at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))`);
+};
+
+const waitForBarrier = async (key, wanted) => {
+  const count = () => one(sql(`SELECT count(*) AS c FROM _test_barrier WHERE key = '${key}' AND tag NOT LIKE 'go:%'`));
+  for (let i = 0; i < 120 && count() < wanted; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  return count();
+};
+
+test("قفل بحاجز: معلّق بيظهر أثناء السباق = ٤٠٩ ومفيش تجميد جزئي", async () => {
+  await opsSession();
+  const headers = await ops();
+  resetMonth();
+  const worker = await makeEmployee(61, 300000);
+  sql(`UPDATE employee_salaries SET effective_from = '${MONTH}-01' WHERE employee_id = '${worker.id}'`);
+  seedAttendance(worker.id, MONTH, 3);
+  const ready = await (await get(`/v1/payroll/months/${MONTH}/readiness`, headers)).json();
+  assert.equal(ready.ready, true, `لازم الشهر يكون جاهز قبل السباق: ${JSON.stringify(ready)}`);
+
+  const key = `close-blocker-${RUN}-${Date.now()}`;
+  const paused = (tag) => ({
+    ...headers, "x-fault": "close_pause", "x-barrier": key, "x-barrier-tag": tag,
+    "x-barrier-count": "2", "x-barrier-go": "1",
+  });
+  const first = post(`/v1/payroll/months/${MONTH}/close`, {}, paused(`a-${key}`));
+  const second = post(`/v1/payroll/months/${MONTH}/close`, {}, paused(`b-${key}`));
+  const arrived = await waitForBarrier(key, 2);
+  assert.equal(arrived, 2, `الطلبين ما وصلوش الحاجز: ${arrived}`);
+  // معلّق بيظهر بعد الفحص المسبق للطلبين وقبل تنفيذ المعاملة.
+  sql(`INSERT INTO expenses (id, employee_id, amount_piasters, description, work_date, status, reference)
+       VALUES ('exp-p7r-${RUN}', '${worker.id}', 9000, 'مصروف في السباق', '${MONTH}-04', 'pending', 'EXP-P7R-${RUN}')`);
+  sql(`INSERT INTO _test_barrier (key, tag) VALUES ('${key}', 'go:${key}')`);
+  const [a, b] = await Promise.all([first, second]);
+  assert.deepEqual([a.status, b.status].sort(), [409, 409], `الاتنين لازم يترفضوا: ${a.status}/${b.status}`);
+  assert.equal(one(sql(`SELECT count(*) AS c FROM payslips WHERE month = '${MONTH}' AND is_final = 1`)), 0,
+    "مفيش كشوف تتجمّد جزئيًا لما القفل يفشل");
+  assert.equal(one(sql(`SELECT count(*) AS c FROM payroll_months WHERE month = '${MONTH}' AND status <> 'open'`)), 0,
+    "الشهر لازم يفضل مفتوح (أو من غير صف = مفتوح)");
+});
+
+test("قفل بحاجز: الشهر بيتغيّر أثناء السباق = ٤٠٩ ومفيش تجميد", async () => {
+  await opsSession();
+  const headers = await ops();
+  resetMonth();
+  const worker = await makeEmployee(62, 300000);
+  sql(`UPDATE employee_salaries SET effective_from = '${MONTH}-01' WHERE employee_id = '${worker.id}'`);
+  seedAttendance(worker.id, MONTH, 3);
+
+  const key = `close-status-${RUN}-${Date.now()}`;
+  const paused = (tag) => ({
+    ...headers, "x-fault": "close_pause", "x-barrier": key, "x-barrier-tag": tag,
+    "x-barrier-count": "2", "x-barrier-go": "1",
+  });
+  const first = post(`/v1/payroll/months/${MONTH}/close`, {}, paused(`a-${key}`));
+  const second = post(`/v1/payroll/months/${MONTH}/close`, {}, paused(`b-${key}`));
+  const arrived = await waitForBarrier(key, 2);
+  assert.equal(arrived, 2, `الطلبين ما وصلوش الحاجز: ${arrived}`);
+  // حد تاني قفل الشهر في نفس اللحظة (أو الشهر اتغيّر من مسار تاني).
+  sql(`INSERT INTO payroll_months (month, status) VALUES ('${MONTH}', 'locked')`);
+  sql(`INSERT INTO _test_barrier (key, tag) VALUES ('${key}', 'go:${key}')`);
+  const [a, b] = await Promise.all([first, second]);
+  assert.deepEqual([a.status, b.status].sort(), [409, 409], `الاتنين لازم يترفضوا: ${a.status}/${b.status}`);
+  assert.equal(one(sql(`SELECT count(*) AS c FROM payslips WHERE month = '${MONTH}' AND is_final = 1`)), 0,
+    "مفيش كشوف تتجمّد جزئيًا لما الشهر يتغيّر");
+  assert.equal(readState(sql(`SELECT status FROM payroll_months WHERE month = '${MONTH}'`)).status, "locked",
+    "حالة الشهر ما تتغيّرش من الطلب الخاسر");
+});

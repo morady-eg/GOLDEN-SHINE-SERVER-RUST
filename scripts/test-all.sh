@@ -126,6 +126,20 @@ run_suite() { # $1=label, بقية المعاملات: ملفات الاختبا
   [ "$rc" = 0 ]
 }
 
+# بيئات البناء عندنا بتقصر كل أمر على ١٢٠ ثانية، والسويت الكاملة أطول من كده.
+# TEST_ALL_LINES="start,end" بيشغّل **نفس السكربت** مقطوع على السطور دي (مع سطور التهيئة ١–١٣٦)
+# في ملف مؤقت جوه scripts/ عشان `dirname $0/..` يفضل صح. المخرجات بتتجمّع في لوج واحد.
+if [ -n "${TEST_ALL_LINES:-}" ]; then
+  chunk="$(dirname "$0")/.test-all-chunk.sh"
+  # سطور التهيئة = كل حاجة قبل أول مرحلة (الدوال والمسارات والمتغيّرات)
+  helpers_end=$(awk '/^say "١\) قتل/ {print NR - 1; exit}' "$0")
+  { sed -n "1,${helpers_end}p" "$0"; echo; sed -n "${TEST_ALL_LINES}p" "$0"; } > "$chunk"
+  ( unset TEST_ALL_LINES; bash "$chunk" )
+  rc=$?
+  rm -f "$chunk"
+  exit "$rc"
+fi
+
 cleanup() {
   kill_all
   [ -n "$SERVER_PID" ] && kill -9 "$SERVER_PID" 2>/dev/null
@@ -213,7 +227,7 @@ GROUP_ROWS="${GROUP_ROWS}| وحدة Rust | ${unit_pass:-0} | ${unit_fail:-0} |
 - اختبارات وحدة Rust فشلت"
 
 say "٢ج) الترحيلات على قاعدة فيها بيانات (مش قاعدة فاضية بس)"
-DATA_MIGRATIONS="0041_part2_employees 0042_user_status_op 0048_code_reservations_employee 0049_site_group_one_per_site 0050_site_close_op 0051_approval_requests 0052_final_keys_min_rank 0053_settings_and_rest_days 0054_settings_ranges_and_site_switch 0055_leave_requests 0056_employee_shift_optional 0057_attendance_keys"
+DATA_MIGRATIONS="0041_part2_employees 0042_user_status_op 0048_code_reservations_employee 0049_site_group_one_per_site 0050_site_close_op 0051_approval_requests 0052_final_keys_min_rank 0053_settings_and_rest_days 0054_settings_ranges_and_site_switch 0055_leave_requests 0056_employee_shift_optional 0057_attendance_keys 0058_leave_approval_snapshot 0059_rule_limits"
 for mig in $DATA_MIGRATIONS; do
   if ! python3 scripts/migration-on-data-check.py "$mig"; then
     FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES

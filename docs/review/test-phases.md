@@ -3,6 +3,18 @@
 السبب: كل أمر في بيئة البناء مسقوف بـ١٢٠ ثانية، والسويت الكاملة أطول من كده. المراحل تحت
 **بنفس ترقيم وترتيب `scripts/test-all.sh`** حرفيًا، وكل مرحلة محتاجة قاعدة نضيفة بتاخدها.
 
+## وضع التشغيل المقطوع (`TEST_ALL_LINES`)
+
+السكربت فيه خيار موثّق: `TEST_ALL_LINES="start,end"` بيشغّل **نفس سطور `scripts/test-all.sh`** على المدى ده
+(مع سطور التهيئة قبل أول مرحلة) في ملف مؤقت جوه `scripts/`، عشان بيئات البناء اللي بتقصر كل أمر على
+**١٢٠ ثانية** تقدر تشغّل نفس السكربت على قطع. **الافتراضي من غير المتغيّر = السكربت كامل من أوله لآخره.**
+
+القطع المستخدمة (سطور وقت التشغيل): `151,240` — `241,278` — `279,354` — `355,388` — `389,525` — `526,546`،
+وبعدها المرحلة `٧` بتتشغّل عند وكيل النشر بعد الرفع.
+
+كذلك `DATA_MIGRATIONS` (فحص الترحيل على قاعدة فيها بيانات) بقى فيه **`0058_leave_approval_snapshot`**
+و**`0059_rule_limits`** — كان ناقصهم، والعدد بقى ١٤ ترحيل.
+
 ## التحضير (لكل مرحلة محتاجة سيرفر)
 
 ```bash
@@ -23,10 +35,10 @@ npx wrangler d1 execute gs-payroll-local --local --file tests/fixtures/employees
 | المرحلة في السكربت | الأمر | النتيجة |
 |---|---|---|
 | ١) قتل العمليات القديمة | `kill -9` لكل PID على 8787/8788 + انتظار خروج المنفذ | تمام |
-| ١ب) حارس الترحيلات + اختباره السلبي | مقارنة `migrations/*.sql` بـ`src/migrations.rs` (٥٧ ملف) | 2 / 0 |
+| ١ب) حارس الترحيلات + اختباره السلبي | مقارنة `migrations/*.sql` بـ`src/migrations.rs` (٥٨ ملف) | 2 / 0 |
 | ٢) بناء الاختبار | `worker-build --release --features fault-injection` + `strings build/index_bg.wasm \| grep -c x-fault` > 0 | تمام |
 | ٢ب) وحدة Rust | `cargo test --lib` | 28 / 0 |
-| ٢ج) ترحيلات على قاعدة فيها بيانات | `python3 scripts/migration-on-data-check.py <mig>` ×١٢ | 12 / 0 |
+| ٢ج) ترحيلات على قاعدة فيها بيانات | `python3 scripts/migration-on-data-check.py <mig>` ×١٤ (بما فيهم ٠٠٥٨ و٠٠٥٩) | 14 / 0 |
 | ٢هـ) كلمة السر المؤقتة | `node --test tests/must_change.test.mjs` | 1 / 0 |
 | ٣) التأسيس المتزامن | `node --test tests/bootstrap_race.test.mjs` + `SELECT count(*) FROM users` = 1 | 1 / 0 |
 | ٣ب) التزامن | `node --test tests/concurrency.test.mjs` + جلسة نشطة واحدة | 3 / 0 |
@@ -38,6 +50,6 @@ npx wrangler d1 execute gs-payroll-local --local --file tests/fixtures/employees
 | ٥) بناء الإنتاج | `worker-build --release` + `strings build/index_bg.wasm \| grep -c x-fault` = 0 | 0 |
 | ٦) اختبار الإنتاج | `node --test tests/fault_production.test.mjs` + سطر تدقيق اعتماد الجهاز = 1 | 3 / 0 |
 | ٧) التحقق قبل التقرير | `git status --porcelain` فاضي، و`HEAD` = `main` على GitHub | يتحقق بعد الرفع |
-| **الإجمالي** | | **208 / 0** |
+| **الإجمالي** | | **210 / 0** |
 
 مخرجات التشغيل الخام محفوظة عند وكيل البناء (`/tmp/ph-*.txt` لكل مرحلة).

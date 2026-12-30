@@ -65,8 +65,10 @@ async function makeWorker(suffix, options = {}) {
     ? await makeShift(headers, `${suffix}b`, options.secondShiftStart)
     : null;
   caseSeq += 1;
-  const lat = 31.05 + caseSeq * 0.05;
-  const lng = 29.75 + caseSeq * 0.05;
+  // إزاحة حسب رقم التشغيل: موقع من تشغيل سابق على نفس الإحداثيات كان بيغلب الموقع الجديد.
+  const runOffset = Number(RUN) * 0.0009;
+  const lat = 31.05 + runOffset + caseSeq * 0.05;
+  const lng = 29.75 + runOffset + caseSeq * 0.05;
   const siteRes = await post("/v1/sites", { name_ar: `موقع ${suffix}`, lat, lng }, headers);
   assert.equal(siteRes.status, 201, `إنشاء الموقع فشل: ${siteRes.status} ${await siteRes.clone().text()}`);
   const site = await siteRes.json();
@@ -118,8 +120,15 @@ test("مانع ١: تعادل ورديتين مفتوحتين = مراجعة م�
     secondShiftStart: hhmmOffset(15),
   });
   // هامش التعادل من الإعدادات: ٣٠ دقيقة (فرق الثواني بين الورديتين جوه الهامش).
-  const tuned = await put("/v1/settings/attendance.nearest_shift_tie_minutes", { value: 30 }, await ops());
-  assert.equal(tuned.status, 200, `ضبط هامش التعادل فشل: ${tuned.status} ${await tuned.clone().text()}`);
+  // الاختبار مستقل عن ترتيب التشغيل: لو إعداد سابق خلاه ٣٠ بالفعل، السيرفر بيرجّع ٤٢٢
+  // «القيمة زي ما هي» — وده مقبول، المهم نتأكد من القيمة الفعلية قبل البصمة.
+  const headers = await ops();
+  const tuned = await put("/v1/settings/attendance.nearest_shift_tie_minutes", { value: 30 }, headers);
+  assert.ok([200, 422].includes(tuned.status),
+    `ضبط هامش التعادل: ${tuned.status} ${await tuned.clone().text()}`);
+  const listed = await (await get("/v1/settings", await ops())).json();
+  const tie = (listed.settings ?? []).find((row) => row.key === "attendance.nearest_shift_tie_minutes");
+  assert.equal(Number(tie?.value), 30, `هامش التعادل لازم يكون ٣٠: ${JSON.stringify(tie)}`);
 
   const res = await post("/v1/attendance/check-in", {
     lat: worker.lat, lng: worker.lng, accuracy_m: 15, captured_at: isoUtc(),
@@ -268,7 +277,10 @@ test("مانع ٨: اليوم الثابت في الملف يمنع الطلب �
   const headers = await ops();
 
   const flipped = await put("/v1/settings/leave.require_request_when_fixed", { value: true }, headers);
-  assert.equal(flipped.status, 200, `تغيير الإعداد فشل: ${flipped.status} ${await flipped.clone().text()}`);
+  assert.ok([200, 422].includes(flipped.status), `تغيير الإعداد: ${flipped.status} ${await flipped.clone().text()}`);
+  const listed = await (await get("/v1/settings", await ops())).json();
+  const fixedSetting = (listed.settings ?? []).find((row) => row.key === "leave.require_request_when_fixed");
+  assert.equal(fixedSetting?.value, true, `الإعداد لازم يكون مفتوح عشان الاختبار يثبت القاعدة: ${JSON.stringify(fixedSetting)}`);
 
   const blocked = await post("/v1/leaves", { date: today() }, emp);
   assert.equal(blocked.status, 409, `صاحب اليوم الثابت لازم ٤٠٩: ${blocked.status}`);
@@ -326,7 +338,10 @@ test("مانع ٧: طلبين راحة متزامنين ما يعدّوش الح
   // نخلّي بداية الأسبوع النهارده، فالشهر/الأسبوع الحالي فيه يومين متاحين على الأقل.
   const dow = cairoNow().getUTCDay();
   const tuned = await put("/v1/settings/leave.week_start_day", { value: dow }, headers);
-  assert.equal(tuned.status, 200, `ضبط بداية الأسبوع فشل: ${tuned.status} ${await tuned.clone().text()}`);
+  assert.ok([200, 422].includes(tuned.status), `ضبط بداية الأسبوع: ${tuned.status} ${await tuned.clone().text()}`);
+  const listedSettings = await (await get("/v1/settings", await ops())).json();
+  const weekSetting = (listedSettings.settings ?? []).find((row) => row.key === "leave.week_start_day");
+  assert.equal(Number(weekSetting?.value), dow, `بداية الأسبوع لازم تكون ${dow}: ${JSON.stringify(weekSetting)}`);
   const dayOne = today();
   const dayTwo = new Date(cairoNow().getTime() + 24 * 3600 * 1000).toISOString().slice(0, 10);
 

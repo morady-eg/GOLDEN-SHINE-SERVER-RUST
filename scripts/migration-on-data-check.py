@@ -72,6 +72,10 @@ EXPECTED = {
         "columns": [],
     },
     # 0063: توسيع كشف المرتب + إعداد سقف الراحة.
+    "0064_expense_window_five": {
+        "tables": [],
+        "columns": [],
+    },
     "0063_payroll_part6": {
         "tables": [],
         "columns": [
@@ -340,6 +344,12 @@ def main():
     conn.commit()
 
     problems = []
+    if target.startswith("0064"):
+        window = conn.execute(
+            "SELECT value FROM settings WHERE key = 'expenses.edit_window_minutes'"
+        ).fetchone()
+        if not window or window[0] != "5":
+            problems.append(f"نافذة تعديل المصاريف لازم تبقى ٥ دقايق: {window}")
     spec = EXPECTED.get(target, {"tables": [], "columns": []})
     for table in spec["tables"]:
         found = conn.execute(

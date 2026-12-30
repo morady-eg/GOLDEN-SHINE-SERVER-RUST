@@ -32,7 +32,11 @@ pub async fn compute_month(req: Request, env: &Env, month: &str) -> Result<Respo
         return Err(ApiError::Validation("مينفعش تحسب شهر لسه ماجاش"));
     }
     let db = money_db(env)?;
-    let count = compute::compute_month(env, month).await?;
+    // الشهر المقفول ما بيتحسبش تاني — لازم يتفتح الأول.
+    if month_status(&db, month).await? != "open" {
+        return Err(ApiError::Conflict("الشهر مقفول — افتحه قبل إعادة الحساب"));
+    }
+    let count = compute::compute_month(env, month, None).await?;
     run_batch_n(
         &db,
         vec![(
@@ -163,4 +167,320 @@ pub async fn my_payslip(req: Request, env: &Env) -> Result<Response, ApiError> {
         &serde_json::json!({ "month": month, "payslip": slip, "lines": lines }),
         200,
     )
+}
+
+// =====================================================================
+// الجزء ٧ — قفل الشهر والاعتماد والأرشفة
+// =====================================================================
+//
+// القواعد (docs/reference/rules.md §٨):
+// - القفل بيحسب الكشوف ويجمّدها في **نفس المعاملة** (`is_final = 1` + `totals_json`).
+// - ما يتقفلش قبل أول يوم من الشهر اللي بعده (بتوقيت القاهرة).
+// - ما يتقفلش وفيه معلقات، والرفض بيسمّي الأسماء والأنواع.
+// - الاعتماد للمدير العام أو مدير التشغيل (صلاحية `payroll.lock` + فحص دور).
+// - إعادة الفتح بسبب مسجل، قبل أو بعد الاعتماد؛ `approved_at/by` بيفضلوا في السجل.
+
+#[derive(Deserialize)]
+struct CloseBody {
+    note: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ReopenBody {
+    reason: String,
+}
+
+#[derive(Deserialize)]
+struct MonthRow {
+    status: String,
+}
+
+#[derive(Deserialize)]
+struct BlockerRow {
+    kind: String,
+    name: Option<String>,
+}
+
+/// بيتأكد إن الشهر مسموح يتقفل/يتعتمد/يتفتح (مش مستقبلي، وصيغة صحيحة).
+fn check_month(month: &str) -> Result<(), ApiError> {
+    month_bounds(month)?;
+    let current = today_cairo()?;
+    if month > &current[0..7] {
+        return Err(ApiError::Validation("الشهر ده لسه ماجاش"));
+    }
+    Ok(())
+}
+
+async fn month_status(db: &worker::D1Database, month: &str) -> Result<String, ApiError> {
+    let row = bound(
+        db,
+        "SELECT status FROM payroll_months WHERE month = ?1",
+        &[text(month)],
+    )?
+    .first::<MonthRow>(None)
+    .await
+    .map_err(|_| ApiError::Internal("failed to read the month status"))?;
+    Ok(row.map(|row| row.status).unwrap_or_else(|| "open".to_string()))
+}
+
+/// قائمة المعلقات اللي بتمنع القفل (الأسماء والأنواع).
+async fn blockers(
+    db: &worker::D1Database,
+    month: &str,
+) -> Result<Vec<BlockerRow>, ApiError> {
+    let (first, last) = month_bounds(month)?;
+    // استعلام لكل نوع لوحده (D1 بيرفض الـUNION الكبير هنا)، والنتيجة بتتجمع في Rust.
+    let queries: [(&str, &str); 7] = [
+        (
+            "attendance_review",
+            "SELECT e.name_ar AS name FROM attendance a JOIN employees e ON e.id = a.employee_id
+              WHERE a.work_date BETWEEN ?1 AND ?2 AND a.review_status = 'pending'
+              GROUP BY a.employee_id",
+        ),
+        (
+            "expenses_pending",
+            "SELECT e.name_ar AS name FROM expenses x JOIN employees e ON e.id = x.employee_id
+              WHERE x.work_date BETWEEN ?1 AND ?2 AND x.status IN ('pending','first_approved')
+              GROUP BY x.employee_id",
+        ),
+        (
+            "penalties_pending",
+            "SELECT e.name_ar AS name FROM penalties x JOIN employees e ON e.id = x.employee_id
+              WHERE x.work_date BETWEEN ?1 AND ?2 AND x.status = 'active'
+                AND x.ops_approval_status = 'pending'
+              GROUP BY x.employee_id",
+        ),
+        (
+            "extra_shifts_pending",
+            "SELECT e.name_ar AS name FROM extra_shifts x JOIN employees e ON e.id = x.employee_id
+              WHERE x.work_date BETWEEN ?1 AND ?2 AND x.status IN ('pending','first_approved')
+              GROUP BY x.employee_id",
+        ),
+        (
+            "leaves_pending",
+            "SELECT e.name_ar AS name FROM rest_day_requests r JOIN employees e ON e.id = r.employee_id
+              WHERE substr(r.effective_from, 1, 7) = substr(?1, 1, 7) AND r.status = 'pending'
+                AND ?2 IS NOT NULL
+              GROUP BY r.employee_id",
+        ),
+        (
+            "requests_pending",
+            "SELECT e.name_ar AS name FROM approval_requests r
+               JOIN employees e ON e.id = r.target_employee_id
+              WHERE r.status = 'pending' AND substr(r.created_at, 1, 7) = substr(?1, 1, 7)
+                AND ?2 IS NOT NULL
+              GROUP BY r.target_employee_id",
+        ),
+        (
+            "no_basic_salary",
+            "SELECT e.name_ar AS name FROM employees e
+              WHERE e.status = 'active'
+                AND NOT EXISTS (SELECT 1 FROM employee_salaries s
+                                 WHERE s.employee_id = e.id AND s.effective_from <= ?2)
+                AND EXISTS (SELECT 1 FROM attendance a
+                             WHERE a.employee_id = e.id AND a.work_date BETWEEN ?1 AND ?2)
+              GROUP BY e.id",
+        ),
+    ];
+    let mut rows: Vec<BlockerRow> = Vec::new();
+    for (kind, query) in queries {
+        #[derive(Deserialize)]
+        struct NameRow {
+            name: Option<String>,
+        }
+        let found = bound(db, query, &[text(&first), text(&last)])?
+            .all()
+            .await
+            .map_err(|_| match kind {
+                "attendance_review" => ApiError::Internal("blockers: attendance_review"),
+                "expenses_pending" => ApiError::Internal("blockers: expenses_pending"),
+                "penalties_pending" => ApiError::Internal("blockers: penalties_pending"),
+                "extra_shifts_pending" => ApiError::Internal("blockers: extra_shifts_pending"),
+                "leaves_pending" => ApiError::Internal("blockers: leaves_pending"),
+                "requests_pending" => ApiError::Internal("blockers: requests_pending"),
+                _ => ApiError::Internal("blockers: no_basic_salary"),
+            })?
+            .results::<NameRow>()
+            .map_err(|_| ApiError::Internal("blockers: decode"))?;
+        for row in found {
+            rows.push(BlockerRow {
+                kind: kind.to_string(),
+                name: row.name,
+            });
+        }
+    }
+    Ok(rows)
+}
+
+/// `GET /v1/payroll/months/:month/readiness` — جاهزية الشهر للقفل بالأسماء.
+pub async fn readiness(req: Request, env: &Env, month: &str) -> Result<Response, ApiError> {
+    let _actor = require(&req, env, "payroll.view").await?;
+    check_month(month)?;
+    let db = money_db(env)?;
+    let status = month_status(&db, month).await?;
+    let rows = blockers(&db, month).await?;
+    let mut counts: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
+    for row in rows {
+        counts
+            .entry(row.kind)
+            .or_default()
+            .push(row.name.unwrap_or_default());
+    }
+    let total: usize = counts.values().map(|names| names.len()).sum();
+    http::json(
+        &serde_json::json!({
+            "month": month,
+            "status": status,
+            "ready": total == 0,
+            "blockers": counts
+                .iter()
+                .map(|(kind, names)| (kind.clone(), serde_json::json!({
+                    "count": names.len(),
+                    "names": names,
+                })))
+                .collect::<serde_json::Map<_, _>>(),
+        }),
+        200,
+    )
+}
+
+/// `POST /v1/payroll/months/:month/close` — حساب + تجميد + انتظار الاعتماد.
+pub async fn close_month(mut req: Request, env: &Env, month: &str) -> Result<Response, ApiError> {
+    let actor = require(&req, env, "payroll.lock").await?;
+    check_month(month)?;
+    let current = today_cairo()?;
+    // ما يتقفلش قبل أول يوم من الشهر اللي بعده (بتوقيت القاهرة).
+    if month >= &current[0..7] {
+        return Err(ApiError::Conflict("الشهر ما يتقفلش قبل أول يوم من الشهر اللي بعده"));
+    }
+    let body: CloseBody = req.json().await.unwrap_or(CloseBody { note: None });
+    let db = money_db(env)?;
+    let status = month_status(&db, month).await?;
+    if status != "open" {
+        return Err(ApiError::Conflict("الشهر مش مفتوح — مينفعش يتقفل تاني"));
+    }
+    if !blockers(&db, month).await?.is_empty() {
+        return Err(ApiError::Conflict("فيه معلقات بتمنع قفل الشهر"));
+    }
+    let freeze = compute::Freeze {
+        actor_id: actor.id.clone(),
+        note: body.note.clone(),
+    };
+    let count = compute::compute_month(env, month, Some(&freeze)).await?;
+    http::json(
+        &serde_json::json!({ "month": month, "payslips": count, "status": "awaiting_approval" }),
+        200,
+    )
+}
+
+/// `POST /v1/payroll/months/:month/approve` — اعتماد الشهر المقفول.
+pub async fn approve_month(mut req: Request, env: &Env, month: &str) -> Result<Response, ApiError> {
+    let actor = require(&req, env, "payroll.lock").await?;
+    // الاعتماد للمدير العام أو مدير التشغيل بس.
+    if !matches!(actor.role_code.as_str(), "deputy" | "ops") {
+        return Err(ApiError::Forbidden("الاعتماد للمدير العام أو مدير التشغيل بس"));
+    }
+    check_month(month)?;
+    let body: CloseBody = req.json().await.unwrap_or(CloseBody { note: None });
+    let db = money_db(env)?;
+    if month_status(&db, month).await? != "awaiting_approval" {
+        return Err(ApiError::Conflict("الشهر مش مستني اعتماد"));
+    }
+    run_batch_n(
+        &db,
+        vec![
+            (
+                "UPDATE payroll_months
+                    SET status = 'approved', approved_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+                        approved_by_user_id = ?2, approval_note = ?3
+                  WHERE month = ?1 AND status = 'awaiting_approval'",
+                vec![text(month), text(&actor.id), text(body.note.as_deref().unwrap_or(""))],
+            ),
+            (
+                "INSERT INTO audit_log (actor_user_id, actor_role, action, entity_type, entity_id, new_value)
+                 VALUES (?1, ?2, 'payroll.month_approved', 'payroll_month', ?3, ?4)",
+                vec![
+                    text(&actor.id),
+                    text(&actor.role_code),
+                    text(month),
+                    text(body.note.as_deref().unwrap_or("")),
+                ],
+            ),
+        ],
+    )
+    .await
+    .map_err(|_| ApiError::Internal("failed to approve the month"))?;
+    http::json(&serde_json::json!({ "month": month, "status": "approved" }), 200)
+}
+
+/// `POST /v1/payroll/months/:month/reopen` — إعادة فتح بسبب مسجل.
+pub async fn reopen_month(mut req: Request, env: &Env, month: &str) -> Result<Response, ApiError> {
+    let actor = require(&req, env, "payroll.lock").await?;
+    check_month(month)?;
+    let body: ReopenBody = req
+        .json()
+        .await
+        .map_err(|_| ApiError::Validation("بيانات إعادة الفتح غير صحيحة"))?;
+    let reason = body.reason.trim().to_string();
+    if reason.len() < 3 {
+        return Err(ApiError::Validation("سبب إعادة الفتح مطلوب"));
+    }
+    let db = money_db(env)?;
+    let status = month_status(&db, month).await?;
+    if !matches!(status.as_str(), "awaiting_approval" | "approved" | "locked") {
+        return Err(ApiError::Conflict("الشهر مفتوح أصلًا"));
+    }
+    run_batch_n(
+        &db,
+        vec![
+            (
+                "UPDATE payroll_months
+                    SET status = 'open', unlocked_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+                        unlocked_by_user_id = ?2, reopen_reason = ?3
+                  WHERE month = ?1",
+                vec![text(month), text(&actor.id), text(&reason)],
+            ),
+            (
+                "UPDATE payslips SET is_final = 0 WHERE month = ?1",
+                vec![text(month)],
+            ),
+            (
+                "INSERT INTO audit_log (actor_user_id, actor_role, action, entity_type, entity_id, new_value)
+                 VALUES (?1, ?2, 'payroll.month_reopened', 'payroll_month', ?3, ?4)",
+                vec![
+                    text(&actor.id),
+                    text(&actor.role_code),
+                    text(month),
+                    text(&reason),
+                ],
+            ),
+        ],
+    )
+    .await
+    .map_err(|_| ApiError::Internal("failed to reopen the month"))?;
+    http::json(&serde_json::json!({ "month": month, "status": "open" }), 200)
+}
+
+/// `GET /v1/payroll/months/:month/status` — حالة الشهر والمجاميع.
+pub async fn month_state(req: Request, env: &Env, month: &str) -> Result<Response, ApiError> {
+    let _actor = require(&req, env, "payroll.view").await?;
+    month_bounds(month)?;
+    let db = money_db(env)?;
+    let row = bound(
+        &db,
+        "SELECT month, status, closed_at, closed_by_user_id, approved_at, approved_by_user_id,
+                approval_note, snapshot_at, totals_json, unlocked_at, unlocked_by_user_id, reopen_reason
+           FROM payroll_months WHERE month = ?1",
+        &[text(month)],
+    )?
+    .first::<serde_json::Value>(None)
+    .await
+    .map_err(|_| ApiError::Internal("failed to read the month"))?;
+    match row {
+        Some(value) => http::json(&serde_json::json!({ "month": month, "state": value }), 200),
+        None => http::json(
+            &serde_json::json!({ "month": month, "state": { "month": month, "status": "open" } }),
+            200,
+        ),
+    }
 }

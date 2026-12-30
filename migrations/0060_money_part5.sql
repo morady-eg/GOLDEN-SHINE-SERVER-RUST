@@ -11,7 +11,7 @@
 -- ============ ١) الأرقام اللي بتتحكم في الجزء ٥ ============
 INSERT OR IGNORE INTO settings(key, value, value_type, section, label_ar, editable_by, min_value, max_value) VALUES
   ('expenses.daily_limit',             '1',     'int', 'expenses',     'عدد طلبات المصاريف المسموحة للموظف في اليوم',              'ops', '1', '5'),
-  ('expenses.edit_window_minutes',     '3',     'int', 'expenses',     'دقايق تعديل أو إلغاء طلب المصاريف قبل أول موافقة',          'ops', '0', '120'),
+  ('expenses.edit_window_minutes',     '5',     'int', 'expenses',     'دقايق تعديل أو إلغاء طلب المصاريف قبل أول موافقة',          'ops', '0', '120'),
   ('extra_shift.default_price_piasters','15000','int', 'extra_shifts', 'سعر التطبيق الافتراضي لو سعر ملف الموظف صفر',               'ops', '0', '1000000'),
   ('penalties.max_same_type_per_day',  '1',     'int', 'penalties',    'أقصى عدد جزاءات من نفس النوع لنفس الموظف في نفس اليوم',      'ops', '1', '3');
 

@@ -182,6 +182,11 @@ fn payroll_path(path: &str) -> Option<(String, &'static str, Option<String>)> {
     match parts.next() {
         Some("compute") => Some((month.to_string(), "compute", None)),
         Some("summary") => Some((month.to_string(), "summary", None)),
+        Some("readiness") => Some((month.to_string(), "readiness", None)),
+        Some("close") => Some((month.to_string(), "close", None)),
+        Some("approve") => Some((month.to_string(), "approve", None)),
+        Some("reopen") => Some((month.to_string(), "reopen", None)),
+        Some("status") => Some((month.to_string(), "status", None)),
         Some("employees") => {
             let id = parts.next()?;
             if id.is_empty() || parts.next().is_some() {
@@ -336,7 +341,8 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         _ if money_action(&path, "/v1/objections/", &["decide"]).is_some() => &["POST"],
         _ if money_id(&path, "/v1/expenses/").is_some() => &["PATCH"],
         _ if money_id(&path, "/v1/penalty-catalog/").is_some() => &["PATCH"],
-        _ if payroll_path(&path).map(|(_, action, _)| action) == Some("compute") => &["POST"],
+        _ if matches!(payroll_path(&path).map(|(_, action, _)| action),
+                      Some("compute") | Some("close") | Some("approve") | Some("reopen")) => &["POST"],
         _ if payroll_path(&path).is_some() => &["GET"],
         "/v1/me/payslip" => &["GET"],
         "/v1/attendance/check-in" => &["POST"],
@@ -520,6 +526,11 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
             match action {
                 "compute" => crate::parts::payroll::routes::compute_month(req, env, &month).await,
                 "summary" => crate::parts::payroll::routes::summary(req, env, &month).await,
+                "readiness" => crate::parts::payroll::routes::readiness(req, env, &month).await,
+                "close" => crate::parts::payroll::routes::close_month(req, env, &month).await,
+                "approve" => crate::parts::payroll::routes::approve_month(req, env, &month).await,
+                "reopen" => crate::parts::payroll::routes::reopen_month(req, env, &month).await,
+                "status" => crate::parts::payroll::routes::month_state(req, env, &month).await,
                 _ => crate::parts::payroll::routes::employee_payslip(
                     req,
                     env,

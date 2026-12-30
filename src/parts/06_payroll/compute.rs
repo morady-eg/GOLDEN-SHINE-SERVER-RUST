@@ -216,7 +216,17 @@ struct CountRow {
 }
 
 /// بيحسب مسودة الشهر كله ويكتبها في `payslips` و`payslip_lines` في معاملة واحدة.
-pub async fn compute_month(env: &Env, month: &str) -> Result<i64, ApiError> {
+/// معلومات التجميد: لما الجزء ٧ يقفل الشهر، الكشوف بتتجمد في **نفس معاملة** الحساب.
+pub struct Freeze {
+    pub actor_id: String,
+    pub note: Option<String>,
+}
+
+pub async fn compute_month(
+    env: &Env,
+    month: &str,
+    freeze: Option<&Freeze>,
+) -> Result<i64, ApiError> {
     let (first, last) = month_bounds(month)?;
     let db = money_db(env)?;
     let snapshot = settings_snapshot(env).await?;
@@ -429,6 +439,51 @@ pub async fn compute_month(env: &Env, month: &str) -> Result<i64, ApiError> {
         };
         owned.push((deduction_lines(*kind, false), values.clone()));
         owned.push((deduction_lines(*kind, true), values));
+    }
+
+    // ٧) التجميد (الجزء ٧): في نفس المعاملة — الكشوف تبقى لقطة، والشهر يستنى الاعتماد،
+    // والمجاميع تتسجل في `totals_json`.
+    if let Some(freeze) = freeze {
+        owned.push((
+            "UPDATE payslips SET is_final = 1 WHERE month = ?1 AND is_final = 0".to_string(),
+            vec![text(month)],
+        ));
+        owned.push((
+            "INSERT INTO payroll_months (month, status, closed_at, closed_by_user_id, snapshot_at,
+                                         totals_json, created_at)
+             SELECT ?1, 'awaiting_approval', strftime('%Y-%m-%dT%H:%M:%fZ','now'), ?2,
+                    strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+                    json_object('employees', count(*),
+                                'paid_days', COALESCE(SUM(paid_days), 0),
+                                'earned_piasters', COALESCE(SUM(earned_piasters), 0),
+                                'bonuses_piasters', COALESCE(SUM(bonuses_piasters), 0),
+                                'extra_shifts_piasters', COALESCE(SUM(extra_shifts_piasters), 0),
+                                'deductions_applied_piasters', COALESCE(SUM(deductions_applied_piasters), 0),
+                                'net_piasters', COALESCE(SUM(net_piasters), 0)),
+                    strftime('%Y-%m-%dT%H:%M:%fZ','now')
+               FROM payslips WHERE month = ?1 AND is_final = 1
+             ON CONFLICT(month) DO UPDATE SET
+                status = 'awaiting_approval',
+                closed_at = excluded.closed_at,
+                closed_by_user_id = excluded.closed_by_user_id,
+                snapshot_at = excluded.snapshot_at,
+                totals_json = excluded.totals_json,
+                unlocked_at = NULL,
+                unlocked_by_user_id = NULL,
+                reopen_reason = NULL"
+                .to_string(),
+            vec![text(month), text(&freeze.actor_id)],
+        ));
+        owned.push((
+            "INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, new_value)
+             VALUES (?1, 'payroll.month_closed', 'payroll_month', ?2, ?3)"
+                .to_string(),
+            vec![
+                text(&freeze.actor_id),
+                text(month),
+                text(freeze.note.as_deref().unwrap_or("")),
+            ],
+        ));
     }
 
     let statements: Vec<(&str, Vec<wasm_bindgen::JsValue>)> =

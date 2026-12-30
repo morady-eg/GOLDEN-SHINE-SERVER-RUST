@@ -641,11 +641,55 @@ pub async fn review(mut req: Request, env: &Env, id: &str, action: &str) -> Resu
         );
     }
 
-    // نقطة وقفة للاختبار الحتمي: بتخلي الطلبين يقروا الصف `pending` قبل ما أي واحد يكتب.
-    // بتشتغل بهيدر `x-fault: review_pause` في بناء الاختبار بس (وفي الإنتاج بتتجاهل تمامًا).
-    let cfg = crate::config::Config::from_env(env);
-    if crate::parts::security::routes::fault(&req, &cfg, "review_pause")? {
-        worker::Delay::from(std::time::Duration::from_millis(400)).await;
+    // حاجز تزامن للاختبار الحتمي: الطلب بيسجّل وصوله ويستنى لحد ما الطلبين يوصلوا،
+    // وبعدها بس يفرج. بيشتغل بهيدر `x-fault: review_pause` + `x-barrier` في بناء الاختبار بس،
+    // والجدول `_test_barrier` بيعمله harness الاختبار — مفيش أي أثر في الإنتاج ولا ترحيل.
+    #[cfg(feature = "fault-injection")]
+    {
+        let cfg = crate::config::Config::from_env(env);
+        if crate::parts::security::routes::fault(&req, &cfg, "review_pause")? {
+            let header = |name: &str| -> Option<String> {
+                req.headers()
+                    .get(name)
+                    .ok()
+                    .flatten()
+                    .filter(|value| !value.is_empty())
+            };
+            if let (Some(key), Some(tag)) = (header("x-barrier"), header("x-barrier-tag")) {
+                run_batch_n(
+                    &db,
+                    vec![(
+                        "INSERT OR IGNORE INTO _test_barrier (key, tag) VALUES (?1, ?2)",
+                        vec![
+                            wasm_bindgen::JsValue::from_str(&key),
+                            wasm_bindgen::JsValue::from_str(&tag),
+                        ],
+                    )],
+                )
+                .await
+                .map_err(|_| ApiError::Internal("test barrier is missing"))?;
+                for _ in 0..200 {
+                    #[derive(Deserialize)]
+                    struct CountRow {
+                        c: i64,
+                    }
+                    let arrived = bound(
+                        &db,
+                        "SELECT count(*) AS c FROM _test_barrier WHERE key = ?1",
+                        &[wasm_bindgen::JsValue::from_str(&key)],
+                    )?
+                    .first::<CountRow>(None)
+                    .await
+                    .map_err(|_| ApiError::Internal("failed to read test barrier"))?
+                    .map(|row| row.c)
+                    .unwrap_or(0);
+                    if arrived >= 2 {
+                        break;
+                    }
+                    worker::Delay::from(std::time::Duration::from_millis(50)).await;
+                }
+            }
+        }
     }
     let decision = ReviewDecision {
         action,

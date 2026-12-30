@@ -424,7 +424,19 @@ run_suite "إعدادات الجزء ٤" tests/settings_part4.test.mjs || true
 run_suite "راحة أسبوعية (الجزء ٤)" tests/leaves_part4.test.mjs || true
 run_suite "بصمة وتصنيف (الجزء ٤)" tests/attendance_part4.test.mjs || true
 run_suite "مصفوفة GPS (الجزء ٤)" tests/gps_matrix_part4.test.mjs || true
+# جدول حاجز التزامن لاختبار السباق الحتمي — بيعمله الـharness هنا، مش ترحيل إنتاج.
+npx wrangler d1 execute gs-payroll-local --local \
+  --command "CREATE TABLE IF NOT EXISTS _test_barrier (key TEXT NOT NULL, tag TEXT PRIMARY KEY, at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))" \
+  >/tmp/barrier-table.log 2>&1 || { note "إنشاء جدول الحاجز فشل"; FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- جدول _test_barrier ما اتعملش"; }
 run_suite "موانع مراجعة الإغلاق (الجزء ٤)" tests/blockers_part4.test.mjs || true
+# بعد الموانع: ممنوع أكتر من سطر تدقيق واحد لنفس البصمة (دليل إن الخاسر ماكتبش حاجة).
+dupaudit=$(npx wrangler d1 execute gs-payroll-local --local --json \
+  --command "SELECT count(*) AS c FROM (SELECT entity_id FROM audit_log WHERE action IN ('attendance.approved','attendance.rejected','attendance.edited') GROUP BY entity_id HAVING count(*) > 1)" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+note "بصمات ليها أكتر من سطر تدقيق قرار: ${dupaudit:-?} (المطلوب 0)"
+if [ "${dupaudit:-1}" = "0" ]; then PASS=$((PASS+1)); GROUP_ROWS="${GROUP_ROWS}| تدقيق قرار المراجعة (سطر واحد للفائز) | 1 | 0 |
+"; else FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- فيه بصمة ليها أكتر من سطر تدقيق قرار"; fi
 # فشل محقون جوه معاملة الإنشاء: الحجز لازم يرجع معاه (مفيش كود محجوز من غير موظف).
 res_before=$(npx wrangler d1 execute gs-payroll-local --local --json \
   --command "SELECT count(*) AS c FROM employee_code_reservations" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)

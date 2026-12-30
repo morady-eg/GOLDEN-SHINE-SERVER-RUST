@@ -533,12 +533,20 @@ test("مراجعة الإغلاق ٥ — سباق حتمي: الطلبان بي�
   }, emp)).json();
   assert.equal(attendance.needs_review, true, "أوفلاين = مراجعة");
 
-  // نقطة وقفة محقونة بعد قراءة الصف وقبل أي أمر كتابة: الطلبان بيقروا `pending` معًا،
-  // فالحسم بيحصل في SQL (حارس changes() = 0) مش في فحص الحالة اللي قبل التنفيذ.
-  const paused = async () => ({ ...(await ops()), "x-fault": "review_pause" });
+  // حاجز تزامن حقيقي: كل طلب بيسجّل وصوله في `_test_barrier` (جدول بيعمله harness الاختبار)
+  // وبيستنى لحد ما الطلبين يوصلوا — فمفيش طلب بيعدي قبل ما الاتنين يقروا `pending`.
+  // ونفس توكن ops للطلبين (مش تسجيل دخول لكل طلب).
+  const headers = await ops();
+  const barrier = `review-${RUN}-${Date.now()}`;
+  const withBarrier = (tag) => ({
+    ...headers,
+    "x-fault": "review_pause",
+    "x-barrier": barrier,
+    "x-barrier-tag": tag,
+  });
   const [approveRes, rejectRes] = await Promise.all([
-    post(`/v1/attendance/${attendance.id}/review/approve`, {}, await paused()),
-    post(`/v1/attendance/${attendance.id}/review/reject`, { reason: "سباق حتمي" }, await paused()),
+    post(`/v1/attendance/${attendance.id}/review/approve`, {}, withBarrier(`approve-${barrier}`)),
+    post(`/v1/attendance/${attendance.id}/review/reject`, { reason: "سباق حتمي" }, withBarrier(`reject-${barrier}`)),
   ]);
   const codes = [approveRes.status, rejectRes.status].sort();
   assert.deepEqual(codes, [200, 409], `سباق حتمي: ${codes} — ${await approveRes.clone().text()} / ${await rejectRes.clone().text()}`);

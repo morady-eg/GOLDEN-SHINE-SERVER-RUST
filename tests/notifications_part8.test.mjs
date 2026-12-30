@@ -142,6 +142,9 @@ test("إيقاف التوكن: ٢٠٠، وبعده مفيش توكن نشط", as
 
 test("تذكير البصم: مرة واحدة لكل (موظف + تاريخ + وردية) ولو اتشغّل مرتين", async () => {
   const headers = await opsSession();
+  // فترة السماح = ٠ عشان التذكير يبقى مستحق في أي ساعة: وردية ٠٠:٠٠ بدأت خلاص، ولو السيولة
+  // ١٥ دقيقة كان الاختبار بيفشل في أول ربع ساعة بعد نص الليل.
+  sql(`UPDATE settings SET value = '0' WHERE key = 'jobs.checkin_grace_minutes'`);
   const employee = await makeEmployee(headers, 21);
   const user = await makeEmployeeUser(headers, employee.id, "21");
   sql(`DELETE FROM attendance WHERE employee_id = '${employee.id}' AND work_date = '${today()}'`);
@@ -150,6 +153,7 @@ test("تذكير البصم: مرة واحدة لكل (موظف + تاريخ + �
   const count = one(sql(`SELECT count(*) AS c FROM notifications
                           WHERE user_id = '${user.id}' AND kind = 'checkin_reminder'`));
   assert.equal(count, 1, `لازم إشعار تذكير واحد: ${count}`);
+  sql(`UPDATE settings SET value = '15' WHERE key = 'jobs.checkin_grace_minutes'`);
 });
 
 test("موظف بصم النهاردة = مفيش تذكير", async () => {

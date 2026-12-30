@@ -842,10 +842,16 @@ pub async fn apply_review(
             grant_rest_day(db, env, row, &mut statements).await?;
         }
         _ => {
+            // الاعتماد بيثبّت خصم التأخير بقواعد الموقع السارية في نفس الجملة. من غير كده
+            // الصف اللي اتعبّى بقواعد العام (٠٠٦١) بيفضل بقيمته الغلط بعد الاعتماد، ويدخل
+            // حارس السقف بقيمة ناقصة فيسمح بطلبات زيادة.
+            let (late_rules, _) = crate::parts::time::rules::resolve_rules(db, row.site_id.as_deref()).await?;
+            let late_deduction = crate::parts::time::rules::late_amount(&late_rules, row.late_minutes);
             statements.push((
                 "UPDATE attendance
                     SET status = CASE WHEN late_minutes > 0 THEN 'late' ELSE 'present' END,
                         review_status = 'approved', counts_as_paid_day = 1,
+                        late_deduction_piasters = ?4,
                         reviewed_by_user_id = ?1, reviewed_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
                         review_note = ?2
                   WHERE id = ?3 AND review_status = 'pending'",
@@ -853,6 +859,7 @@ pub async fn apply_review(
                     wasm_bindgen::JsValue::from_str(&actor.id),
                     reason_value,
                     wasm_bindgen::JsValue::from_str(&row.id),
+                    wasm_bindgen::JsValue::from_f64(late_deduction as f64),
                 ],
             ));
             // حارس مباشرة بعد تحديث البصمة: `changes()` = عدد الصفوف اللي الجملة اللي قبله

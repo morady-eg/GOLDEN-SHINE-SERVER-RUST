@@ -705,14 +705,19 @@ test("السقف: إنشاء مصروف وتوقيع جزاء في نفس الل
   const headers = await ops();
   const item = await makeCatalogItem(`جزاء تزامن ${RUN}231`, 10); // ١٠٠٠ جنيه
 
-  // الحارس واحد في المسارين: مصروف ٢٠٠٠ (معلّق) وجزاء ١٠٠٠ في نفس اللحظة على سقف ٢٥٠٠.
+  // حاجز حتمي بعد فحص السقف المسبق وقبل جملة الكتابة: الطلبين بيعدّوا الفحص المسبق
+  // (فمفيش ٤٢٢ من الفحص)، وبعدها الحارس اللي **جوه SQL** هو اللي بيحسم. لو الحارس
+  // مش موجود، الاتنين هيتسجلوا. الخاسر بيرجع ٤٠٩ (الفشل جوه المعاملة)، والفايز ٢٠١.
+  const barrier = `cap-${RUN}-${Date.now()}`;
+  const withBarrier = (tag) => ({ "x-fault": "cap_pause", "x-barrier": barrier, "x-barrier-tag": tag });
   const [expense, penalty] = await Promise.all([
-    post("/v1/expenses", { amount_piasters: 200000 }, emp),
-    post("/v1/penalties", { employee_id: worker.employee.id, catalog_id: item.id, reason: "تزامن" }, headers),
+    post("/v1/expenses", { amount_piasters: 200000 }, { ...emp, ...withBarrier(`expense-${barrier}`) }),
+    post("/v1/penalties", { employee_id: worker.employee.id, catalog_id: item.id, reason: "تزامن" },
+      { ...headers, ...withBarrier(`penalty-${barrier}`) }),
   ]);
   const statuses = [expense.status, penalty.status].sort();
   assert.equal(statuses.filter((code) => code === 201).length, 1, `واحد بس لازم يعدّي: ${statuses.join(",")}`);
-  assert.equal(statuses[1], 422, `الخاسر لازم يترفض بالسقف: ${statuses.join(",")}`);
+  assert.equal(statuses[1], 409, `الخاسر لازم يمنعه الحارس جوه SQL (٤٠٩): ${statuses.join(",")}`);
 
   // اللي في القاعدة ما يعدّيش السقف: إما مصروف معلّق وإما جزاء نشط، مش الاتنين.
   const expensesIn = sql(`SELECT count(*) AS c FROM expenses WHERE employee_id = '${worker.employee.id}'
@@ -761,4 +766,35 @@ test("طلب إلغاء الجزاء: الرفض من غير سبب ٤٢٢ وا�
   const row = rows.penalties.find((entry) => entry.id === signed.id);
   assert.equal(row.cancel_requested_at, null, "الطلب اتصفّر بعد الرفض الصحيح");
   assert.equal(row.cancel_decision_reason, "الجزاء مستحق", "سبب القرار اتحفظ");
+});
+
+test("اعتماد بصمة معلّقة: خصم التأخير بيتحسب بقواعد الموقع مش بقيمة ٠٠٦١ القديمة", async () => {
+  await opsSession();
+  const worker = await makeEmployee(251);
+  await setSalary(worker.employee.id, 900000);
+  const site = await makeSite(`موقع تأخير ${RUN}251`);
+  const headers = await ops();
+  const day = today();
+
+  // قواعد فعلية: العام مفعّل بمعدل ٥٠٠، والموقع استثناؤه ٩٠٠. صف معلّق قديم اتعمّر
+  // بقواعد العام (زي ٠٠٦١) فقيمته ٢٢٥٠٠، والصحيح ٤٥ × ٩٠٠ = ٤٠٥٠٠.
+  sql("UPDATE attendance_rules SET late_deduction_enabled = 1, late_minute_rate_piasters = 500, late_deduction_tiers_json = NULL WHERE id = 'global'");
+  sql(`INSERT OR REPLACE INTO rule_overrides (scope_type, scope_id, field, value_int, updated_at)
+       VALUES ('site', '${site.id}', 'late_minute_rate_piasters', 900, '2026-12-01T00:00:00.000Z')`);
+  const attendanceId = crypto.randomUUID();
+  sql(`INSERT INTO attendance (id, employee_id, site_id, shift_id, work_date, check_in_at, captured_at,
+                               lat, lng, accuracy_m, status, late_minutes, review_status, late_deduction_piasters)
+       VALUES ('${attendanceId}', '${worker.employee.id}', '${site.id}', '${SHIFT}', '${day}',
+               '${day}T08:45:00.000Z', '${day}T08:45:00.000Z', 31.2, 29.9, 10, 'late', 45, 'pending', 22500)`);
+
+  const approved = await post(`/v1/attendance/${attendanceId}/review/approve`, {}, headers);
+  assert.equal(approved.status, 200, `اعتماد البصمة فشل: ${approved.status}`);
+
+  const row = sql(`SELECT late_deduction_piasters AS d, review_status AS r FROM attendance WHERE id = '${attendanceId}'`);
+  const value = Number((row.match(/"d":\s*(\d+)/) || [])[1] ?? -1);
+  assert.equal(value, 40500, `خصم التأخير بعد الاعتماد لازم ٤٠٥٠٠ (٤٥ × ٩٠٠): ${value}`);
+  assert.match(row, /"r":\s*"approved"/, "المراجعة اتحسمت approved");
+
+  // رجّع القاعدة العامة زي ما كانت عشان الاختبارات اللي بعده ما تتأثرش.
+  sql("UPDATE attendance_rules SET late_deduction_enabled = 0, late_minute_rate_piasters = 0 WHERE id = 'global'");
 });

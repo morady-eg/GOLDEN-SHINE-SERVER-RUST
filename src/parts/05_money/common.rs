@@ -4,7 +4,7 @@ use serde::Deserialize;
 use worker::*;
 
 use crate::error::ApiError;
-use crate::parts::security::routes::{bound, UserRow};
+use crate::parts::security::routes::{bound, run_batch_n, UserRow};
 
 /// الشكل الموحّد لأي جملة في معاملة: (SQL ثابت، القيم).
 pub type Statement = (&'static str, Vec<wasm_bindgen::JsValue>);
@@ -27,6 +27,68 @@ pub fn maybe(value: Option<&str>) -> wasm_bindgen::JsValue {
         Some(inner) => wasm_bindgen::JsValue::from_str(inner),
         None => wasm_bindgen::JsValue::NULL,
     }
+}
+
+/// حاجز تزامن للاختبار الحتمي في بناء الاختبار بس.
+///
+/// بيوقف الطلب **بعد** فحص السقف المسبق (`cap_allows`) و**قبل** جملة الكتابة، لحد ما الطلبين
+/// يوصلوا نقطة الوقفة. من غيره الاختبار مش بيثبت الحارس اللي جوه SQL: الخاسر ممكن يكون
+/// شاف الفائز في الفحص المسبق واترفض بيه (٤٢٢)، مش لأن جملة الكتابة منعته (٤٠٩).
+///
+/// بيشتغل بهيدر `x-fault: cap_pause` + `x-barrier` + `x-barrier-tag`، والجدول `_test_barrier`
+/// بيعمله harness الاختبار. مفيش أي أثر في الإنتاج ولا في الترحيلات.
+#[cfg(feature = "fault-injection")]
+pub async fn cap_barrier(req: &Request, env: &Env, db: &worker::D1Database) -> Result<(), ApiError> {
+    let cfg = crate::config::Config::from_env(env);
+    if !crate::parts::security::routes::fault(req, &cfg, "cap_pause")? {
+        return Ok(());
+    }
+    let header = |name: &str| -> Option<String> {
+        req.headers()
+            .get(name)
+            .ok()
+            .flatten()
+            .filter(|value| !value.is_empty())
+    };
+    let (Some(key), Some(tag)) = (header("x-barrier"), header("x-barrier-tag")) else {
+        return Ok(());
+    };
+    run_batch_n(
+        db,
+        vec![(
+            "INSERT OR IGNORE INTO _test_barrier (key, tag) VALUES (?1, ?2)",
+            vec![text(&key), text(&tag)],
+        )],
+    )
+    .await
+    .map_err(|_| ApiError::Internal("test barrier is missing"))?;
+    let mut arrived = 0i64;
+    for _ in 0..200 {
+        #[derive(Deserialize)]
+        struct CountRow {
+            c: i64,
+        }
+        arrived = bound(
+            db,
+            "SELECT count(*) AS c FROM _test_barrier WHERE key = ?1",
+            &[text(&key)],
+        )?
+        .first::<CountRow>(None)
+        .await
+        .map_err(|_| ApiError::Internal("failed to read test barrier"))?
+        .map(|row| row.c)
+        .unwrap_or(0);
+        if arrived >= 2 {
+            break;
+        }
+        worker::Delay::from(std::time::Duration::from_millis(50)).await;
+    }
+    if arrived < 2 {
+        return Err(ApiError::Internal(
+            "test barrier timed out: الطلب التاني ما وصلش نقطة الوقفة",
+        ));
+    }
+    Ok(())
 }
 
 /// رقم مرجعي فريد لكل حركة وكل خطوة: بادئة + ١٠ حروف من معرّف عشوائي.

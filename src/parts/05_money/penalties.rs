@@ -309,6 +309,8 @@ pub async fn sign(mut req: Request, env: &Env) -> Result<Response, ApiError> {
     if !cap::cap_allows(&db, amount, &body.employee_id, &month, None, None, &date).await? {
         return Err(ApiError::Validation("تم الوصول للحد الأقصى"));
     }
+    #[cfg(feature = "fault-injection")]
+    super::common::cap_barrier(&req, env, &db).await?;
     let limit = int_setting_checked(env, "penalties.max_same_type_per_day").await?;
     let reason = body
         .reason

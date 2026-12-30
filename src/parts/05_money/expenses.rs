@@ -132,6 +132,8 @@ pub async fn create(mut req: Request, env: &Env) -> Result<Response, ApiError> {
     if !cap::cap_allows(&db, body.amount_piasters, &employee_id, &month, None, None, &date).await? {
         return Err(ApiError::Validation("تم الوصول للحد الأقصى"));
     }
+    #[cfg(feature = "fault-injection")]
+    super::common::cap_barrier(&req, env, &db).await?;
 
     let id = crate::parts::security::session::uuid_like()?;
     let reference = reference("EXP")?;

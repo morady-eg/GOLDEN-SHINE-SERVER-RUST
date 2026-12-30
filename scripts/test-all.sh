@@ -645,7 +645,9 @@ note "سطور تدقيق الاعتماد في قاعدة الإنتاج: ${pro
 kill_all; wait_gone || true
 
 say "٧) التحقق قبل كتابة التقرير: شجرة نضيفة و main مطابق للريموت"
-dirty=$(git status --porcelain)
+# ملفات التشغيل المولّدة (التقرير وسجل التشغيلين) بتتكتب من التشغيل نفسه، فمش «تغييرات كود»:
+# بنستثنيها من فحص النضافة، وأي حاجة تانية بتوقف التشغيل زي الأول.
+dirty=$(git status --porcelain | grep -vE '^.. docs/review/test-(report\.md|runs\.jsonl)$' || true)
 if [ -n "$dirty" ]; then
   note "فيه تغييرات غير مرفوعة — ممنوع نكتب أرقام على كود مش مرفوع:"
   echo "$dirty" | sed 's/^/     /'

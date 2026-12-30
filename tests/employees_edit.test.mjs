@@ -89,7 +89,7 @@ test("بند ٧: انتقالات الحالة المسموحة بس، ونفس 
   assert.equal(terminal.status, 409, `منتهي ما بيرجعش: ${terminal.status}`);
 });
 
-test("بند ٨: المرتب بيسري من أول الشهر اللي بعده، والموظف ممنوع يعدّل", async () => {
+test("بند ٨: أول مرتب بيسري من أول الشهر الحالي، والتعديل من أول الشهر اللي بعده، والموظف ممنوع يعدّل", async () => {
   const token = await opsToken();
   const employee = await makeEmployee(token, "3003");
   const headers = { authorization: `Bearer ${token}` };
@@ -99,10 +99,23 @@ test("بند ٨: المرتب بيسري من أول الشهر اللي بعد�
   assert.equal(salary.status, 201, `إضافة المرتب فشلت: ${salary.status}`);
   const body = await salary.json();
   assert.match(body.effective_from, /^\d{4}-\d{2}-01$/, `تاريخ سريان غلط: ${body.effective_from}`);
+  // قرار ٣٠ ديسمبر ٢٠٢٦: أول مرتب ساري من أول الشهر الحالي.
+  const now = new Date();
+  const currentMonth = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}-01`;
+  assert.equal(body.effective_from, currentMonth, `أول مرتب لازم يبدأ من الشهر الحالي: ${body.effective_from}`);
 
+  // التعديل بعد كده بيسري من أول الشهر اللي بعده، فتسجيل تاني بينجح بتاريخ مختلف.
   const again = await post(`/v1/employees/${employee.id}/salary`,
     { basic_piasters: 600000 }, headers);
-  assert.equal(again.status, 409, `نفس تاريخ السريان لازم 409: ${again.status}`);
+  assert.equal(again.status, 201, `تعديل المرتب لازم ينجح بتاريخ سريان جديد: ${again.status}`);
+  const changed = await again.json();
+  assert.notEqual(changed.effective_from, body.effective_from, "تاريخ السريان لازم يتغيّر");
+  assert.ok(changed.effective_from > body.effective_from, "التعديل بيسري من الشهر اللي بعده");
+
+  // نفس تاريخ السريان تاني = 409.
+  const duplicate = await post(`/v1/employees/${employee.id}/salary`,
+    { basic_piasters: 700000 }, headers);
+  assert.equal(duplicate.status, 409, `نفس تاريخ السريان لازم 409: ${duplicate.status}`);
 
   // الموظف نفسه: ممنوع يعدّل مرتبه حتى لو عنده الصلاحية.
   await post("/v1/users", {

@@ -645,13 +645,18 @@ pub async fn decide_cancel_request(mut req: Request, env: &Env, id: &str) -> Res
         .cancel_request_reason
         .clone()
         .unwrap_or_else(|| "طلب إلغاء من المشرف العام".to_string());
-    let reason = body
+    let given_reason = body
         .reason
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .map(str::to_string)
-        .unwrap_or(requested_reason);
+        .map(str::to_string);
+    // الرفض لازم يكون بسببه هو: سبب طلب المشرف مش سبب قرار المدير. لو السبب ناقص الطلب
+    // بيترفض بالكامل وما بيتصفّرش (وإلا كان الرفض بيتسجل بسبب المشرف نفسه).
+    if body.decision == "reject" && given_reason.is_none() {
+        return Err(ApiError::Validation("سبب رفض طلب الإلغاء مطلوب"));
+    }
+    let reason = given_reason.unwrap_or(requested_reason);
 
     let mut statements: Vec<Statement>;
     let status;

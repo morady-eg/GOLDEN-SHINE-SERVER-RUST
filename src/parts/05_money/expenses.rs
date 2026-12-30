@@ -144,7 +144,7 @@ pub async fn create(mut req: Request, env: &Env) -> Result<Response, ApiError> {
                       WHERE employee_id = ?2 AND work_date = ?4
                         AND status IN ('pending','first_approved','approved')) < ?7
                 AND ",
-            crate::cap_sql_request!(8)
+            crate::cap_sql!(8)
         ),
         {
             let mut values: Vec<wasm_bindgen::JsValue> = vec![
@@ -265,7 +265,7 @@ pub async fn edit(mut req: Request, env: &Env, id: &str) -> Result<Response, Api
                   WHERE id = ?2 AND status = 'pending'
                     AND (strftime('%s','now') - strftime('%s', created_at)) < ?3
                     AND ",
-                crate::cap_sql_request!(4)
+                crate::cap_sql!(4)
             ),
             {
                 let mut values: Vec<wasm_bindgen::JsValue> =

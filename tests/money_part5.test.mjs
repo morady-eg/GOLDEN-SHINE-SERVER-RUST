@@ -696,3 +696,69 @@ test("التطبيقات: الموظف بيوصله إشعار التسجيل ا
   const kinds = (Array.isArray(inbox) ? inbox : []).map((row) => row.kind);
   assert.ok(kinds.includes("extra_shift_approved"), `إشعار الاعتماد لازم يوصل: ${kinds.join(",")}`);
 });
+
+test("السقف: إنشاء مصروف وتوقيع جزاء في نفس اللحظة — واحد بس بيعدّي", async () => {
+  await opsSession();
+  const worker = await makeEmployee(231);
+  await setSalary(worker.employee.id, 300000); // المتاح ٢٥٠٠ جنيه
+  const emp = { authorization: `Bearer ${worker.token}` };
+  const headers = await ops();
+  const item = await makeCatalogItem(`جزاء تزامن ${RUN}231`, 10); // ١٠٠٠ جنيه
+
+  // الحارس واحد في المسارين: مصروف ٢٠٠٠ (معلّق) وجزاء ١٠٠٠ في نفس اللحظة على سقف ٢٥٠٠.
+  const [expense, penalty] = await Promise.all([
+    post("/v1/expenses", { amount_piasters: 200000 }, emp),
+    post("/v1/penalties", { employee_id: worker.employee.id, catalog_id: item.id, reason: "تزامن" }, headers),
+  ]);
+  const statuses = [expense.status, penalty.status].sort();
+  assert.equal(statuses.filter((code) => code === 201).length, 1, `واحد بس لازم يعدّي: ${statuses.join(",")}`);
+  assert.equal(statuses[1], 422, `الخاسر لازم يترفض بالسقف: ${statuses.join(",")}`);
+
+  // اللي في القاعدة ما يعدّيش السقف: إما مصروف معلّق وإما جزاء نشط، مش الاتنين.
+  const expensesIn = sql(`SELECT count(*) AS c FROM expenses WHERE employee_id = '${worker.employee.id}'
+                            AND status IN ('pending','first_approved','approved')`);
+  const penaltiesIn = sql(`SELECT count(*) AS c FROM penalties WHERE employee_id = '${worker.employee.id}'
+                             AND status = 'active' AND ops_approval_status IN ('not_required','approved')`);
+  const eCount = Number((expensesIn.match(/"c":\s*(\d+)/) || [])[1] ?? -1);
+  const pCount = Number((penaltiesIn.match(/"c":\s*(\d+)/) || [])[1] ?? -1);
+  assert.equal(eCount + pCount, 1, `حركة واحدة بس في القاعدة: مصاريف=${eCount} جزاءات=${pCount}`);
+});
+
+test("طلب إلغاء الجزاء: الرفض من غير سبب ٤٢٢ والطلب مايتصفّرش", async () => {
+  await opsSession();
+  const worker = await makeEmployee(241);
+  await setSalary(worker.employee.id, 600000);
+  const supervisor = await makeSupervisor(242, worker.employee.id);
+  const gs = { authorization: `Bearer ${supervisor.token}` };
+  const headers = await ops();
+  const item = await makeCatalogItem(`جزاء سبب ناقص ${RUN}241`, 1);
+
+  const signed = await (await post("/v1/penalties",
+    { employee_id: worker.employee.id, catalog_id: item.id, reason: "جزاء" }, gs)).json();
+  await post(`/v1/penalties/${signed.id}/approve`, {}, headers);
+  await post(`/v1/penalties/${signed.id}/cancel`, { reason: "اتسجل بالغلط" }, gs);
+
+  // رفض من غير سبب: مرفوض، والطلب لسه مفتوح وسببه ما اتكتبش كسبب قرار.
+  const noReason = await post(`/v1/penalties/${signed.id}/cancel-request`, { decision: "reject" }, headers);
+  assert.equal(noReason.status, 422, `الرفض من غير سبب لازم ٤٢٢: ${noReason.status}`);
+  assert.equal((await noReason.json()).error.message, "سبب رفض طلب الإلغاء مطلوب");
+
+  const stillOpen = await (await get("/v1/penalties", headers)).json();
+  const openRow = stillOpen.penalties.find((entry) => entry.id === signed.id);
+  assert.ok(openRow.cancel_requested_at, "طلب الإلغاء ما اتصفّرش بعد الرفض الناقص");
+  assert.equal(openRow.cancel_decision_reason, null, "مفيش سبب قرار اتسجل");
+
+  // وسبب فاضي بالمسافات زي ما هو.
+  const blank = await post(`/v1/penalties/${signed.id}/cancel-request`,
+    { decision: "reject", reason: "   " }, headers);
+  assert.equal(blank.status, 422, `السبب الفاضي لازم ٤٢٢: ${blank.status}`);
+
+  // وبسبب: بينجح وبيتحفظ.
+  const withReason = await post(`/v1/penalties/${signed.id}/cancel-request`,
+    { decision: "reject", reason: "الجزاء مستحق" }, headers);
+  assert.equal(withReason.status, 200, `الرفض بسبب فشل: ${withReason.status}`);
+  const rows = await (await get("/v1/penalties", headers)).json();
+  const row = rows.penalties.find((entry) => entry.id === signed.id);
+  assert.equal(row.cancel_requested_at, null, "الطلب اتصفّر بعد الرفض الصحيح");
+  assert.equal(row.cancel_decision_reason, "الجزاء مستحق", "سبب القرار اتحفظ");
+});

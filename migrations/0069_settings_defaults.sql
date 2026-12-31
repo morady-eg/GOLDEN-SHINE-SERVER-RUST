@@ -77,17 +77,17 @@ UPDATE rule_limits SET default_value = CASE field
   ELSE NULL END;
 
 
+-- إعدادات ملغية: الصف بيفضل موجود للتوافق، بس مابيتحكمش في أي حاجة.
+-- `money.expense_cap_percent` (قرار محمد، ٣١ ديسمبر ٢٠٢٦): القاعدة الفعلية سقف بالأرضية
+-- في `src/parts/05_money/cap.rs` (`payroll.net_floor_piasters`)، والنسبة قاعدة قديمة اتشالت.
+ALTER TABLE settings ADD COLUMN deprecated INTEGER NOT NULL DEFAULT 0;
+
 -- `security.password_iterations` إعداد ميت (جولة مراجعة ١، ٣١ ديسمبر ٢٠٢٦): مسار التشفير في
 -- `src/parts/01_security/hash.rs` بيستخدم ثابت `ITERATIONS = 5_000` ومش بيقرا الإعداد خالص.
 -- الصف بيفضل للتوافق، والقيمة بتعكس الثابت للتوثيق بس، ومعلّم ملغي (مابيتعدلش ومابيتعادش تعيينه).
 -- توصيل الإعداد بالتنفيذ = تغيير في مسار كلمات السر، وده بند منفصل بقرار محمد.
 UPDATE settings SET value = '5000', default_value = '5000', deprecated = 1
  WHERE key = 'security.password_iterations';
-
--- إعدادات ملغية: الصف بيفضل موجود للتوافق، بس مابيتحكمش في أي حاجة.
--- `money.expense_cap_percent` (قرار محمد، ٣١ ديسمبر ٢٠٢٦): القاعدة الفعلية سقف بالأرضية
--- في `src/parts/05_money/cap.rs` (`payroll.net_floor_piasters`)، والنسبة قاعدة قديمة اتشالت.
-ALTER TABLE settings ADD COLUMN deprecated INTEGER NOT NULL DEFAULT 0;
 
 UPDATE settings SET deprecated = 1 WHERE key = 'money.expense_cap_percent';
 

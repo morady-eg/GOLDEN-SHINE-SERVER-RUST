@@ -271,6 +271,9 @@ struct CheckInBody {
     captured_at: String,
     #[serde(default)]
     offline: bool,
+    /// التطبيق بيبلّغ إن الموقع جاي من mock provider. أي بصمة كده بتروح مراجعة.
+    #[serde(default)]
+    mock: bool,
     #[serde(default)]
     site_id: Option<String>,
     #[serde(default)]
@@ -327,6 +330,9 @@ pub async fn check_in(mut req: Request, env: &Env) -> Result<Response, ApiError>
     if body.offline && bool_setting(env, "attendance.review_on_offline").await? {
         review_reasons.push("بصمة أوفلاين".to_string());
     }
+    if body.mock {
+        review_reasons.push("موقع وهمي (mock) — مراجعة".to_string());
+    }
     let max_accuracy = int_setting_checked(env, "attendance.max_accuracy_m").await?;
     if body.accuracy_m > max_accuracy as f64 {
         review_reasons.push("دقة GPS ضعيفة".to_string());
@@ -345,8 +351,9 @@ pub async fn check_in(mut req: Request, env: &Env) -> Result<Response, ApiError>
         }
     }
 
-    // ٣) الوردية.
-    let check_date = date_of_utc(captured);
+    // ٣) الوردية. **وقت السيرفر** هو مرجع التاريخ والتأخير (قرار ٢٤ و٢٩ ديسمبر):
+    // وقت الجهاز (`captured_at`) بيتسجل للمعلومة والتدقيق بس، ومابيدخلش في حساب التأخير.
+    let check_date = date_of_utc(now);
     let (rules, _) = resolve_rules(&db, Some(&site.id)).await?;
     let shifts = site_shifts(&db, &site.id).await?;
     let own_shift = if own_site { employee.shift_id.clone() } else { None };
@@ -381,14 +388,14 @@ pub async fn check_in(mut req: Request, env: &Env) -> Result<Response, ApiError>
         let mut ordered = candidates.clone();
         ordered.sort_by_key(|row| if row.0 == own { 0 } else { 1 });
         let mut decided = choose_shift(
-            &ordered, captured, &check_date, &rules, max_minutes, tie_minutes, Some(own),
+            &ordered, now, &check_date, &rules, max_minutes, tie_minutes, Some(own),
         );
         if decided.shift_id.as_deref() != Some(own) {
             review_reasons.push("بصمة على وردية غير وردية الملف".to_string());
         }
         decided
     } else {
-        choose_shift(&candidates, captured, &check_date, &rules, max_minutes, tie_minutes, None)
+        choose_shift(&candidates, now, &check_date, &rules, max_minutes, tie_minutes, None)
     };
     if let Some(reason) = choice.review_reason.clone() {
         review_reasons.push(reason);
@@ -464,6 +471,29 @@ pub async fn check_in(mut req: Request, env: &Env) -> Result<Response, ApiError>
             wasm_bindgen::JsValue::from_f64(late_deduction as f64),
         ],
     )];
+
+    // تدقيق لكل بصمة بإحداثياتها ودقتها ومصدرها وحالة المراجعة (خطة مكافحة تزوير
+    // الموقع): البصمة نفسها بتتسجل هنا حتى لو راحت مراجعة.
+    statements.push((
+        "INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, old_value, new_value)
+         VALUES (?1, 'attendance.check_in', 'attendance', ?2, NULL, ?3)",
+        vec![
+            wasm_bindgen::JsValue::from_str(&actor.id),
+            wasm_bindgen::JsValue::from_str(&id),
+            wasm_bindgen::JsValue::from_str(
+                &serde_json::json!({
+                    "lat": body.lat,
+                    "lng": body.lng,
+                    "accuracy_m": body.accuracy_m,
+                    "source": if body.offline { "offline" } else { "gps" },
+                    "mock": body.mock,
+                    "status": status,
+                    "review_reason": review_reasons.join("، "),
+                })
+                .to_string(),
+            ),
+        ],
+    ));
 
     // بصمة في المراجعة مالهاش أي أثر: الراحة والرصيد البديل بيتحركوا وقت الاعتماد بس
     // (في `apply_review`)، والرفض بيرجّعهم زي ما كانوا.

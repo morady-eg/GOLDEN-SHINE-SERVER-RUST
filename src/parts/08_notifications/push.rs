@@ -138,10 +138,11 @@ pub async fn deliver(
         // مفيش مفتاح = مفيش إرسال، والإشعار بيفضل مستني في القايمة (والماسح بيعيد بعدين).
         Err(_) => return Ok(STATUS_QUEUED.to_string()),
     };
+    let allow_test_mode = test_push_allowed(&crate::config::Config::from_env(env).environment);
     let mut sent = 0usize;
     let mut last_error: Option<String> = None;
     for row in &tokens {
-        match send_one(env, &account, &row.token, item).await {
+        match send_one(env, &account, &row.token, item, allow_test_mode).await {
             Ok(()) => sent += 1,
             Err(message) => last_error = Some(message),
         }
@@ -181,14 +182,25 @@ async fn set_status(
     .map_err(|_| ApiError::Internal("failed to update notification status"))
 }
 
+/// محاكاة FCM مسموحة؟ **مش** في الإنتاج: إعداد اختباري كان هيسجل إشعار "sent"
+/// وهو ما خرجش من السيرفر أصلًا.
+fn test_push_allowed(environment: &str) -> bool {
+    environment != "production"
+}
+
 /// إرسال لجهاز واحد.
 async fn send_one(
     env: &Env,
     account: &ServiceAccount,
     token: &str,
     item: &Notification,
+    allow_test_mode: bool,
 ) -> Result<(), String> {
-    // مسار الاختبار: مفتاح فيه `test` بيحدد النتيجة من غير شبكة.
+    // مسار الاختبار: مفتاح فيه `test` بيحدد النتيجة من غير شبكة. **ممنوع في الإنتاج**:
+    // إعداد اختباري وصل للبيئة الغلط كان هيسجل الإشعار "sent" وهو ما خرجش من السيرفر.
+    if account.test.is_some() && !allow_test_mode {
+        return Err("محاكاة FCM ممنوعة في الإنتاج".to_string());
+    }
     if let Some(mode) = account.test.as_deref() {
         return if mode == "ok" {
             Ok(())
@@ -385,4 +397,16 @@ fn base64_decode(input: &str) -> Option<Vec<u8>> {
         }
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_push_allowed;
+
+    #[test]
+    fn fcm_test_mode_is_never_allowed_in_production() {
+        assert!(!test_push_allowed("production"), "الإنتاج ما يقبلش محاكاة FCM");
+        assert!(test_push_allowed("local"), "المحلي بيقبل");
+        assert!(test_push_allowed("test"), "بيئة الاختبار بتقبل");
+    }
 }

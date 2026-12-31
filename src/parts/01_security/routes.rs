@@ -193,6 +193,21 @@ async fn password_min_length(env: &Env) -> Result<i64, ApiError> {
     crate::parts::attendance::settings::int_setting_checked(env, "security.password_min_length").await
 }
 
+/// عنوان الطلب لحد المحاولات.
+///
+/// غياب الهيدر **مش** بيتخطى حد الـIP: بيقع في دلو مشترك `unknown`، فالحد بيفضل مطبق.
+/// (الإنتاج: Cloudflare بيحط `cf-connecting-ip` دايمًا.) قبل كده كانت مسارات إعادة
+/// التعيين بتبعت `""`، وشرط `?3 = ''` كان بيلغي حد الـIP بالكامل.
+fn attempt_ip(req: &Request) -> String {
+    req.headers()
+        .get("cf-connecting-ip")
+        .ok()
+        .flatten()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
 /// حجز محاولة **قبل** التحقق، في جملة واحدة ذرية.
 /// بيرجّع `Some(id)` لو المحاولة اتحجزت، و`None` لو الحد اتعدى.
 /// فشل الكتابة بيرجّع خطأ — مفيش محاولة من غير تسجيل.
@@ -212,8 +227,8 @@ async fn reserve_attempt(
          SELECT ?1, ?2, ?3, 0, ?4
          WHERE (SELECT count(*) FROM login_attempts
                  WHERE mobile = ?1 AND success = 0 AND at >= ?5) < ?6
-           AND (?3 = '' OR (SELECT count(*) FROM login_attempts
-                 WHERE ip = ?3 AND success = 0 AND at >= ?5) < ?7)
+           AND (SELECT count(*) FROM login_attempts
+                 WHERE ip = ?3 AND success = 0 AND at >= ?5) < ?7
          RETURNING id",
         &[
             wasm_bindgen::JsValue::from_str(account),
@@ -1603,7 +1618,7 @@ pub async fn reset_password(mut req: Request, env: &Env, cfg: &Config) -> Result
             &db,
             &format!("reset_issue:{}", attempt_key(env, &body.mobile)?),
             Some(&user.id),
-            "",
+            &attempt_ip(&req),
             "reset_issue",
             crate::parts::attendance::settings::int_setting_checked(env, "security.reset_codes_per_window").await?,
             crate::parts::attendance::settings::int_setting_checked(env, "security.max_failed_attempts_ip").await?,
@@ -1733,7 +1748,7 @@ pub async fn reset_password_confirm(mut req: Request, env: &Env, cfg: &Config) -
         &db,
         &format!("reset:{}", attempt_key(env, &body.mobile)?),
         None,
-        "",
+        &attempt_ip(&req),
         "reset_confirm",
         crate::parts::attendance::settings::int_setting_checked(env, "security.max_failed_attempts_account").await?,
         crate::parts::attendance::settings::int_setting_checked(env, "security.max_failed_attempts_ip").await?,

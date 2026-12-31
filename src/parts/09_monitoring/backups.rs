@@ -57,6 +57,11 @@ fn var(env: &Env, name: &str) -> Result<String, ApiError> {
         .map_err(|_| ApiError::Internal("backup configuration variable is missing"))
 }
 
+/// وضع التخزين الاختباري مسموح؟ **مش** في الإنتاج، مهما كان المتغير مضبوط.
+fn test_storage_allowed(environment: &str, requested: bool) -> bool {
+    !(requested && environment == "production")
+}
+
 struct Storage {
     endpoint: String,
     bucket: String,
@@ -67,11 +72,17 @@ struct Storage {
 }
 
 impl Storage {
-    fn from_env(env: &Env) -> Result<Self, ApiError> {
-        let test_mode = env
+    fn from_env(env: &Env, cfg: &Config) -> Result<Self, ApiError> {
+        let requested_test_mode = env
             .var("TIGRIS_TEST")
             .map(|value| value.to_string() == "ok")
             .unwrap_or(false);
+        // وضع التخزين الاختباري بيكتب في D1 بدل Tigris. في الإنتاج ده ممنوع تمامًا:
+        // متغير غلط في البيئة كان ممكن يخلي النسخة "verified" وهي مش مرفوعة.
+        if !test_storage_allowed(&cfg.environment, requested_test_mode) {
+            return Err(ApiError::Internal("TIGRIS_TEST is not allowed in production"));
+        }
+        let test_mode = requested_test_mode;
         let endpoint = var(env, "TIGRIS_ENDPOINT")?;
         let bucket = var(env, "TIGRIS_BUCKET")?;
         let region = env
@@ -781,7 +792,8 @@ async fn claim(
     bound(
         database,
         "UPDATE backup_runs
-            SET status = 'failed', note = 'انتهت مدة الحجز قبل ما التشغيل يخلص'
+            SET status = 'failed', note = 'انتهت مدة الحجز قبل ما التشغيل يخلص',
+                lease = 'stale:' || id, locked_until = NULL
           WHERE status = 'pending' AND locked_until IS NOT NULL AND locked_until < ?1",
         &[wasm_bindgen::JsValue::from_str(now)],
     )?
@@ -822,6 +834,7 @@ async fn claim(
 async fn finish(
     database: &worker::D1Database,
     id: &str,
+    lease: &str,
     status: &str,
     file_key: Option<&str>,
     bytes: i64,
@@ -840,11 +853,12 @@ async fn finish(
     bound(
         database,
         "UPDATE backup_runs
-            SET status = ?2, file_key = ?3, bytes = ?4, row_counts_json = ?5, note = ?6,
-                verified_at = ?7, locked_until = NULL
-          WHERE id = ?1",
+            SET status = ?3, file_key = ?4, bytes = ?5, row_counts_json = ?6, note = ?7,
+                verified_at = ?8, locked_until = NULL
+          WHERE id = ?1 AND lease = ?2",
         &[
             wasm_bindgen::JsValue::from_str(id),
+            wasm_bindgen::JsValue::from_str(lease),
             wasm_bindgen::JsValue::from_str(status),
             text(file_key),
             wasm_bindgen::JsValue::from_f64(bytes as f64),
@@ -856,6 +870,22 @@ async fn finish(
     .run()
     .await
     .map_err(|_| ApiError::Internal("failed to close the backup run"))?;
+    // الحجز اتسحب (تشغيل تاني بقى مالك الصف)؟ التحديث ما مسش حاجة، والتشغيل ده
+    // مالوش حق يغيّر حالة النسخة.
+    let owned = bound(
+        database,
+        "SELECT id FROM backup_runs WHERE id = ?1 AND lease = ?2",
+        &[
+            wasm_bindgen::JsValue::from_str(id),
+            wasm_bindgen::JsValue::from_str(lease),
+        ],
+    )?
+    .first::<IdRow>(None)
+    .await
+    .map_err(|_| ApiError::Internal("failed to read the backup lease"))?;
+    if owned.is_none() {
+        return Err(ApiError::Internal("backup lease was lost"));
+    }
     Ok(())
 }
 
@@ -867,7 +897,7 @@ pub async fn run(
     req: Option<&Request>,
 ) -> Result<Outcome, ApiError> {
     let database = db(env)?;
-    let storage = Storage::from_env(env)?;
+    let storage = Storage::from_env(env, cfg)?;
     let at = now_iso();
     let day = at.chars().take(10).collect::<String>();
     let id = uuid_like()?;
@@ -882,25 +912,22 @@ pub async fn run(
         if let Err(error) =
             crate::parts::security::routes::barrier(request, env, &database, "backup_pause").await
         {
-            let _ = finish(&database, &id, "failed", None, 0, None, Some("فشل حاجز الاختبار")).await;
+            let _ = finish(&database, &id, &id, "failed", None, 0, None, Some("فشل حاجز الاختبار")).await;
             return Err(error);
         }
     }
     #[cfg(not(feature = "fault-injection"))]
     let _ = req;
 
-    // التشغيل المفروض ليه مسار مستقل — ما بيدوسش على نسخة اليوم.
-    let prefix = if force {
-        format!("backup/{day}/run-{id}")
-    } else {
-        format!("backup/{day}")
-    };
+    // كل تشغيل له مساره المستقل — حتى اليومي. تشغيلان (قديم انتهى حجزه وواحد جديد)
+    // ما بيكتبوش في نفس الملفات، والـmanifest بيتحدد من صف التشغيل نفسه.
+    let prefix = format!("backup/{day}/run-{id}");
 
     let names = match tables(&database).await {
         Ok(names) => names,
         Err(error) => {
             let note = format!("فشل تعداد الجداول: {}", error.log_message());
-            finish(&database, &id, "failed", None, 0, None, Some(&note)).await?;
+            finish(&database, &id, &id, "failed", None, 0, None, Some(&note)).await?;
             return Err(error);
         }
     };
@@ -910,7 +937,7 @@ pub async fn run(
             Ok(table_stats) => stats.push(table_stats),
             Err(error) => {
                 let note = format!("فشل تصدير {}: {}", name, error.log_message());
-                finish(&database, &id, "failed", None, 0, None, Some(&note)).await?;
+                finish(&database, &id, &id, "failed", None, 0, None, Some(&note)).await?;
                 return Err(error);
             }
         }
@@ -946,7 +973,7 @@ pub async fn run(
     let manifest_key = format!("{prefix}/manifest.json");
     if let Err(error) = storage.put(env, &manifest_key, manifest.to_string().into_bytes()).await {
         let note = format!("فشل رفع الـmanifest: {}", error.log_message());
-        finish(&database, &id, "failed", None, 0, None, Some(&note)).await?;
+        finish(&database, &id, &id, "failed", None, 0, None, Some(&note)).await?;
         return Err(error);
     }
 
@@ -962,7 +989,7 @@ pub async fn run(
         Ok(ok) => ok,
         Err(error) => {
             let note = format!("فشل التحقق: {}", error.log_message());
-            finish(&database, &id, "failed", Some(&manifest_key), total_bytes, None, Some(&note)).await?;
+            finish(&database, &id, &id, "failed", Some(&manifest_key), total_bytes, None, Some(&note)).await?;
             return Err(error);
         }
     };
@@ -975,6 +1002,7 @@ pub async fn run(
     );
     finish(
         &database,
+        &id,
         &id,
         if verified { "verified" } else { "done" },
         Some(&manifest_key),
@@ -1225,7 +1253,7 @@ pub async fn list_runs(req: &Request, env: &Env) -> Result<Response, ApiError> {
 
 #[cfg(test)]
 mod tests {
-    use super::is_data_table;
+    use super::{is_data_table, test_storage_allowed};
 
     #[test]
     fn internal_tables_are_not_data_tables() {
@@ -1245,5 +1273,12 @@ mod tests {
         for name in ["users", "backup_runs", "settings", "attendance", "employee_photos"] {
             assert!(is_data_table(name), "{name} بيانات عمل ولازم تتصدّر");
         }
+    }
+
+    #[test]
+    fn test_storage_is_never_allowed_in_production() {
+        assert!(!test_storage_allowed("production", true), "الإنتاج ما يقبلش وضع اختباري");
+        assert!(test_storage_allowed("local", true), "المحلي بيقبل");
+        assert!(test_storage_allowed("production", false), "غياب الوضع الاختباري عادي");
     }
 }

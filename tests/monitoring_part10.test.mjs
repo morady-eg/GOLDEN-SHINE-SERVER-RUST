@@ -164,6 +164,7 @@ test("تقرير الأخطاء: فلترة بالفترة ورفض التاري
     "2026-99-99", "2026-13-01", "2026-00-10", "2026-12-32",
     "2026-02-31", "2026-02-29", "2026-04-31", // تقويم: ٢٠٢٦ مش سنة كبيسة
     "2026-12-31T99:99:00Z", "2026-12-31T10:00:00+9", "2026-12-31T10:00:00+24:00",
+    "2026-12-31T12.5:30Z", "2026-12-31T10:30.5:00Z", // الكسر في الثواني بس
     "2026-12-31T10:60:00Z", "2026-12-31T10:00:00+05:70",
   ]) {
     const invalid = await get(`/v1/admin/error-report?from=${encodeURIComponent(value)}`, headers);
@@ -363,4 +364,44 @@ test("التحقق بيرفض manifest مش مطابق لمجموع الـchunks
 
   const row = sql(`SELECT status, note FROM backup_runs WHERE id = '${id}'`);
   assert.match(row, /"status":\s*"done"/, `صف التشغيل: ${row}`);
+});
+
+test("التحقق بيرفض manifest فيه مفتاح chunk مكرر", async () => {
+  sql("CREATE TABLE IF NOT EXISTS _test_barrier (key TEXT NOT NULL, tag TEXT PRIMARY KEY, at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))");
+  const barrier = `backupd-${RUN}-${Date.now()}`;
+  const headers = {
+    "x-migrate-token": MIGRATE,
+    "x-fault": "backup_verify_pause",
+    "x-barrier": barrier,
+    "x-barrier-tag": `d-${barrier}`,
+    "x-barrier-count": "1",
+    "x-barrier-go": "1",
+  };
+  const pending = post("/v1/admin/backup-run", {}, headers);
+  let paused = 0;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    paused = one(sql(`SELECT count(*) AS c FROM _test_barrier WHERE key = '${barrier}'`));
+    if (paused > 0) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.equal(paused, 1, "الطلب وقف قبل التحقق");
+
+  const id = sql(`SELECT id FROM backup_runs WHERE status = 'pending' ORDER BY at DESC LIMIT 1`)
+    .match(/"id":\s*"([^"]+)"/)?.[1];
+  const day = new Date().toISOString().slice(0, 10);
+  const manifestKey = `backup/${day}/run-${id}/manifest.json`;
+  const manifest = JSON.parse(
+    JSON.parse(sql(`SELECT body FROM _test_backup_objects WHERE key = '${manifestKey}'`))[0].results[0].body,
+  );
+  const multi = manifest.tables.find((table) => table.chunks.length >= 2);
+  assert.ok(multi, "لازم جدول بأكتر من chunk");
+  // نكرر مفتاح أول chunk مكان التاني: المجموع والأحجام والبصمات زي ما هي.
+  multi.chunks[1] = { ...multi.chunks[0] };
+  const body = JSON.stringify(manifest).replace(/'/g, "''");
+  sql(`UPDATE _test_backup_objects SET body = '${body}' WHERE key = '${manifestKey}'`);
+
+  sql(`INSERT OR IGNORE INTO _test_barrier (key, tag) VALUES ('${barrier}', 'go:${barrier}')`);
+  const result = await (await pending).json();
+  assert.equal(result.verified, false, "التحقق فشل: مفتاح مكرر");
+  assert.equal(result.status, "done", `الحالة done: ${result.status}`);
 });

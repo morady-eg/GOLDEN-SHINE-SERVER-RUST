@@ -68,18 +68,29 @@ src = sqlite3.connect(SRC)
 
 
 def structure(connection, name):
-    """بنية الجدول: الأعمدة وأنواعها، الفهارس، والمفاتيح الأجنبية."""
+    """بنية الجدول كاملة: أعمدة بترتيبها ونوعها وNOT NULL والافتراضي والمفتاح،
+    الفهارس بأعمدتها وترتيبها وunique، والمفاتيح الأجنبية بسلوك ON UPDATE/ON DELETE."""
     columns = [
-        (row[1], row[2] or "", row[3], row[5])
+        (row[0], row[1], row[2] or "", row[3], row[4], row[5])
         for row in connection.execute('PRAGMA table_info("%s")' % name)
     ]
-    indexes = sorted(
-        (row[1], row[2]) for row in connection.execute('PRAGMA index_list("%s")' % name)
-    )
+    indexes = []
+    for row in connection.execute('PRAGMA index_list("%s")' % name):
+        index_name = row[1]
+        members = [
+            (member[0], member[2])
+            for member in connection.execute('PRAGMA index_info("%s")' % index_name)
+        ]
+        indexes.append((index_name, row[2], row[3], tuple(members)))
     foreign = sorted(
-        (row[2], row[3], row[4]) for row in connection.execute('PRAGMA foreign_key_list("%s")' % name)
+        (row[2], row[3], row[4], row[5], row[6])
+        for row in connection.execute('PRAGMA foreign_key_list("%s")' % name)
     )
-    return {"columns": sorted(columns), "indexes": indexes, "foreign": foreign}
+    return {
+        "columns": sorted(columns, key=lambda item: item[0]),
+        "indexes": sorted(indexes, key=lambda item: item[0]),
+        "foreign": foreign,
+    }
 
 
 print("%-32s %8s %9s %9s %s" % ("table", "source", "manifest", "restored", "structure"))

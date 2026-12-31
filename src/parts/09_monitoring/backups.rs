@@ -652,6 +652,26 @@ async fn verify(
         return Ok(false);
     }
 
+    // تفرد: أسماء الجداول ومفاتيح الـchunks. تكرار مفتاح معناه إن نص البيانات ضاع
+    // (القراءة بترجع نفس الملف مرتين والمجموع يفضل صح) — فالتحقق يرفضه قبل أي قراءة.
+    let mut seen_tables = std::collections::HashSet::new();
+    for name in recorded.iter() {
+        if !seen_tables.insert(*name) {
+            return Ok(false);
+        }
+    }
+    let mut seen_chunks = std::collections::HashSet::new();
+    for table in list {
+        if let Some(chunks) = table.get("chunks").and_then(serde_json::Value::as_array) {
+            for chunk in chunks {
+                let key = chunk.get("key").and_then(serde_json::Value::as_str).unwrap_or_default();
+                if key.is_empty() || !seen_chunks.insert(key.to_string()) {
+                    return Ok(false);
+                }
+            }
+        }
+    }
+
     let mut all_match = true;
     let mut files_checked = 0i64;
     let mut rows_sum = 0i64;

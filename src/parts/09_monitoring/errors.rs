@@ -98,31 +98,26 @@ fn valid_time(text: &str) -> bool {
         value.parse::<u32>().ok()
     };
     let clock_ok = {
+        // الصيغة: `HH:MM` أو `HH:MM:SS` أو `HH:MM:SS.mmm` — الكسر في الثواني **بس**.
         let parts: Vec<&str> = clock.split(':').collect();
         if !(2..=3).contains(&parts.len()) {
             return false;
         }
-        let (whole, fraction) = match parts[0].split_once('.') {
-            Some((whole, fraction)) => (whole, Some(fraction)),
-            None => (parts[0], None),
-        };
+        let hours_ok = number(parts[0]).map(|value| value <= 23).unwrap_or(false);
+        let minutes_ok = number(parts[1]).map(|value| value <= 59).unwrap_or(false);
         let seconds_ok = if parts.len() == 3 {
-            let (seconds, seconds_fraction) = match parts[2].split_once('.') {
+            let (seconds, fraction) = match parts[2].split_once('.') {
                 Some((seconds, fraction)) => (seconds, Some(fraction)),
                 None => (parts[2], None),
             };
             number(seconds).map(|value| value <= 59).unwrap_or(false)
-                && seconds_fraction
+                && fraction
                     .map(|text| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()))
                     .unwrap_or(true)
         } else {
-            fraction
-                .map(|text| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()))
-                .unwrap_or(true)
+            true
         };
-        number(whole).map(|value| value <= 23).unwrap_or(false)
-            && number(parts[1]).map(|value| value <= 59).unwrap_or(false)
-            && seconds_ok
+        hours_ok && minutes_ok && seconds_ok
     };
     let zone_ok = if zone.is_empty() || zone == "Z" {
         true

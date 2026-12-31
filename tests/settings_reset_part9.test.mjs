@@ -15,7 +15,7 @@ const one = (out, key = "c") => Number((out.match(new RegExp(`"${key}":\\s*(-?\\
 
 const BASE = process.env.BASE_URL ?? "http://127.0.0.1:8787";
 const PASSWORD = "Staging-Pass-1";
-const SHIFT = "33333333-3333-4333-8333-333333333333";
+const RUN = String(10 + Math.floor(Math.random() * 90));
 
 const call = (method, path, body, headers = {}) =>
   fetch(`${BASE}${path}`, {
@@ -53,19 +53,26 @@ const auditCount = (action, entityId) =>
 /** مشرف عام (دور `gs`) — لتأكيد إن الإعدادات وإعادتها لمدير التشغيل بس. */
 async function supervisorToken(suffix) {
   const headers = await ops();
-  const mobile = `0100009${suffix}`;
+  // موبايل ورقم قومي فريدين كل تشغيل: الاختبارات تتعاد على نفس القاعدة من غير ٤٠٩.
+  const mobile = `01000090${RUN}${suffix}`;
+  const job = await post("/v1/job-titles", { name_ar: `وظيفة جزء ٩ ${suffix}-${RUN}`, department: "التنفيذ" }, headers);
+  assert.ok([201, 409].includes(job.status), `الوظيفة ما اتعملتش: ${job.status}`);
+  const jobId = job.status === 201 ? (await job.json()).id : null;
+  assert.ok(jobId, "الوظيفة اتخلقت قبل كده بنفس الاسم");
+  const shift = await post("/v1/shifts",
+    { name_ar: `وردية جزء ٩ ${suffix}-${RUN}`, start_time: "08:00", duration_min: 480 }, headers);
+  assert.equal(shift.status, 201, `الوردية ما اتعملتش: ${shift.status} ${await shift.clone().text()}`);
+  const shiftId = (await shift.json()).id;
   const created = await post("/v1/employees", {
-    name_ar: `مشرف جزء ٩ ${suffix}`,
+    name_ar: `مشرف جزء ٩ ${suffix}-${RUN}`,
     mobile,
-    national_id: `2900101999${suffix}`,
-    job_id: "job-gs",
-    shift_id: SHIFT,
+    national_id: `29001019990${RUN}${suffix}`,
+    job_id: jobId,
+    shift_id: shiftId,
     hired_at: "2026-12-01",
   }, headers);
-  const employeeId = created.status === 201
-    ? (await created.json()).id
-    : sql(`SELECT id FROM employees WHERE mobile = '${mobile}'`).match(/"id":\s*"([^"]+)"/)?.[1];
-  assert.ok(employeeId, `الموظف ما اتخلقش: ${created.status}`);
+  assert.equal(created.status, 201, `الموظف ما اتخلقش: ${created.status} ${await created.clone().text()}`);
+  const employeeId = (await created.json()).id;
   await post("/v1/users", { mobile, role_code: "gs", password: PASSWORD, employee_id: employeeId }, headers);
 
   const fingerprint = `device-gs-part9-${suffix}`;
@@ -179,8 +186,8 @@ test("إعادة التعيين لقواعد الحضور: ترجّع افترا
   const row = sql(`SELECT old_value, new_value FROM audit_log
                     WHERE action = 'settings.reset' AND entity_type = 'attendance_rules'
                     ORDER BY id DESC LIMIT 1`);
-  assert.match(row, new RegExp(`"old_value":\\s*${changed}`), `التدقيق فيه القيمة القديمة: ${row}`);
-  assert.match(row, new RegExp(`"new_value":\\s*${original}`), `التدقيق فيه القيمة الجديدة: ${row}`);
+  assert.match(row, new RegExp(`"old_value":\\s*"?${changed}`), `التدقيق فيه القيمة القديمة: ${row}`);
+  assert.match(row, new RegExp(`"new_value":\\s*"?${original}`), `التدقيق فيه القيمة الجديدة: ${row}`);
   assert.equal(auditCount("settings.reset", "global"), before + 1);
 });
 

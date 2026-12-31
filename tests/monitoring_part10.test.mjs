@@ -60,7 +60,9 @@ async function supervisorToken() {
   const created = await post("/v1/employees", {
     name_ar: `مشرف مراقبة ${RUN}`,
     mobile,
-    national_id: `29001019990${RUN}1`,
+    // بادئة الرقم القومي خاصة بالجزء ١٠ (`29001019970`) — جزء ٩ بيستخدم `29001019990`،
+    // ولو الاتنين وقعوا على نفس RUN في نفس القاعدة بيحصل تعارض ٤٠٩ على الرقم القومي.
+    national_id: `29001019970${RUN}1`,
     job_id: jobId,
     shift_id: shiftId,
     hired_at: "2026-12-01",

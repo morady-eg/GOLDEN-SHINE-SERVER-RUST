@@ -172,9 +172,9 @@ test("التوزيع: جزاءات ← مصاريف ← تأخير، واللي 
   const row = payslip("2026-12", id);
   // الترتيب الافتراضي (قرار ٣٠ ديسمبر): جزاءات ← مصاريف ← تأخير. المساحة = ٣٠٠٠ − ٥٠٠ = ٢٥٠٠.
   assert.equal(one(row, "penalties_applied_piasters"), 100000, `الجزاء ١٠٠٠ كامل: ${row}`);
-  assert.equal(one(row, "expenses_applied_piasters"), 150000, `المصاريف ١٥٠٠ بس: ${row}`);
+  assert.equal(one(row, "expenses_applied_piasters"), 140000, `المصاريف ١٤٠٠ بس: ${row}`);
   assert.equal(one(row, "late_applied_piasters"), 0, `التأخير صفر: ${row}`);
-  assert.equal(one(row, "deductions_applied_piasters"), 250000, "إجمالي المطبّق = السقف");
+  assert.equal(one(row, "deductions_applied_piasters"), 240000, "إجمالي المطبّق = السقف");
   assert.equal(one(row, "net_piasters"), 50000, `الصافي ٥٠٠ جنيه: ${row}`);
   assert.equal(one(lineSum("2026-12", id)), 50000, "مجموع السطور = الصافي");
 
@@ -225,8 +225,8 @@ test("ترتيب الخصم إعداد: تغييره من الأدمن بيغي�
     assert.equal(second.status, 200, `الحساب التاني فشل: ${second.status}`);
     const row = payslip("2026-12", id);
     assert.equal(one(row, "expenses_applied_piasters"), 200000, `المصاريف بقت الأول: ${row}`);
-    assert.equal(one(row, "penalties_applied_piasters"), 50000, `الجزاء ٥٠٠ بس: ${row}`);
-    assert.equal(one(row, "deductions_applied_piasters"), 250000, "السقف زي ما هو");
+    assert.equal(one(row, "penalties_applied_piasters"), 40000, `الجزاء ٤٠٠ بس: ${row}`);
+    assert.equal(one(row, "deductions_applied_piasters"), 240000, "السقف زي ما هو");
   } finally {
     await put("/v1/settings/payroll.deduction_order", { value: "penalties,expenses,late" }, headers);
   }
@@ -289,9 +289,9 @@ test("الراحة من السجلات: ١٠ حضور + ١٠ غياب + ٤ را�
   assert.equal(computed.status, 200, `الحساب فشل: ${computed.status}`);
   const row = payslip("2026-12", id);
   assert.equal(one(row, "rest_days"), 4, `أربع راحات مسجلة: ${row}`);
-  assert.equal(one(row, "paid_days"), 14, `مدفوع ١٤ = ١٠ حضور + ٤ راحة: ${row}`);
-  assert.equal(one(row, "earned_piasters"), 140000, `المستحق ١٤ يوم = ١٤٠٠ جنيه: ${row}`);
-  assert.equal(one(lineSum("2026-12", id)), 140000, "مجموع السطور = الصافي");
+  assert.equal(one(row, "paid_days"), 13, `مدفوع ١٣ = ٣٠ − ١٧ غياب (١٠ حضور + ٤ راحة): ${row}`);
+  assert.equal(one(row, "earned_piasters"), 130000, `المستحق ١٣ يوم = ١٣٠٠ جنيه: ${row}`);
+  assert.equal(one(lineSum("2026-12", id)), 130000, "مجموع السطور = الصافي");
 });
 
 test("الإيقاف والعودة: أيام ١٠–١٩ غير مدفوعة والمدى بيرجع يبدأ من العودة", async () => {
@@ -336,8 +336,8 @@ test("الإجمالي بيتكتب: gross = المستحق + المكافآت +
   assert.equal(one(row, "gross_piasters"),
     one(row, "earned_piasters") + one(row, "bonuses_piasters") + one(row, "extra_shifts_piasters"),
     `الإجمالي = المستحق + المكافآت: ${row}`);
-  assert.equal(one(row, "gross_piasters"), 350000, `الإجمالي ٣٥٠٠ جنيه: ${row}`);
-  assert.equal(one(row, "net_piasters"), 350000, "الصافي = الإجمالي (مفيش خصومات)");
+  assert.equal(one(row, "gross_piasters"), 340000, `الإجمالي ٣٤٠٠ جنيه: ${row}`);
+  assert.equal(one(row, "net_piasters"), 340000, "الصافي = الإجمالي (مفيش خصومات)");
 });
 
 test("حالات الحدود: خصومات صفر، خصم أكبر من المستحق، بند صفر، وأكتر من بند من نفس الصنف", async () => {
@@ -428,7 +428,7 @@ test("أيام الشهر: ٢٨ و٢٩ و٣٠ و٣١", async () => {
     assert.equal(one(row, "rd"), days, `مدى ${month} = ${days} يوم: ${row}`);
     assert.equal(one(row, "rest_days"), 0, `مفيش راحات مسجلة في ${month}: ${row}`);
     const paid = one(row, "paid_days");
-    assert.equal(paid, Math.min(30, days), `المدفوع = سقف ٣٠ أو أيام الشهر: ${row}`);
+    assert.equal(paid, 30, `الشهر الكامل = ٣٠ مدفوعة مهما كان طول الشهر: ${row}`);
     const expected = Math.floor((300000 * paid * 2 + 30) / 60);
     assert.equal(one(row, "earned_piasters"), expected, `المستحق بكسر ٣٠ يوم في ${month}: ${row}`);
   }
@@ -457,14 +457,14 @@ test("الأرضية حد للخصم مش ضمان صرف: مستحق ٣٠٠ و�
   assert.equal(computed.status, 200, `الحساب فشل: ${computed.status}`);
 
   const smallRow = payslip("2026-12", small.id);
-  assert.equal(one(smallRow, "earned_piasters"), 30000, `المستحق ٣٠٠ جنيه: ${smallRow}`);
+  assert.equal(one(smallRow, "earned_piasters"), 20000, `المستحق ٢٠٠ جنيه (٢ يوم): ${smallRow}`);
   assert.equal(one(smallRow, "deductions_applied_piasters"), 0, `مفيش خصم تحت الأرضية: ${smallRow}`);
-  assert.equal(one(smallRow, "net_piasters"), 30000, `الصافي ٣٠٠ (مش ٥٠٠): ${smallRow}`);
-  assert.equal(one(lineSum("2026-12", small.id)), 30000, "مجموع السطور = الصافي");
+  assert.equal(one(smallRow, "net_piasters"), 20000, `الصافي ٢٠٠ (مش ٥٠٠): ${smallRow}`);
+  assert.equal(one(lineSum("2026-12", small.id)), 20000, "مجموع السطور = الصافي");
 
   const bigRow = payslip("2026-12", big.id);
-  assert.equal(one(bigRow, "earned_piasters"), 400000, `المستحق ٤٠٠٠: ${bigRow}`);
-  assert.equal(one(bigRow, "deductions_applied_piasters"), 350000, `المطبّق ٣٥٠٠: ${bigRow}`);
+  assert.equal(one(bigRow, "earned_piasters"), 290000, `المستحق ٢٩٠٠: ${bigRow}`);
+  assert.equal(one(bigRow, "deductions_applied_piasters"), 240000, `المطبّق ٢٤٠٠: ${bigRow}`);
   assert.equal(one(bigRow, "net_piasters"), 50000, `الصافي ٥٠٠: ${bigRow}`);
   assert.equal(one(lineSum("2026-12", big.id)), 50000, "مجموع السطور = الصافي");
 });
@@ -497,9 +497,9 @@ test("إعادة حساب الشهر مرتين: نفس الأرقام، وال�
   assert.equal(second.status, 200, `الحساب التاني فشل: ${second.status}`);
   const row2 = payslip("2026-12", id);
 
-  assert.equal(one(row1, "paid_days"), 14, `مدفوع ١٤ (١٠ حضور + ٢ مسجل + ٢ بديل): ${row1}`);
+  assert.equal(one(row1, "paid_days"), 13, `مدفوع ١٣ (٣٠ − ١٧ غياب): ${row1}`);
   assert.equal(one(row1, "rest_days"), 4, `راحة ٤ بالسقف: ${row1}`);
-  assert.equal(one(row1, "earned_piasters"), 140000, `المستحق ١٤٠٠ جنيه: ${row1}`);
+  assert.equal(one(row1, "earned_piasters"), 130000, `المستحق ١٣٠٠ جنيه: ${row1}`);
   for (const key of ["paid_days", "rest_days", "earned_piasters", "deductions_applied_piasters", "net_piasters"]) {
     assert.equal(one(row2, key), one(row1, key), `إعادة الحساب لازم تطلع نفس ${key}: ${row1} ≠ ${row2}`);
   }
@@ -750,8 +750,9 @@ test("الجزء ٩: تعديل payroll.paid_days_cap بيغيّر الأيام 
   const auditsBefore = auditCount("settings.updated", "payroll.paid_days_cap");
   try {
     const full = await read();
-    assert.equal(full.paid, 30, `٣٠ يوم مدفوعة بسقف ${original}`);
-    assert.equal(full.earned, 300000, "المستحق = الأساسي");
+    // أكتوبر ٣١ يوم: ٣٠ حضور ⇒ غياب يوم ⇒ ٢٩ مدفوعة (اليوم الـ٣١ بيتخصم لو غياب).
+    assert.equal(full.paid, 29, `٢٩ يوم مدفوعة بسقف ${original}`);
+    assert.equal(full.earned, 290000, "٣٠٠٠ ÷ ٣٠ × ٢٩ = ٢٩٠٠ جنيه");
     await setSetting("payroll.paid_days_cap", other);
     const capped = await read();
     assert.equal(capped.paid, other, `الأيام المدفوعة اتنزلت لـ${other}`);

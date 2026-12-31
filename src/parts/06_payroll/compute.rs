@@ -677,7 +677,9 @@ const PAYSLIPS_INSERT: &str = concat!(
               -- والنتيجة إن اليوم اللي تحت مراجعة ما بيدفعش ومش بيتحسب غياب في نفس الوقت.
               -- الشهر الجزئي (تعيين أو ترك في النص) زي ما هو: أيام الحضور × اليومية من غير تسوية.
               MIN(30, CAST((SELECT value FROM settings WHERE key = 'payroll.paid_days_cap') AS INTEGER),
-                  CASE WHEN d.r_start > date(?2) OR d.r_end < date(?3)
+                  -- الشهر الكامل بلا إيقاف = مقياس الـ٣٠ يوم (٣٠ − الغياب − المراجعة).
+                  -- الشهر الجزئي أو اللي فيه إيقاف = أيام الحضور + الراحة المسجلة (زي ما كان).
+                  CASE WHEN d.r_start > date(?2) OR d.r_end < date(?3) OR d.suspended_days > 0
                        THEN d.attended + d.recorded_used + d.substitute_used
                        ELSE MAX(0,
                                 30

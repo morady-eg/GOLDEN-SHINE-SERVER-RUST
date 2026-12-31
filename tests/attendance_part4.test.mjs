@@ -8,6 +8,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 
+import { sql } from "./local-sql.mjs";
+
 const BASE = process.env.BASE_URL ?? "http://127.0.0.1:8787";
 const PASSWORD = "Staging-Pass-1";
 const JOB = "11111111-1111-4111-8111-111111111111";
@@ -267,4 +269,57 @@ test("بند ٣: تعديل المراجعة = حضور، والأصل محفو�
   assert.equal(day.review_status, "edited", `حالة المراجعة: ${day.review_status}`);
   assert.ok(day.original && day.original.check_in_at, "القيمة الأصلية محفوظة");
   assert.notEqual(day.original.check_in_at, originalTime, "الأصل هو القيمة القديمة مش الجديدة");
+});
+
+test("مراجعة P1-٦: وقت الجهاز ما بيدخلش في حساب التأخير", async () => {
+  const worker = await makeWorker(`${RUN}36`);
+  const emp = { authorization: `Bearer ${worker.token}` };
+  // وقت الجهاز مزوّر ١١٥ ثانية لورا (جوّه حد السماحية الزمنية، فالبصمة مقبولة).
+  // لو التأخير كان بيتحسب بيه، هينقص دقيقتين عن الحقيقة.
+  const forged = new Date(Date.now() - 115 * 1000).toISOString().replace(/\.\d+Z$/, "Z");
+  const res = await post("/v1/attendance/check-in", {
+    lat: worker.lat, lng: worker.lng, accuracy_m: 15, captured_at: forged,
+  }, emp);
+  assert.equal(res.status, 201, `البصمة فشلت: ${res.status} ${JSON.stringify(await res.clone().json().catch(() => null))}`);
+  const body = await res.json();
+
+  // التأخير الحقيقي = الدقايق من بداية الوردية (وقت السيرفر) مش من وقت الجهاز.
+  const [hour, minute] = worker.start.split(":").map(Number);
+  const now = cairoNow();
+  const serverMinutes = now.getUTCHours() * 60 + now.getUTCMinutes() - (hour * 60 + minute);
+  assert.ok(
+    body.late_minutes >= serverMinutes - 1 && body.late_minutes <= serverMinutes + 1,
+    `التأخير على وقت السيرفر (${serverMinutes}): ${body.late_minutes}`,
+  );
+
+  // وقت الجهاز محفوظ في الصف زي ما هو (للمعلومة) — مش مستخدم في الحساب.
+  const row = JSON.parse(
+    sql(`SELECT captured_at, late_minutes FROM attendance WHERE employee_id = '${worker.employee.id}' ORDER BY check_in_at DESC LIMIT 1`),
+  )[0].results[0];
+  assert.equal(row.captured_at, forged, `وقت الجهاز المسجل: ${JSON.stringify(row)}`);
+  assert.equal(Number(row.late_minutes), body.late_minutes, `التأخير المخزّن: ${JSON.stringify(row)}`);
+});
+
+test("مراجعة P1-٧: بصمة بموقع وهمي (mock) بتروح مراجعة وبتتسجل في التدقيق", async () => {
+  const worker = await makeWorker(`${RUN}37`);
+  const emp = { authorization: `Bearer ${worker.token}` };
+  const res = await post("/v1/attendance/check-in", {
+    lat: worker.lat, lng: worker.lng, accuracy_m: 12, captured_at: isoUtc(), mock: true,
+  }, emp);
+  assert.equal(res.status, 201, `البصمة فشلت: ${res.status}`);
+  const body = await res.json();
+  assert.equal(body.needs_review, true, "بصمة بموقع وهمي لازم مراجعة");
+  assert.equal(body.status, "needs_review", `الحالة: ${body.status}`);
+  assert.match(body.review_reason ?? "", /وهمي/, `سبب المراجعة: ${body.review_reason}`);
+
+  // سطر تدقيق لكل بصمة: الإحداثيات والدقة والمصدر وعلم الـmock.
+  const row = JSON.parse(
+    sql(`SELECT entity_id, new_value FROM audit_log WHERE action = 'attendance.check_in' AND actor_user_id = (SELECT id FROM users WHERE employee_id = '${worker.employee.id}') ORDER BY at DESC LIMIT 1`),
+  )[0].results[0];
+  assert.ok(row?.new_value, `مفيش سطر تدقيق للبصمة: ${JSON.stringify(row)}`);
+  const detail = JSON.parse(row.new_value);
+  assert.equal(detail.mock, true, `علم الـmock في التدقيق: ${row.new_value}`);
+  assert.equal(detail.status, "needs_review", `الحالة في التدقيق: ${row.new_value}`);
+  assert.ok(Math.abs(Number(detail.lat) - worker.lat) < 0.0001, `الإحداثيات في التدقيق: ${row.new_value}`);
+  assert.equal(Number(detail.accuracy_m), 12, `الدقة في التدقيق: ${row.new_value}`);
 });

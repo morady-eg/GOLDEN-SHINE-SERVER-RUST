@@ -941,8 +941,14 @@ async fn late_deduction_for(
     shift_id: Option<&str>,
     minutes: i64,
 ) -> Result<i64, ApiError> {
-    if minutes <= 0 {
+    if minutes <= 0 || rules.late_deduction_enabled == 0 {
         return Ok(0);
+    }
+    // الشرائح لو متسجّلة بتغلب اليومية (قرار محمد) — ومش محتاجة أساسي ولا وردية.
+    if rules.late_deduction_tiers_json.is_some() {
+        return Ok(crate::parts::time::rules::late_amount_from_daily(
+            rules, minutes, 0, 0,
+        ));
     }
     let basic = crate::parts::money::cap::basic_salary(db, employee_id, work_date)
         .await?
@@ -951,6 +957,18 @@ async fn late_deduction_for(
         Some(id) => shift_row(db, id).await?.map(|row| row.duration_min).unwrap_or(0),
         None => 0,
     };
+    // حكم المراجع على بند ٩: صفر صامت ممنوع. لو فيه تأخير فعلي وملف الموظف ناقص
+    // (وردية أو أساسي)، الحساب بيرجع خطأ واضح بدل ما يخصم صفر.
+    if shift_minutes <= 0 {
+        return Err(ApiError::Validation(
+            "مفيش وردية مربوطة بالبصمة — مش ممكن حساب خصم التأخير من يومية الموظف",
+        ));
+    }
+    if basic <= 0 {
+        return Err(ApiError::Validation(
+            "ملف الموظف مفيهوش أساسي — مش ممكن حساب خصم التأخير",
+        ));
+    }
     Ok(crate::parts::time::rules::late_amount_from_daily(
         rules,
         minutes,

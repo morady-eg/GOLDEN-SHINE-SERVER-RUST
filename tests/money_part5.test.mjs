@@ -984,3 +984,26 @@ test("بند ٣٥: اللي أنشأ الجزاء ما يعتمدوش بنفسه
     sql("DELETE FROM role_permissions WHERE role_id = 'role-ops' AND permission_key = 'penalties.create'");
   }
 });
+
+test("بند ٩ (حكم المراجع): بصمة متأخرة من غير وردية = رفض واضح، مش خصم صفر", async () => {
+  await opsSession();
+  const worker = await makeEmployee(294);
+  await setSalary(worker.employee.id, 900000);
+  const headers = await ops();
+  const day = today();
+  sql("UPDATE attendance_rules SET late_deduction_enabled = 1, late_deduction_tiers_json = NULL WHERE id = 'global'");
+  const attendanceId = crypto.randomUUID();
+  // صف متأخر ٤٥ دقيقة من غير وردية مربوطة.
+  sql(`INSERT INTO attendance (id, employee_id, site_id, shift_id, work_date, check_in_at, captured_at,
+                               lat, lng, accuracy_m, status, late_minutes, review_status, late_deduction_piasters)
+       VALUES ('${attendanceId}', '${worker.employee.id}', NULL, NULL, '${day}',
+               '${day}T08:45:00.000Z', '${day}T08:45:00.000Z', 31.2, 29.9, 10, 'late', 45, 'pending', 0)`);
+
+  const approved = await post(`/v1/attendance/${attendanceId}/review/approve`, {}, headers);
+  assert.equal(approved.status, 422, `بصمة متأخرة بلا وردية لازم ٤٢٢: ${approved.status} ${await approved.clone().text()}`);
+  assert.match(await approved.text(), /مفيش وردية مربوطة بالبصمة/, "الرسالة توضح السبب");
+  const row = sql(`SELECT review_status, late_deduction_piasters AS d FROM attendance WHERE id = '${attendanceId}'`);
+  assert.match(row, /"review_status":\s*"pending"/, `الصف لازم يفضل معلّق: ${row}`);
+  assert.match(row, /"d":\s*0/, `مفيش خصم اتسجل: ${row}`);
+  sql("UPDATE attendance_rules SET late_deduction_enabled = 0 WHERE id = 'global'");
+});

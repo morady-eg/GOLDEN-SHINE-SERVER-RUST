@@ -862,3 +862,41 @@ test("بند ٦٦ (حكم المراجع): تغيير صف بعد ما مرور�
 
   sql(`UPDATE settings SET label_ar = '${labelBefore.replace(/'/g, "''")}' WHERE key = 'payroll.paid_days_cap'`);
 });
+
+test("بند ٦٦ (حكم المراجع): تغيير صف بعد بصمة البداية وقبل التصدير ⇒ done مش verified", async () => {
+  sql("CREATE TABLE IF NOT EXISTS _test_barrier (key TEXT NOT NULL, tag TEXT PRIMARY KEY, at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))");
+  const barrier = `startfp-${RUN}-${Date.now()}`;
+  // الحاجز ده قبل التصدير خالص — يعني بعد ما بصمة البداية اتاخدت وقبل ما الجداول تتصدّر.
+  const headers = {
+    "x-migrate-token": MIGRATE,
+    "x-fault": "backup_pause",
+    "x-barrier": barrier,
+    "x-barrier-tag": `s-${barrier}`,
+    "x-barrier-count": "1",
+    "x-barrier-go": "1",
+  };
+  const labelBefore = JSON.parse(
+    sql(`SELECT label_ar FROM settings WHERE key = 'payroll.floor_piasters'`),
+  )[0].results[0].label_ar;
+
+  const pending = post("/v1/admin/backup-run?force=1", {}, headers);
+  let paused = 0;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    paused = one(sql(`SELECT count(*) AS c FROM _test_barrier WHERE key = '${barrier}'`));
+    if (paused > 0) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.equal(paused, 1, "التشغيل وقف قبل التصدير");
+  // تغيير صف قبل ما الجدول يتصدّر: اللقطة هتشيل القيمة الجديدة، لكن حالة الجدول في الآخر
+  // مختلفة عن بصمة البداية ⇒ النسخة `done` مش `verified`.
+  sql(`UPDATE settings SET label_ar = label_ar || '#' WHERE key = 'payroll.floor_piasters'`);
+  sql(`INSERT OR IGNORE INTO _test_barrier (key, tag) VALUES ('${barrier}', 'go:${barrier}')`);
+
+  const response = await pending;
+  assert.equal(response.status, 200, `التشغيل رجع: ${response.status} ${await response.clone().text()}`);
+  const body = await response.json();
+  assert.equal(body.verified, false, "التغيير جوّه نافذة التشغيل ⇒ مش verified");
+  assert.equal(body.status, "done", `الحالة: ${body.status}`);
+
+  sql(`UPDATE settings SET label_ar = '${labelBefore.replace(/'/g, "''")}' WHERE key = 'payroll.floor_piasters'`);
+});

@@ -464,8 +464,10 @@ pub async fn approve(req: Request, env: &Env, id: &str) -> Result<Response, ApiE
             },
         ),
         (
-            "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
-            Vec::new(),
+            // حارس التعارض: action وentity_type عندهم NOT NULL — السطر القديم كان بيرمي 500.
+            "INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id)
+             SELECT NULL, 'penalty.cancel_conflict', 'penalty', ?1 WHERE changes() = 0",
+            vec![text(id)],
         ),
         step_statement("penalty", id, "approved", "approved", Some(&actor), None)?,
         audit(&actor, "penalty.approved", "penalty", id, "pending", "approved"),
@@ -514,13 +516,20 @@ pub async fn cancel(mut req: Request, env: &Env, id: &str) -> Result<Response, A
     ensure_month_open(&db, &row.work_date).await?;
 
     if permissions.iter().any(|key| key == "penalties.cancel") {
+        // نقطة وقفة للاختبار: بين الفحص المسبق وجملة الإلغاء (بند ١٠).
+        #[cfg(feature = "fault-injection")]
+        crate::parts::money::common::cap_barrier(&req, env, &db).await?;
+
         let mut statements: Vec<Statement> = vec![
             (
+                // بند ١٠ (حكم المراجع): شرط الشهر المفتوح جوه جملة الإلغاء نفسها.
                 "UPDATE penalties
                     SET status = 'cancelled', cancelled_by_user_id = ?1,
                         cancelled_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'), cancel_reason = ?2
-                  WHERE id = ?3 AND status = 'active'",
-                vec![text(&actor.id), text(&reason), text(id)],
+                  WHERE id = ?3 AND status = 'active'
+                    AND NOT EXISTS (SELECT 1 FROM payroll_months m
+                                     WHERE m.month = substr(?4, 1, 7) AND m.status <> 'open')",
+                vec![text(&actor.id), text(&reason), text(id), text(&row.work_date)],
             ),
             (
                 "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
@@ -540,9 +549,13 @@ pub async fn cancel(mut req: Request, env: &Env, id: &str) -> Result<Response, A
                 &format!("penalty_cancelled:{id}"),
             )?);
         }
-        run_batch_n(&db, statements)
+        let changed = run_batch_n(&db, statements)
             .await
             .map_err(|_| ApiError::Conflict("الجزاء اتحسم في نفس اللحظة"))?;
+        // 0 صف متأثر معناها الشهر اتقفل بعد الفحص المسبق ⇒ 409، مش نجاح كاذب.
+        if changed.first().copied().unwrap_or(0) == 0 {
+            return Err(ApiError::Conflict("الجزاء اتحسم في نفس اللحظة أو الشهر مقفول"));
+        }
         return http::json(&serde_json::json!({ "id": id, "status": "cancelled" }), 200);
     }
 

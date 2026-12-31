@@ -1104,3 +1104,83 @@ test("بند ١٠ (حكم المراجع): تعديل سعر التطبيق ما
   assert.match(row, /"p":\s*30000/, `السعر ما اتغيرش: ${row}`);
   sql(`DELETE FROM payroll_months WHERE month = '${month}'`);
 });
+
+async function lockInTheMiddle(barrier, month) {
+  let paused = 0;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    paused = Number((sql(`SELECT count(*) AS c FROM _test_barrier WHERE key = '${barrier}'`).match(/"c":\s*(\d+)/) || [])[1] ?? 0);
+    if (paused > 0) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.equal(paused, 1, "العملية وقفت عند الحاجز");
+  sql(`INSERT OR REPLACE INTO payroll_months (month, status) VALUES ('${month}', 'locked')`);
+  sql(`INSERT OR IGNORE INTO _test_barrier (key, tag) VALUES ('${barrier}', 'go:${barrier}')`);
+}
+
+test("بند ١٠ (حكم المراجع): إلغاء التطبيق ما بيمشيش لو الشهر اتقفل في النص", async () => {
+  await opsSession();
+  const worker = await makeEmployee(297);
+  await setSalary(worker.employee.id, 600000, 20000);
+  const headers = await ops();
+  const site = await makeSite(`موقع إلغاء تطبيق ${RUN}297`);
+  const created = await (await post("/v1/extra-shifts",
+    { employee_id: worker.employee.id, site_id: site.id }, headers)).json();
+  assert.ok(created.id, `التطبيق ما اتخلقش: ${JSON.stringify(created)}`);
+  const month = today().slice(0, 7);
+  const barrier = `m10xcan-${RUN}-${Date.now()}`;
+  const pending = post(`/v1/extra-shifts/${created.id}/cancel`, { reason: "إلغاء" }, {
+    ...headers, "x-fault": "cap_pause", "x-barrier": barrier, "x-barrier-tag": `x-${barrier}`,
+    "x-barrier-count": "1", "x-barrier-go": "1",
+  });
+  await lockInTheMiddle(barrier, month);
+  const response = await pending;
+  assert.equal(response.status, 409, `إلغاء في شهر مقفول لازم ٤٠٩: ${response.status} ${await response.clone().text()}`);
+  const row = sql(`SELECT status FROM extra_shifts WHERE id = '${created.id}'`);
+  assert.match(row, /"status":\s*"approved"/, `التطبيق لازم يفضل معتمد: ${row}`);
+  sql(`DELETE FROM payroll_months WHERE month = '${month}'`);
+});
+
+test("بند ١٠ (حكم المراجع): إلغاء الجزاء ما بيمشيش لو الشهر اتقفل في النص", async () => {
+  await opsSession();
+  const worker = await makeEmployee(298);
+  await setSalary(worker.employee.id, 600000, 20000);
+  const headers = await ops();
+  const item = await makeCatalogItem(`جزاء إلغاء ${RUN}298`, 1);
+  const created = await (await post("/v1/penalties",
+    { employee_id: worker.employee.id, catalog_id: item.id, reason: "جزاء" }, headers)).json();
+  assert.ok(created.id, `الجزاء ما اتخلقش: ${JSON.stringify(created)}`);
+  const month = today().slice(0, 7);
+  const barrier = `m10pcan-${RUN}-${Date.now()}`;
+  const pending = post(`/v1/penalties/${created.id}/cancel`, { reason: "اتسجل بالغلط" }, {
+    ...headers, "x-fault": "cap_pause", "x-barrier": barrier, "x-barrier-tag": `p-${barrier}`,
+    "x-barrier-count": "1", "x-barrier-go": "1",
+  });
+  await lockInTheMiddle(barrier, month);
+  const response = await pending;
+  assert.equal(response.status, 409, `إلغاء في شهر مقفول لازم ٤٠٩: ${response.status} ${await response.clone().text()}`);
+  const row = sql(`SELECT status FROM penalties WHERE id = '${created.id}'`);
+  assert.match(row, /"status":\s*"active"/, `الجزاء لازم يفضل نشط: ${row}`);
+  sql(`DELETE FROM payroll_months WHERE month = '${month}'`);
+});
+
+test("بند ١٠ (حكم المراجع): إلغاء المكافأة ما بيمشيش لو الشهر اتقفل في النص", async () => {
+  await opsSession();
+  const worker = await makeEmployee(299);
+  await setSalary(worker.employee.id, 600000, 20000);
+  const headers = await ops();
+  const created = await (await post("/v1/bonuses",
+    { employee_id: worker.employee.id, amount_piasters: 30000, reason: "مكافأة" }, headers)).json();
+  assert.ok(created.id, `المكافأة ما اتخلقتش: ${JSON.stringify(created)}`);
+  const month = today().slice(0, 7);
+  const barrier = `m10bcan-${RUN}-${Date.now()}`;
+  const pending = post(`/v1/bonuses/${created.id}/cancel`, { reason: "خطأ إدخال" }, {
+    ...headers, "x-fault": "cap_pause", "x-barrier": barrier, "x-barrier-tag": `b-${barrier}`,
+    "x-barrier-count": "1", "x-barrier-go": "1",
+  });
+  await lockInTheMiddle(barrier, month);
+  const response = await pending;
+  assert.equal(response.status, 409, `إلغاء في شهر مقفول لازم ٤٠٩: ${response.status} ${await response.clone().text()}`);
+  const row = sql(`SELECT status FROM bonuses WHERE id = '${created.id}'`);
+  assert.match(row, /"status":\s*"active"/, `المكافأة لازم تفضل نشطة: ${row}`);
+  sql(`DELETE FROM payroll_months WHERE month = '${month}'`);
+});

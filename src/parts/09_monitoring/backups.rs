@@ -445,6 +445,22 @@ async fn push_chunk(
 /// باللي اتسجل في اللقطة. بيرجّع اسم أول جدول اتغيّر، أو `None` لو كل حاجة زي ما هي.
 /// بيتنادى مرتين متتاليتين قبل `verified` (بند ٦٦): المرور التاني بيكشف جدول اتغير
 /// بعد ما مروره في المرور الأول خلص، فالضمان مش على مستوى الجدول لوحده.
+/// بصمة محتوى لكل جدول (عدد صفوف + بصمة كل chunk) من غير رفع أي حاجة.
+/// بتتحسب في **بداية** التشغيل، وبتتقارن بيها حالة الجداول في **آخر** التشغيل (بند ٦٦).
+async fn fingerprint_all(
+    env: &Env,
+    storage: &Storage,
+    database: &worker::D1Database,
+    prefix: &str,
+    names: &[String],
+) -> Result<Vec<TableStats>, ApiError> {
+    let mut out = Vec::with_capacity(names.len());
+    for name in names {
+        out.push(export_table(env, storage, database, prefix, name, true).await?);
+    }
+    Ok(out)
+}
+
 async fn consistency_mismatch(
     env: &Env,
     storage: &Storage,
@@ -961,6 +977,16 @@ pub async fn run(
             return Err(error);
         }
     };
+    // بصمة المحتوى لكل جدول **قبل** التصدير: المقارنة النهائية بتبقى بين حالة بداية التشغيل
+    // وحالته في الآخر، فأي تغيير في أي وقت جوّه النافذة (حتى قبل دور الجدول) بيمنع `verified`.
+    let before = match fingerprint_all(env, &storage, &database, &prefix, &names).await {
+        Ok(list) => list,
+        Err(error) => {
+            let note = format!("فشل أخذ بصمة البداية: {}", error.log_message());
+            finish(&database, &id, &id, "failed", None, 0, None, Some(&note)).await?;
+            return Err(error);
+        }
+    };
     let mut stats: Vec<TableStats> = Vec::new();
     for name in &names {
         match export_table(env, &storage, &database, &prefix, name, false).await {
@@ -1032,7 +1058,7 @@ pub async fn run(
     );
     // اتساق اللقطة: قراءة تانية لكل جدول بنفس التصفح، ومقارنة بصمات الـchunks.
     // أي صف اتغير (حتى لو العدد زي ما هو) بيغيّر البصمة ⇒ النسخة `done` مش `verified`.
-    let changed_table = match consistency_mismatch(env, &storage, &database, &prefix, &stats).await {
+    let changed_table = match consistency_mismatch(env, &storage, &database, &prefix, &before).await {
         Ok(mismatch) => mismatch,
         Err(error) => {
             let note = format!("فشل إعادة قراءة الجداول للتحقق من الاتساق: {}", error.log_message());

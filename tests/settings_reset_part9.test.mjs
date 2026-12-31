@@ -98,11 +98,8 @@ test("الكتالوج: كل إعداد له افتراضي مسجّل، و`mone
   const missing = settings.filter((row) => row.default === undefined);
   assert.equal(missing.length, 0, `إعدادات من غير حقل افتراضي: ${missing.map((row) => row.key).join(", ")}`);
 
-  // الترحيل عبّى الافتراضي لكل صفوف الكتالوج (٥٣ صف). صفوف تانية بتتزرع في اختبارات الجزء ٨
-  // بمفاتيح مؤقتة مش من الكتالوج، وافتراضيها فاضي بقصد: إعادة تعيينها بترجع ٥٠٠ (افتراضي غير
-  // مسجّل = ٥٠٠)، وده السلوك المتفق عليه.
-  const withDefault = one(sql("SELECT count(*) AS c FROM settings WHERE default_value IS NOT NULL"));
-  assert.ok(withDefault >= 53, `صفوف الكتالوج بافتراضي مسجّل: ${withDefault}`);
+  // ملاحظة: اختبارات الجزء ٨ بتمسح صفين (`jobs.*`) وتعيد زرعهم من غير افتراضي عشان تختبر
+  // «إعداد ناقص = ٥٠٠»، فالعدد الكلي مش ثابت. اللي ثابت ومهم: مفاتيح الكتالوج نفسها ليها افتراضي.
   const nullRuleDefaults = one(sql("SELECT count(*) AS c FROM rule_limits WHERE default_value IS NULL"));
   assert.equal(nullRuleDefaults, 0, "كل صف في rule_limits لازم يكون له default_value");
 

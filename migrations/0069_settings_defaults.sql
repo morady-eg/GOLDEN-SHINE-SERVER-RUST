@@ -77,10 +77,11 @@ UPDATE rule_limits SET default_value = CASE field
   ELSE NULL END;
 
 
--- حدود إعداد تشفير كلمة المرور (الجزء ٩، F3): كان مفتوح بلا حد أدنى ولا أقصى.
--- السقف ١٠٠٠٠٠ فني مش اختيار: WebCrypto في Workers بيرفض أي رقم أكبر (migration 0003).
--- الحد الأدنى ٥٠٠٠٠ عشان تعديل غلط ما يضعّفش التشفير للمستخدمين الجدد.
-UPDATE settings SET min_value = '50000', max_value = '100000'
+-- `security.password_iterations` إعداد ميت (جولة مراجعة ١، ٣١ ديسمبر ٢٠٢٦): مسار التشفير في
+-- `src/parts/01_security/hash.rs` بيستخدم ثابت `ITERATIONS = 5_000` ومش بيقرا الإعداد خالص.
+-- الصف بيفضل للتوافق، والقيمة بتعكس الثابت للتوثيق بس، ومعلّم ملغي (مابيتعدلش ومابيتعادش تعيينه).
+-- توصيل الإعداد بالتنفيذ = تغيير في مسار كلمات السر، وده بند منفصل بقرار محمد.
+UPDATE settings SET value = '5000', default_value = '5000', deprecated = 1
  WHERE key = 'security.password_iterations';
 
 -- إعدادات ملغية: الصف بيفضل موجود للتوافق، بس مابيتحكمش في أي حاجة.

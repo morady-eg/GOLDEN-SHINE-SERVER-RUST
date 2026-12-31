@@ -428,6 +428,44 @@ fn rules_update_statement(
     )
 }
 
+/// تحقق من قيمة مخزّنة (الافتراضي) بنفس فحوص `PUT`: النوع والمدى.
+/// أي خلل = ٥٠٠ (بيانات القاعدة غلط)، ومفيش أي كتابة ولا صف تدقيق.
+fn check_stored_setting(
+    value: &str,
+    value_type: &str,
+    min: Option<i64>,
+    max: Option<i64>,
+) -> Result<(), ApiError> {
+    match value_type {
+        "int" => {
+            let number = value
+                .parse::<i64>()
+                .map_err(|_| ApiError::Internal("setting default is not a number"))?;
+            if let Some(low) = min {
+                if number < low {
+                    return Err(ApiError::Internal("setting default is below its minimum"));
+                }
+            }
+            if let Some(high) = max {
+                if number > high {
+                    return Err(ApiError::Internal("setting default is above its maximum"));
+                }
+            }
+        }
+        "bool" => {
+            if !matches!(value, "0" | "1" | "true" | "false") {
+                return Err(ApiError::Internal("setting default is not a valid bool"));
+            }
+        }
+        "json" => {
+            serde_json::from_str::<serde_json::Value>(value)
+                .map_err(|_| ApiError::Internal("setting default is not valid json"))?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 // ============ إعادة التعيين للقيمة الافتراضية (الجزء ٩) ============
 //
 // الافتراضي بيتقرا من القاعدة (`settings.default_value` و`rule_limits.default_value`،
@@ -462,6 +500,11 @@ pub async fn reset_setting(req: &Request, env: &Env, key: &str) -> Result<Respon
         .default_value
         .as_deref()
         .ok_or(ApiError::Internal("setting has no recorded default"))?;
+    // الافتراضي بيتحقق بنفس فحوص `PUT` (النوع والمدى) قبل أي كتابة: افتراضي تالف = ٥٠٠
+    // ومفيش صف تدقيق ولا قيمة بتتغيّر — عشان ما يتسجلش «إعادة» لقيمة مش صالحة.
+    let min = row.min_value.as_deref().and_then(|text| text.parse::<i64>().ok());
+    let max = row.max_value.as_deref().and_then(|text| text.parse::<i64>().ok());
+    check_stored_setting(default, &row.value_type, min, max)?;
     if row.value == default {
         return Err(ApiError::Validation(
             "الإعداد على قيمته الافتراضية — مفيش تعديل",

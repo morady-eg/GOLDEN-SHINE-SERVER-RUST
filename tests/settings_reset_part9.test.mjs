@@ -103,10 +103,10 @@ test("الكتالوج: كل إعداد له افتراضي مسجّل، و`mone
   const nullRuleDefaults = one(sql("SELECT count(*) AS c FROM rule_limits WHERE default_value IS NULL"));
   assert.equal(nullRuleDefaults, 0, "كل صف في rule_limits لازم يكون له default_value");
 
-  const deprecated = settings.filter((row) => row.deprecated === true);
-  assert.deepEqual(deprecated.map((row) => row.key), ["money.expense_cap_percent"],
-    "الإعداد الملغي الوحيد هو النسبة القديمة لسقف المصاريف");
-  assert.equal(deprecated[0].value, 100, "الصف سايبه بقيمته للتوافق");
+  const deprecated = settings.filter((row) => row.deprecated === true).map((row) => row.key).sort();
+  assert.deepEqual(deprecated, ["money.expense_cap_percent", "security.password_iterations"],
+    "الإعدادات الملغية: نسبة سقف المصاريف القديمة، وتكرارات التشفير اللي الكود مش بيقراها");
+  assert.equal(byKey(settings, "money.expense_cap_percent").value, 100, "الصف سايبه بقيمته للتوافق");
 
   // أرقام الـ١٣ رقم كلها ليها افتراضي معروض، ما عدا شرائح التأخير (مش رقم، افتراضيها NULL).
   const moneyKeys = [
@@ -199,17 +199,47 @@ test("إعادة التعيين لمدير التشغيل بس", async () => {
   assert.equal(anonymous.status, 401, `من غير توكن = ٤٠١: ${anonymous.status}`);
 });
 
-test("حدود إعداد تشفير كلمة المرور: ٥٠٠٠٠–١٠٠٠٠٠", async () => {
+test("security.password_iterations ملغي: التكرارات ثابتة في الكود (٥٠٠٠)", async () => {
   const headers = await ops();
   const row = byKey(await readSettings(), "security.password_iterations");
-  assert.ok(row, "إعداد تشفير كلمة المرور مش موجود");
-  assert.equal(row.min, 50000, "الحد الأدنى مسجّل");
-  assert.equal(row.max, 100000, "الحد الأقصى = سقف WebCrypto");
-  assert.equal(row.value, 100000, "القيمة الحالية زي ما هي");
+  assert.ok(row, "صف تكرارات التشفير مش موجود");
+  assert.equal(row.deprecated, true, "الإعداد معلّم ملغي");
+  assert.equal(row.value, 5000, "القيمة بتعكس ثابت الكود في hash.rs");
 
-  const low = await put("/v1/settings/security.password_iterations", { value: 40000 }, headers);
-  assert.equal(low.status, 422, `أقل من الحد = ٤٢٢: ${low.status}`);
-  const high = await put("/v1/settings/security.password_iterations", { value: 200000 }, headers);
-  assert.equal(high.status, 422, `أعلى من الحد = ٤٢٢: ${high.status}`);
-  assert.equal(await valueOf("security.password_iterations"), 100000, "القيمة ماتغيرتش");
+  const edit = await put("/v1/settings/security.password_iterations", { value: 6000 }, headers);
+  assert.equal(edit.status, 422, `تعديل إعداد ملغي = ٤٢٢: ${edit.status}`);
+  const reset = await post("/v1/settings/security.password_iterations/reset", {}, headers);
+  assert.equal(reset.status, 422, `إعادة تعيين إعداد ملغي = ٤٢٢: ${reset.status}`);
+  assert.equal(await valueOf("security.password_iterations"), 5000, "القيمة ماتغيرتش");
+});
+
+test("إعادة التعيين بترفض افتراضي تالف (٥٠٠) من غير أي كتابة ولا تدقيق", async () => {
+  const headers = await ops();
+  const key = "payroll.month_days";
+  const current = await valueOf(key);
+  const changed = current === 29 ? 30 : 29;
+  const originalDefault = sql(`SELECT default_value FROM settings WHERE key = '${key}'`)
+    .match(/"default_value":\s*"?(\d+)/)?.[1];
+  assert.ok(originalDefault, "افتراضي الإعداد مش مسجّل");
+  const auditsBefore = auditCount("settings.reset", key);
+  try {
+    const updated = await put(`/v1/settings/${key}`, { value: changed }, headers);
+    assert.equal(updated.status, 200, `التعديل فشل: ${updated.status}`);
+
+    // افتراضي مش رقم: نوع غلط.
+    sql(`UPDATE settings SET default_value = 'abc' WHERE key = '${key}'`);
+    const notNumber = await post(`/v1/settings/${key}/reset`, {}, headers);
+    assert.equal(notNumber.status, 500, `افتراضي مش رقم = ٥٠٠: ${notNumber.status}`);
+
+    // افتراضي رقم وبره المدى (٣١ أقصى `payroll.month_days`).
+    sql(`UPDATE settings SET default_value = '999' WHERE key = '${key}'`);
+    const outOfRange = await post(`/v1/settings/${key}/reset`, {}, headers);
+    assert.equal(outOfRange.status, 500, `افتراضي بره المدى = ٥٠٠: ${outOfRange.status}`);
+
+    assert.equal(await valueOf(key), changed, "القيمة ماتغيرتش بعد المحاولتين");
+    assert.equal(auditCount("settings.reset", key), auditsBefore, "مفيش صف تدقيق مضلل");
+  } finally {
+    sql(`UPDATE settings SET default_value = '${originalDefault}' WHERE key = '${key}'`);
+    await put(`/v1/settings/${key}`, { value: current }, headers);
+  }
 });

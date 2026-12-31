@@ -401,6 +401,18 @@ pub async fn approve(req: Request, env: &Env, id: &str) -> Result<Response, ApiE
     // وفشل الإدخال بيرجّع الاعتماد كله — يعني مفيش اعتماد من غير مهمة تذكير مسجلة.
     let reminder_hours =
         crate::parts::attendance::settings::int_setting_checked(env, "jobs.receipt_reminder_hours").await?;
+    // بند ٢٣: المبلغ اللي اتقرا قبل المعاملة بيتثبت في شرط التحديث (compare-and-set)،
+    // فلو الموظف عدّل المصروف بين قراءة ops وتنفيذ الاعتماد، الجملة ما بتطابقش صف
+    // والحارس اللي بعدها بيرجّع المعاملة كلها (٤٠٩) بدل ما تعتمد مبلغ قديم بسقف قديم.
+    let cap_values = cap::cap_values(
+        row.amount_piasters,
+        &row.employee_id,
+        &month,
+        Some(id),
+        None,
+        &row.work_date,
+    );
+    // `cap_sql!(3)` بياخد المعاملات ?3..?13 (١١ قيمة)، فالمبلغ بعدهم ?14.
     let mut statements: Vec<Statement> = vec![
         (
             concat!(
@@ -409,18 +421,13 @@ pub async fn approve(req: Request, env: &Env, id: &str) -> Result<Response, ApiE
                         approved_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'), reject_reason = NULL
                   WHERE id = ?2 AND status IN ('pending','first_approved')
                     AND ",
-                crate::cap_sql!(3)
+                crate::cap_sql!(3),
+                " AND amount_piasters = ?14"
             ),
             {
                 let mut values: Vec<wasm_bindgen::JsValue> = vec![text(&actor.id), text(id)];
-                values.extend(cap::cap_values(
-                    row.amount_piasters,
-                    &row.employee_id,
-                    &month,
-                    Some(id),
-                    None,
-                    &row.work_date,
-                ));
+                values.extend(cap_values);
+                values.push(number(row.amount_piasters));
                 values
             },
         ),

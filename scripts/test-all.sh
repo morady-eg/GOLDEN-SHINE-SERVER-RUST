@@ -247,8 +247,11 @@ rm -rf build
 # الكوميت بيبقى أسرع. السلامة مضمونة بالفحص اللي تحت: عدد `x-fault` في الـwasm لازم > 0،
 # وإلا التشغيل بيقف. GS_FORCE_CLEAN=1 بيفرض المسح (تغيير في graph المكتبات).
 BUILD_MARKER=/tmp/gs-fault-build.sha
+# العلامة على **مدخلات البناء** (المانيفست والقفل والتولتشين) مش على الكوميت: تغيير كود
+# عادي بيعمل rebuild incremental صح، والمسح الكامل مطلوب بس لما الـgraph أو نسخة مكتبة تتغير.
+BUILD_KEY=$(cat Cargo.toml Cargo.lock rust-toolchain.toml 2>/dev/null | cksum | awk '{print $1"-"$2}')
 HEAD_SHA=$(git rev-parse HEAD 2>/dev/null || echo none)
-if [ "${GS_FORCE_CLEAN:-0}" = "1" ] || [ ! -f "$BUILD_MARKER" ] || [ "$(cat "$BUILD_MARKER" 2>/dev/null)" != "$HEAD_SHA" ]; then
+if [ "${GS_FORCE_CLEAN:-0}" = "1" ] || [ ! -f "$BUILD_MARKER" ] || [ "$(cat "$BUILD_MARKER" 2>/dev/null)" != "$BUILD_KEY" ]; then
   cargo clean -p gs-payroll-server >/dev/null 2>&1 || true
 fi
 worker-build --release --features fault-injection >/tmp/build.log 2>&1 || { tail -20 /tmp/build.log; exit 1; }
@@ -257,8 +260,8 @@ ensure_snippets || { note "ملفات snippet لسه ناقصة — البناء
 FAULT_COUNT=$(strings build/index_bg.wasm | grep -c 'x-fault')
 note "عدد مرات ظهور x-fault في wasm الاختبار: $FAULT_COUNT (المطلوب > 0)"
 [ "$FAULT_COUNT" -gt 0 ] || { note "بناء الاختبار من غير ميزة حقن الأعطال — وقفت"; exit 1; }
-# علامة البناء الناجح لهذا الكوميت: التشغيل اللي بعده على نفس الكوميت يبقى incremental.
-echo "$HEAD_SHA" > "$BUILD_MARKER"
+# علامة البناء الناجح: أي تشغيل بعده بنفس مدخلات البناء يبقى incremental.
+echo "$BUILD_KEY" > "$BUILD_MARKER"
 note "البناء تمام"
 
 say "٢ب) اختبارات وحدة Rust (ct_eq وغيره)"

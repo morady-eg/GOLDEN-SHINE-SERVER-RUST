@@ -207,6 +207,12 @@ pub fn format_utc(seconds: i64) -> String {
 }
 
 /// ثواني → `YYYY-MM-DDTHH:MM` بتوقيت القاهرة.
+/// تاريخ اليوم بتوقيت القاهرة (YYYY-MM-DD) من ثواني UTC.
+/// كل حسابات التاريخ في السيرفر بتستخدم ده — `date('now')` في SQL ترجع UTC.
+pub fn local_date(utc_seconds: i64) -> String {
+    format_local(utc_to_local(utc_seconds))[..10].to_string()
+}
+
 pub fn format_local(seconds: i64) -> String {
     let days = seconds.div_euclid(86_400);
     let rest = seconds.rem_euclid(86_400);
@@ -304,6 +310,20 @@ mod tests {
             let round_trip = utc_to_local(local_to_utc(local).unwrap());
             assert_eq!(format_local(round_trip), text, "مش متسق: {text}");
         }
+    }
+
+    #[test]
+    fn تاريخ_القاهرة_مش_تاريخ_utc() {
+        // ٢٢:٣٠ UTC في الشتاء = ٠٠:٣٠ تاني يوم بتوقيت القاهرة ⇒ التاريخ بيتقلب.
+        assert_eq!(local_date(1_798_756_200), "2027-01-01");
+        assert_eq!(format_utc(1_798_756_200), "2026-12-31T22:30:00Z");
+        // ٢١:٣٠ UTC في الشتاء = ٢٣:٣٠ القاهرة، نفس اليوم.
+        assert_eq!(local_date(1_798_752_600), "2026-12-31");
+        // ٢١:٣٠ UTC في الصيف (+٣) = ٠٠:٣٠ تاني يوم.
+        assert_eq!(format_utc(1_785_533_400), "2026-07-31T21:30:00Z");
+        assert_eq!(local_date(1_785_533_400), "2026-08-01");
+        // ٢٠:٣٠ UTC في الصيف = ٢٣:٣٠ القاهرة، نفس اليوم.
+        assert_eq!(local_date(1_785_529_800), "2026-07-31");
     }
 
     #[test]

@@ -180,6 +180,11 @@ async fn settings_snapshot(env: &Env) -> Result<Snapshot, ApiError> {
     })
 }
 
+/// ثواني UTC دلوقتي — بتتستخدم لحساب تاريخ القاهرة (بند ٦٥).
+fn now_seconds() -> i64 {
+    (Date::now().as_millis() / 1000) as i64
+}
+
 /// آخر يوم في الشهر (فبراير والسنين الكبيسة).
 pub fn last_day(month: &str) -> Result<String, ApiError> {
     if month.len() != 7 || month.as_bytes()[4] != b'-' {
@@ -315,6 +320,9 @@ pub async fn compute_month(
             text(&first),
             text(&last),
             text(&susp_json),
+            // «النهارده» بتوقيت القاهرة مش UTC (بند ٦٥): يوم راحة لسه ما جاش مش بيتحسب،
+            // والقرار بيتاخد على تاريخ القاهرة مش على تاريخ السيرفر.
+            text(&crate::parts::time::cairo::local_date(now_seconds())),
         ],
     ));
 
@@ -633,7 +641,7 @@ const PAYSLIPS_INSERT: &str = concat!(
                 WHERE r.employee_id = b.employee_id
                   AND r.status IN ('approved','attended')
                   AND r.work_date BETWEEN b.r_start AND b.r_end
-                  AND r.work_date <= date('now')
+                  AND r.work_date <= ?5
                   AND NOT EXISTS (SELECT 1 FROM json_each(?4) j
                                    WHERE json_extract(j.value, '$[0]') = r.employee_id
                                      AND r.work_date BETWEEN json_extract(j.value, '$[1]')

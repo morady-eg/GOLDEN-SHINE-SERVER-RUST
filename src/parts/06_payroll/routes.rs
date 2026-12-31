@@ -67,6 +67,9 @@ pub async fn summary(req: Request, env: &Env, month: &str) -> Result<Response, A
         &db,
         "SELECT p.employee_id, e.name_ar AS employee_name, e.code AS employee_code,
                 p.basic_piasters, p.daily_rate_piasters, p.paid_days, p.rest_days,
+                -- طول الشهر الحقيقي (٢٨/٢٩/٣٠/٣١) بيتعرض مع كشف الشهر عشان التسوية تبان،
+                -- والكسر اللي الحساب بيتقسم عليه ثابت ٣٠ في notes_json.month_days.
+                json_extract(p.notes_json, '$.range_days') AS month_days_actual,
                 p.earned_piasters, p.bonuses_piasters, p.extra_shifts_piasters,
                 p.expenses_piasters, p.penalties_piasters, p.late_deduction_piasters,
                 p.expenses_applied_piasters, p.penalties_applied_piasters, p.late_applied_piasters,

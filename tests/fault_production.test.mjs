@@ -129,13 +129,17 @@ test("مراجعة P1-٢: أول جهاز للحساب بيتحسم ذريًا �
   const opsToken = (await opsLogin.json()).token;
   const headers = { authorization: `Bearer ${opsToken}` };
 
-  const mobile = "01000000203";
-  const created = await post("/v1/users", {
-    mobile, role_code: "employee", password: "Employee-Pass-1",
-  }, headers);
-  assert.ok([201, 409].includes(created.status), `إنشاء الحساب: ${created.status}`);
-
+  // كل جولة على حساب جديد بلا أجهزة: قاعدة «أول جهاز» بتخص الحساب، فإعادة
+  // استخدام نفس الحساب بعد اعتماد جهاز بتخلي كل الأجهزة الجديدة معلّقة (سلوك صحيح
+  // لكنه مش موضوع الاختبار). الموبايل ١١ رقم وفريد لكل تشغيل ولكل جولة.
+  const runDigits = String(Math.floor(Math.random() * 1000000)).padStart(6, "0");
   for (let round = 0; round < 5; round += 1) {
+    const mobile = `0100${runDigits}${round}`;
+    const created = await post("/v1/users", {
+      mobile, role_code: "employee", password: "Employee-Pass-1",
+    }, headers);
+    assert.equal(created.status, 201, `إنشاء الحساب في الجولة ${round}: ${created.status}`);
+
     const attempt = (fingerprint) =>
       post("/v1/auth/login", {
         mobile, password: "Employee-Pass-1", device_fingerprint: fingerprint,
@@ -154,7 +158,6 @@ test("مراجعة P1-٢: أول جهاز للحساب بيتحسم ذريًا �
     const body = await rejected.json();
     assert.equal(body.error.code, "device_needs_approval", `سبب الرفض في الجولة ${round}`);
 
-    // نعتمد الجهاز المعلّق عشان الجولة اللي بعدها تبدأ من حالة نظيفة.
     const approved = await post(`/v1/devices/${body.error.device_id}/approve`, {}, headers);
     assert.ok([200, 409].includes(approved.status), `اعتماد الجهاز: ${approved.status}`);
   }

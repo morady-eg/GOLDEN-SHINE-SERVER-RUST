@@ -22,7 +22,7 @@ const post = (path, body, headers = {}) =>
   });
 
 test("إعادة التعيين: حد محاولات الـIP بيتطبق، وغياب العنوان مش بيتخطاه", async () => {
-  const mobile = (index) => `0100${RUN}${String(index).padStart(4, "0")}`;
+  const mobile = (index) => `0100${RUN}${String(index).padStart(5, "0")}`;
   const attempt = (index, ip) =>
     post(
       "/v1/auth/reset/confirm",
@@ -38,7 +38,12 @@ test("إعادة التعيين: حد محاولات الـIP بيتطبق، و�
   assert.equal(limited, 5, `الحد ٢٠ من ٢٥ محاولة متوازية: ${statuses.join(",")}`);
 
   // ٢) من غير عنوان طلب: الحد لسه بيتطبق (دلو مشترك) — مفيش تجاوز.
-  const anonymous = await Promise.all(Array.from({ length: 25 }, (_, index) => attempt(100 + index)));
+  // طلب من غير هيدر العنوان خالص (الـhelper بيحط عنوان عشوائي دايمًا، فبنستخدم fetch مباشرة).
+  const anonymous = await Promise.all(Array.from({ length: 25 }, (_, index) => fetch(`${BASE}/v1/auth/reset/confirm`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ mobile: mobile(100 + index), code: "00000000", new_password: "Staging-Pass-1" }),
+  })));
   const anonymousStatuses = await Promise.all(anonymous.map((response) => response.status));
   const anonymousLimited = anonymousStatuses.filter((status) => status === 429).length;
   assert.ok(

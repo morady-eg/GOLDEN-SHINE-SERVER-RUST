@@ -71,6 +71,9 @@ async function makeWorker(suffix, options = {}) {
   const other = await (await post("/v1/sites", {
     name_ar: `موقع تاني ${suffix}`, lat: otherLat, lng: otherLng,
   }, headers)).json();
+  assert.ok(shift.id, `الوردية ما اتخلقتش: ${JSON.stringify(shift)}`);
+  assert.ok(site.id, `الموقع ما اتخلقش: ${JSON.stringify(site)}`);
+  assert.ok(other.id, `الموقع التاني ما اتخلقش: ${JSON.stringify(other)}`);
   for (const target of [site, other]) {
     const attached = await put(`/v1/sites/${target.id}/shifts`, { shift_ids: [shift.id] }, headers);
     assert.equal(attached.status, 200, `ربط الوردية بالموقع فشل: ${attached.status}`);
@@ -273,7 +276,7 @@ test("بند ٣: تعديل المراجعة = حضور، والأصل محفو�
 });
 
 test("مراجعة P1-٦: وقت الجهاز ما بيدخلش في حساب التأخير", async () => {
-  const worker = await makeWorker(`${RUN}36`);
+  const worker = await makeWorker(`${RUN}81`);
   const emp = { authorization: `Bearer ${worker.token}` };
   // وقت الجهاز مزوّر ١١٥ ثانية لورا (جوّه حد السماحية الزمنية، فالبصمة مقبولة).
   // لو التأخير كان بيتحسب بيه، هينقص دقيقتين عن الحقيقة.
@@ -302,7 +305,7 @@ test("مراجعة P1-٦: وقت الجهاز ما بيدخلش في حساب ا
 });
 
 test("مراجعة P1-٧: بصمة بموقع وهمي (mock) بتروح مراجعة وبتتسجل في التدقيق", async () => {
-  const worker = await makeWorker(`${RUN}37`);
+  const worker = await makeWorker(`${RUN}82`);
   const emp = { authorization: `Bearer ${worker.token}` };
   const res = await post("/v1/attendance/check-in", {
     lat: worker.lat, lng: worker.lng, accuracy_m: 12, captured_at: isoUtc(), mock: true,

@@ -88,7 +88,6 @@ fn parse_kind(value: &str) -> Option<Kind> {
 /// لقطة إعدادات واحدة: كل مفاتيح المرتب بتتقرا في استعلام واحد، فالمنطق كله بيشتغل على
 /// نفس اللقطة (مفيش قراءة أول مفتاح وبعده تغيير الإعداد قبل التاني).
 pub struct Snapshot {
-    pub month_days: i64,
     pub paid_cap: i64,
     pub rest_cap: i64,
     pub floor: i64,
@@ -108,7 +107,7 @@ async fn settings_snapshot(env: &Env) -> Result<Snapshot, ApiError> {
     let rows = bound(
         &db,
         "SELECT key, value, value_type, min_value, max_value FROM settings
-          WHERE key IN ('payroll.month_days','payroll.paid_days_cap',
+          WHERE key IN ('payroll.paid_days_cap',
                         'payroll.rest_cap_per_month','payroll.net_floor_piasters',
                         'payroll.deduction_order')",
         &[],
@@ -172,8 +171,9 @@ async fn settings_snapshot(env: &Env) -> Result<Snapshot, ApiError> {
     }
 
     Ok(Snapshot {
-        month_days: int_of("payroll.month_days")?,
-        paid_cap: int_of("payroll.paid_days_cap")?,
+        // سقف الأيام المدفوعة: الإعداد ممكن يقلّل السقف بس، وعمره ما يعدّي ٣٠ يوم
+        // (شهر ٣١ يوم ما يدفعش أكتر من ٣٠) — قرار محمد ٣١ ديسمبر ٢٠٢٦.
+        paid_cap: int_of("payroll.paid_days_cap")?.min(30),
         rest_cap: int_of("payroll.rest_cap_per_month")?,
         floor: int_of("payroll.net_floor_piasters")?,
         order,
@@ -230,12 +230,9 @@ pub async fn compute_month(
     let (first, last) = month_bounds(month)?;
     let db = money_db(env)?;
     let snapshot = settings_snapshot(env).await?;
-    let (month_days, paid_cap, rest_cap) = (snapshot.month_days, snapshot.paid_cap, snapshot.rest_cap);
+    let (paid_cap, rest_cap) = (snapshot.paid_cap, snapshot.rest_cap);
     let floor = snapshot.floor;
     let order = snapshot.order.clone();
-    if month_days <= 0 {
-        return Err(ApiError::Internal("payroll.month_days must be positive"));
-    }
 
     let mut owned: Vec<(String, Vec<wasm_bindgen::JsValue>)> = Vec::new();
 
@@ -664,12 +661,12 @@ const PAYSLIPS_INSERT: &str = concat!(
      ), paid AS (
        SELECT d.*,
               d.recorded_used + d.substitute_used AS rest_days,
-              MIN(CAST((SELECT value FROM settings WHERE key = 'payroll.paid_days_cap') AS INTEGER),
+              MIN(30, CAST((SELECT value FROM settings WHERE key = 'payroll.paid_days_cap') AS INTEGER),
                   d.attended + d.recorded_used + d.substitute_used) AS paid_days
          FROM days d
      ), money AS (
        SELECT d.*,
-         (COALESCE(d.basic, 0) * d.paid_days * 2 + CAST((SELECT value FROM settings WHERE key = 'payroll.month_days') AS INTEGER)) / (2 * CAST((SELECT value FROM settings WHERE key = 'payroll.month_days') AS INTEGER)) AS earned,
+         (COALESCE(d.basic, 0) * d.paid_days * 2 + 30) / (2 * 30) AS earned,
          COALESCE((SELECT SUM(x.amount_piasters) FROM bonuses x
                     WHERE x.employee_id = d.employee_id AND x.status = 'active'
                       AND substr(x.work_date, 1, 7) = ?1), 0) AS bonuses,
@@ -704,12 +701,12 @@ const PAYSLIPS_INSERT: &str = concat!(
      )
      SELECT lower(hex(randomblob(16))), m.employee_id, ?1,
             COALESCE(m.basic, 0),
-            COALESCE(m.basic, 0) / CAST((SELECT value FROM settings WHERE key = 'payroll.month_days') AS INTEGER),
+            COALESCE(m.basic, 0) / 30,
             m.paid_days,
             m.rest_days,
             m.earned,
             COALESCE(m.basic, 0) * m.paid_days,
-            CAST((SELECT value FROM settings WHERE key = 'payroll.month_days') AS INTEGER),
+            30,
             m.late_minutes,
             m.late_deduction,
             m.expenses + m.penalties + m.late_deduction,
@@ -725,7 +722,7 @@ const PAYSLIPS_INSERT: &str = concat!(
             CAST((SELECT value FROM settings WHERE key = 'payroll.net_floor_piasters') AS INTEGER),
             json_object('paid_days', m.paid_days, 'rest_days', m.rest_days,
                         'recorded_rest_days', m.recorded_used, 'substitute_rest_days', m.substitute_used,
-                        'range_start', m.r_start, 'range_end', m.r_end, 'month_days', CAST((SELECT value FROM settings WHERE key = 'payroll.month_days') AS INTEGER),
+                        'range_start', m.r_start, 'range_end', m.r_end, 'month_days', 30,
                         'attended_days', m.attended, 'range_days', m.range_days,
                         'no_basic', CASE WHEN m.basic IS NULL THEN 1 ELSE 0 END),
             strftime('%Y-%m-%dT%H:%M:%fZ','now'), 0
@@ -740,8 +737,8 @@ const DAY_LINES: &str = concat!(
                                 amount_piasters, original_amount_piasters, direction, applied)
      SELECT lower(hex(randomblob(16))), p.id, 'basic_day', a.id, a.work_date,
             CASE WHEN a.status = 'late' THEN 'يوم حضور (متأخر)' ELSE 'يوم حضور' END,
-            CAST(p.basic_piasters / CAST((SELECT value FROM settings WHERE key = 'payroll.month_days') AS INTEGER) AS INTEGER),
-            CAST(p.basic_piasters / CAST((SELECT value FROM settings WHERE key = 'payroll.month_days') AS INTEGER) AS INTEGER),
+            CAST(p.basic_piasters / 30 AS INTEGER),
+            CAST(p.basic_piasters / 30 AS INTEGER),
             'addition', 1
        FROM attendance a JOIN payslips p ON p.employee_id = a.employee_id
       WHERE p.month = ?1 AND p.is_final = 0
@@ -761,8 +758,8 @@ const REST_LINES: &str = concat!(
      WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 31)
      SELECT lower(hex(randomblob(16))), p.id, 'rest_day', NULL, NULL,
             'راحة أسبوعية مدفوعة ' || n.i,
-            CAST(p.basic_piasters / CAST((SELECT value FROM settings WHERE key = 'payroll.month_days') AS INTEGER) AS INTEGER),
-            CAST(p.basic_piasters / CAST((SELECT value FROM settings WHERE key = 'payroll.month_days') AS INTEGER) AS INTEGER),
+            CAST(p.basic_piasters / 30 AS INTEGER),
+            CAST(p.basic_piasters / 30 AS INTEGER),
             'addition', 1
        FROM payslips p JOIN n ON n.i <= p.rest_days
       WHERE p.month = ?1 AND p.is_final = 0"

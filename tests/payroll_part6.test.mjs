@@ -684,36 +684,51 @@ function auditCount(action, entityId) {
   return one(sql(`SELECT count(*) AS c FROM audit_log WHERE action = '${action}' AND entity_id = '${entityId}'`));
 }
 
-test("الجزء ٩: تعديل payroll.month_days بيغيّر المستحق، والتدقيق بيتسجل", async () => {
+test("بند ٥٧/٦١: الشهر ٣٠ يوم ثابت — الإعداد مقفول، وشهر ٣١ يوم ما يدفعش أكتر من ٣٠، وفبراير بيدفع الأساسي", async () => {
   await opsSession();
   const headers = await ops();
-  const original = await settingValue("payroll.month_days");
-  const other = original === 30 ? 28 : 30;
-  const worker = await makeEmployee(121, 420000); // ٤٢٠٠ جنيه
+
+  // ١) اليومية = الأساسي ÷ ٣٠ مهما كان الشهر، والإعداد مقفول (٤٢٢) والمستحق ما بيتغيرش.
+  const worker = await makeEmployee(131, 420000); // ٤٢٠٠ جنيه
   const id = worker.id;
   sql(`UPDATE employees SET hired_at = '2026-11-01' WHERE id = '${id}'`);
   sql(`UPDATE employee_salaries SET effective_from = '2026-11-01' WHERE employee_id = '${id}'`);
   seedAttendance(id, "2026-11", 14);
-  const earned = async () => {
-    const res = await post("/v1/payroll/months/2026-11/compute", {}, headers);
+  const earned = async (month) => {
+    const res = await post(`/v1/payroll/months/${month}/compute`, {}, headers);
     assert.equal(res.status, 200, `الحساب فشل: ${res.status} ${await res.clone().text()}`);
-    return one(payslip("2026-11", id), "earned_piasters");
+    return one(payslip(month, id), "earned_piasters");
   };
-  // ٤٢٠٠ جنيه ÷ ٣٠ × ١٤ = ١٩٦٠٠٠ بالظبط، و÷ ٢٨ × ١٤ = ٢١٠٠٠٠ بالظبط.
-  const expected = (monthDays) => (monthDays === 30 ? 196000 : 210000);
-  const auditsBefore = auditCount("settings.updated", "payroll.month_days");
-  try {
-    assert.equal(await earned(), expected(original), `القيمة الحالية ${original}`);
-    await setSetting("payroll.month_days", other);
-    assert.equal(await earned(), expected(other), `بعد التعديل لـ${other}`);
-  } finally {
-    await put("/v1/settings/payroll.month_days", { value: original }, headers);
+  // ٤٢٠٠ ÷ ٣٠ × ١٤ = ١٩٦٠ جنيه.
+  assert.equal(await earned("2026-11"), 196000, "اليومية = الأساسي ÷ ٣٠");
+  for (const value of [28, 31]) {
+    const res = await put("/v1/settings/payroll.month_days", { value }, headers);
+    assert.equal(res.status, 422, `تعديل عدد أيام الشهر لازم يترفض (${value})`);
   }
-  assert.equal(await earned(), expected(original), "رجع للأصل بعد الإرجاع");
-  assert.ok(
-    auditCount("settings.updated", "payroll.month_days") > auditsBefore,
-    "تعديل الإعداد لازم يتسجل في audit_log",
-  );
+  assert.equal(await earned("2026-11"), 196000, "المستحق ما اتغيرش بعد محاولة التعديل");
+  assert.equal(await settingValue("payroll.month_days"), 30, "الإعداد ثابت على ٣٠");
+
+  // ٢) شهر ٣١ يوم من غير غياب: بيدفع الأساسي كامل، مش ٣١/٣٠ منه.
+  const decWorker = await makeEmployee(132, 420000);
+  const decId = decWorker.id;
+  sql(`UPDATE employees SET hired_at = '2026-12-01' WHERE id = '${decId}'`);
+  sql(`UPDATE employee_salaries SET effective_from = '2026-12-01' WHERE employee_id = '${decId}'`);
+  seedAttendance(decId, "2026-12", 31);
+  const decRes = await post("/v1/payroll/months/2026-12/compute", {}, headers);
+  assert.equal(decRes.status, 200, `حساب ديسمبر فشل: ${decRes.status}`);
+  const dec = payslip("2026-12", decId);
+  assert.equal(one(dec, "paid_days"), 30, "شهر ٣١ يوم: الأيام المدفوعة ٣٠ بس");
+  assert.equal(one(dec, "earned_piasters"), 420000, "شهر ٣١ يوم بيدفع الأساسي كامل مش أكتر");
+
+  // ٣) فبراير من غير غياب: الأساسي كامل.
+  const febWorker = await makeEmployee(133, 420000);
+  const febId = febWorker.id;
+  sql(`UPDATE employees SET hired_at = '2026-02-01' WHERE id = '${febId}'`);
+  sql(`UPDATE employee_salaries SET effective_from = '2026-02-01' WHERE employee_id = '${febId}'`);
+  seedAttendance(febId, "2026-02", 28);
+  const febRes = await post("/v1/payroll/months/2026-02/compute", {}, headers);
+  assert.equal(febRes.status, 200, `حساب فبراير فشل: ${febRes.status}`);
+  assert.equal(one(payslip("2026-02", febId), "earned_piasters"), 420000, "فبراير من غير غياب = الأساسي كامل");
 });
 
 test("الجزء ٩: تعديل payroll.paid_days_cap بيغيّر الأيام المدفوعة والمستحق", async () => {

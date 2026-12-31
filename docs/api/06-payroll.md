@@ -16,9 +16,11 @@
   الأرضية **لما المستحق ≥ الأرضية**.
 - التقريب بيحصل **مرة واحدة**، والأرقام الوسيطة بتتحفظ دقيقة (`earned_numerator_piasters` =
   الأساسي × الأيام، و`earned_denominator` = أيام الشهر).
-- كل الأرقام من الإعدادات: `payroll.month_days`، `payroll.paid_days_cap`،
-  `payroll.rest_cap_per_month`، `payroll.net_floor_piasters`، `payroll.deduction_order`.
-  إعداد ناقص أو بره مداه = ٥٠٠، مفيش قيمة مخبّية في الكود.
+- الأرقام من الإعدادات: `payroll.paid_days_cap` (بحد أقصى ٣٠)، `payroll.rest_cap_per_month`،
+  `payroll.net_floor_piasters`، `payroll.deduction_order`. إعداد ناقص أو بره مداه = ٥٠٠.
+- **عدد أيام الشهر ثابت ٣٠ في المعادلة** (قرار ٣١ ديسمبر ٢٠٢٦): اليومية = الأساسي ÷ ٣٠،
+  وشهر ٣١ يوم ما يدفعش أكتر من ٣٠ يوم، وفبراير من غير غياب بيدفع الأساسي كامل.
+  `payroll.month_days` اتقفل (`0072`) — الكود مابيقراهوش، وأي تعديل عليه بترجع ٤٢٢.
 
 ## ٢) الأيام المدفوعة
 

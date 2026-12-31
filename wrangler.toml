@@ -19,6 +19,12 @@ enabled = true
 ENVIRONMENT = "local"
 APP_VERSION = "0.1.0"
 
+# النسخ الاحتياطي اليومي (الجزء ١٠): Tigris (متوافق S3). المفاتيح أسرار على الـWorker، مش هنا.
+TIGRIS_BUCKET = "golden-shine-payroll-system"
+TIGRIS_ENDPOINT = "https://t3.storage.dev"
+TIGRIS_REGION = "auto"
+
+
 [[d1_databases]]
 binding = "DB"
 database_name = "gs-payroll-local"

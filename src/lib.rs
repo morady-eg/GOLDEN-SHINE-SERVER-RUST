@@ -30,6 +30,9 @@ pub async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) 
         let cfg = config::Config::from_env(&env);
         log::record_error(&cfg, "/v1/cron", "SCHEDULED", &error);
     }
+    // الجزء ١٠: التصدير اليومي لـTigris (مرة واحدة بعد ٠٢:٠٠ UTC؛ آمن التكرار).
+    let backup_cfg = config::Config::from_env(&env);
+    parts::monitoring::backups::maybe_run_daily(&env, &backup_cfg).await;
     if let Ok(pepper) = env.secret("PASSWORD_PEPPER") {
         let _ = parts::security::hash::hash_password(
             &pepper.to_string(),

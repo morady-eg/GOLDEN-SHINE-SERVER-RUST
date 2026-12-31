@@ -334,6 +334,8 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         | "/v1/admin/run-jobs"
         | "/v1/admin/tick" => &["POST"],
         "/v1/admin/error-report" => &["GET"],
+        "/v1/admin/backup-run" => &["POST"],
+        "/v1/admin/backup-runs" => &["GET"],
         "/v1/bootstrap"
         | "/v1/auth/login"
         | "/v1/auth/logout"
@@ -402,6 +404,8 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         "/v1/health" => foundation::health(cfg),
         "/v1/admin/migrate" => foundation::migrate(&req, env, cfg).await,
         "/v1/admin/error-report" => crate::parts::monitoring::errors::report(&req, env).await,
+        "/v1/admin/backup-run" => crate::parts::monitoring::backups::run_now(&req, env, cfg).await,
+        "/v1/admin/backup-runs" => crate::parts::monitoring::backups::list_runs(&req, env).await,
         "/v1/admin/db-check" => foundation::db_check::run(&req, env, cfg).await,
         "/v1/admin/hash-bench" => hash_bench(&req, env, cfg).await,
         "/v1/admin/hash-selftest" => hash_selftest(&req, env, cfg).await,

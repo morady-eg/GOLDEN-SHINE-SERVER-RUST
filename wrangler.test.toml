@@ -16,6 +16,14 @@ enabled = true
 [vars]
 ENVIRONMENT = "local"
 APP_VERSION = "0.1.0"
+
+# النسخ الاحتياطي اليومي (الجزء ١٠): Tigris (متوافق S3). المفاتيح أسرار على الـWorker، مش هنا.
+TIGRIS_BUCKET = "golden-shine-payroll-system"
+TIGRIS_ENDPOINT = "https://t3.storage.dev"
+TIGRIS_REGION = "auto"
+# وضع الاختبار: الرفع بيروح لجدول محلي بدل الشبكة — مفيش أي مفتاح ولا اتصال.
+TIGRIS_TEST = "ok"
+
 # مفتاح اختبار لمسار الدفع: `test` بيخلي الإرسال ينجح من غير أي اتصال شبكة (مفيش مفتاح حقيقي هنا).
 FCM_SERVICE_ACCOUNT = '{"client_email":"test@example.com","private_key":"","project_id":"test","test":"ok"}'
 

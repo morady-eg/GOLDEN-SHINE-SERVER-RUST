@@ -37,22 +37,32 @@ async function opsToken() {
 }
 const ops = async () => ({ authorization: `Bearer ${await opsToken()}` });
 
-/** مشرف عام (دور `gs`) — تقرير الأخطاء مش ليه. */
+/** مشرف عام (دور `gs`) — تقرير الأخطاء مش ليه. بيتعمل مرة واحدة لكل تشغيل. */
+let gmCached = null;
 async function supervisorToken() {
+  if (gmCached) return gmCached;
   const headers = await ops();
   const mobile = `01000091${RUN}1`;
-  const job = await post("/v1/job-titles", { name_ar: `وظيفة مراقبة ${RUN}`, department: "التنفيذ" }, headers);
-  const jobId = job.status === 201 ? (await job.json()).id : null;
+  const jobName = `وظيفة مراقبة ${RUN}`;
+  const job = await post("/v1/job-titles", { name_ar: jobName, department: "التنفيذ" }, headers);
+  // ٤٠٩ = موجودة من اختبار سابق في نفس الملف — بنقرا الـid من القاعدة.
+  const jobId = job.status === 201
+    ? (await job.json()).id
+    : sql(`SELECT id FROM job_titles WHERE name_ar = '${jobName}'`).match(/"id":\s*"([^"]+)"/)?.[1];
   assert.ok(jobId, `الوظيفة ما اتعملتش: ${job.status}`);
+  const shiftName = `وردية مراقبة ${RUN}`;
   const shift = await post("/v1/shifts",
-    { name_ar: `وردية مراقبة ${RUN}`, start_time: "08:00", duration_min: 480 }, headers);
-  assert.equal(shift.status, 201, `الوردية ما اتعملتش: ${shift.status}`);
+    { name_ar: shiftName, start_time: "08:00", duration_min: 480 }, headers);
+  const shiftId = shift.status === 201
+    ? (await shift.json()).id
+    : sql(`SELECT id FROM shifts WHERE name_ar = '${shiftName}'`).match(/"id":\s*"([^"]+)"/)?.[1];
+  assert.ok(shiftId, `الوردية ما اتعملتش: ${shift.status}`);
   const created = await post("/v1/employees", {
     name_ar: `مشرف مراقبة ${RUN}`,
     mobile,
     national_id: `29001019990${RUN}1`,
     job_id: jobId,
-    shift_id: (await shift.json()).id,
+    shift_id: shiftId,
     hired_at: "2026-12-01",
   }, headers);
   assert.equal(created.status, 201, `الموظف ما اتخلقش: ${created.status} ${await created.clone().text()}`);
@@ -69,7 +79,8 @@ async function supervisorToken() {
     login = await post("/v1/auth/login", { mobile, password: "Monitor-Pass-2026!", device_fingerprint: fingerprint });
   }
   assert.equal(login.status, 200, `دخول المشرف فشل: ${login.status}`);
-  return (await login.json()).token;
+  gmCached = (await login.json()).token;
+  return gmCached;
 }
 
 const SETTING = "payroll.month_days";
@@ -162,4 +173,61 @@ test("جدول backup_runs موجود بالأعمدة المتفق عليها",
   for (const column of ["id", "at", "env", "file_key", "bytes", "verified_at", "restore_tested_at"]) {
     assert.ok(names.includes(column), `عمود ناقص: ${column} (الموجود: ${names.join(", ")})`);
   }
+});
+
+const MIGRATE = process.env.MIGRATE_TOKEN ?? "local-dev-migrate-token";
+
+test("النسخ الاحتياطي: تصدير كامل، manifest، تحقق، وسجل التشغيلات", async () => {
+  const headers = await ops();
+  const run = await post("/v1/admin/backup-run", {}, { "x-migrate-token": MIGRATE });
+  assert.equal(run.status, 200, `التصدير فشل: ${run.status} ${await run.clone().text()}`);
+  const body = await run.json();
+  assert.equal(body.status, "verified", `الحالة لازم verified: ${JSON.stringify(body)}`);
+  assert.equal(body.verified, true, "التحقق عدّى");
+  assert.ok(body.tables >= 10, `عدد الجداول المصدّرة: ${body.tables}`);
+  assert.ok(body.rows > 0, `عدد الصفوف: ${body.rows}`);
+  assert.ok(body.bytes > 0, `الحجم: ${body.bytes}`);
+
+  const day = body.day;
+  const manifestRow = sql(`SELECT body FROM _test_backup_objects WHERE key = 'backup/${day}/manifest.json'`);
+  const manifest = JSON.parse(JSON.parse(manifestRow)[0].results[0].body);
+  assert.equal(manifest.env, "local", "الـmanifest فيه البيئة");
+  assert.ok(Array.isArray(manifest.tables) && manifest.tables.length >= 10, "الـmanifest فيه الجداول");
+  const settingsEntry = manifest.tables.find((table) => table.name === "settings");
+  assert.ok(settingsEntry, "جدول settings جوه الـmanifest");
+  assert.equal(
+    settingsEntry.rows,
+    one(sql("SELECT count(*) AS c FROM settings")),
+    "عدد صفوف settings في الـmanifest = القاعدة",
+  );
+
+  // chunks فعلية في التخزين لكل جدول فيه صفوف.
+  const chunks = one(sql(`SELECT count(*) AS c FROM _test_backup_objects
+                           WHERE key LIKE 'backup/${day}/%/%.jsonl'`));
+  assert.ok(chunks >= manifest.tables.filter((table) => table.rows > 0).length, `chunks: ${chunks}`);
+
+  // صف واحد في backup_runs بحالة verified ووقت تحقق.
+  const runs = sql(`SELECT status, verified_at, bytes, file_key FROM backup_runs
+                     WHERE id = (SELECT id FROM backup_runs ORDER BY at DESC, id DESC LIMIT 1)`);
+  assert.match(runs, /"status":\s*"verified"/, `صف التشغيل: ${runs}`);
+  assert.match(runs, new RegExp(`"file_key":\\s*"backup/${day}/manifest.json"`), "مفتاح الـmanifest");
+
+  // تشغيل تاني بدون إجبار = skipped (مرة واحدة في اليوم).
+  const again = await post("/v1/admin/backup-run?force=0", {}, { "x-migrate-token": MIGRATE });
+  assert.equal(again.status, 200, `التشغيل التاني فشل: ${again.status}`);
+  assert.equal((await again.json()).status, "skipped", "التشغيل اليومي مرة واحدة");
+
+  // سجل التشغيلات لمدير التشغيل بس.
+  const list = await get("/v1/admin/backup-runs", headers);
+  assert.equal(list.status, 200, `سجل التشغيلات فشل: ${list.status}`);
+  const listed = await list.json();
+  assert.ok(Array.isArray(listed.runs) && listed.runs.length >= 1, "السجل فيه تشغيل");
+  assert.equal(listed.runs[0].status, "verified", "آخر تشغيل متحقق");
+
+  const gm = await supervisorToken();
+  const forbidden = await get("/v1/admin/backup-runs", { authorization: `Bearer ${gm}` });
+  assert.equal(forbidden.status, 403, `المشرف العام مالوش سجل نسخ: ${forbidden.status}`);
+
+  const noToken = await post("/v1/admin/backup-run", {}, {});
+  assert.equal(noToken.status, 403, `من غير توكن ترحيل = ٤٠٣: ${noToken.status}`);
 });

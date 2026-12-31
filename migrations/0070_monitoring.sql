@@ -15,10 +15,20 @@ CREATE TABLE IF NOT EXISTS backup_runs (
   restore_tested_at TEXT,
   status            TEXT NOT NULL DEFAULT 'pending'
                       CHECK (status IN ('pending','done','failed','verified')),
-  note              TEXT
+  note              TEXT,
+  -- الحجز الذري: صف `pending` قبل أي تصدير، وقفل بوقت انتهاء (زي `jobs.locked_until`).
+  lease             TEXT,
+  locked_until      TEXT,
+  -- التشغيل بالإجبار ليه مسار مستقل، فمابيتعارضش مع نسخة اليوم.
+  forced            INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_backup_runs_at ON backup_runs(at);
+
+-- تشغيل يومي واحد بس (غير مُجبر) لكل بيئة. الصفوف المفروضة بره القيد.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_backup_runs_daily
+  ON backup_runs(env, substr(at, 1, 10))
+  WHERE forced = 0 AND status IN ('pending','done','verified');
 CREATE INDEX IF NOT EXISTS idx_error_log_env_at ON error_log(environment, at);
 
 INSERT OR IGNORE INTO schema_migrations(version, checksum, applied_by)

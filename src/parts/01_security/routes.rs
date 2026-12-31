@@ -183,6 +183,8 @@ const FAULT_NAMES: &[&str] = &[
     "jobs_after_claim",
     "push_after_claim",
     "push_before_claim",
+    "backup_pause",
+    "backup_verify_pause",
 ];
 
 /// طول كلمة المرور الأدنى: من الإعدادات بس. القيمة الناقصة أو الخارجة عن حدودها

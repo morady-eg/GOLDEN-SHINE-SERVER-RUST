@@ -177,7 +177,7 @@ test("جدول backup_runs موجود بالأعمدة المتفق عليها",
 
 const MIGRATE = process.env.MIGRATE_TOKEN ?? "local-dev-migrate-token";
 
-test("النسخ الاحتياطي: تصدير كامل، manifest، تحقق، وسجل التشغيلات", async () => {
+test("النسخ الاحتياطي: تصدير كامل، manifest بالبصمات، تحقق، وسجل التشغيلات", async () => {
   const headers = await ops();
   const run = await post("/v1/admin/backup-run", {}, { "x-migrate-token": MIGRATE });
   assert.equal(run.status, 200, `التصدير فشل: ${run.status} ${await run.clone().text()}`);
@@ -186,33 +186,38 @@ test("النسخ الاحتياطي: تصدير كامل، manifest، تحقق،
   assert.equal(body.verified, true, "التحقق عدّى");
   assert.ok(body.tables >= 10, `عدد الجداول المصدّرة: ${body.tables}`);
   assert.ok(body.rows > 0, `عدد الصفوف: ${body.rows}`);
-  assert.ok(body.bytes > 0, `الحجم: ${body.bytes}`);
 
   const day = body.day;
-  const manifestRow = sql(`SELECT body FROM _test_backup_objects WHERE key = 'backup/${day}/manifest.json'`);
+  const runRow = sql(`SELECT id, file_key FROM backup_runs ORDER BY at DESC, id DESC LIMIT 1`);
+  const runId = JSON.parse(runRow)[0].results[0].id;
+  const prefix = `backup/${day}/run-${runId}`; // التشغيل المفروض ليه مسار مستقل
+  const manifestRow = sql(`SELECT body FROM _test_backup_objects WHERE key = '${prefix}/manifest.json'`);
   const manifest = JSON.parse(JSON.parse(manifestRow)[0].results[0].body);
   assert.equal(manifest.env, "local", "الـmanifest فيه البيئة");
-  assert.ok(Array.isArray(manifest.tables) && manifest.tables.length >= 10, "الـmanifest فيه الجداول");
-  const settingsEntry = manifest.tables.find((table) => table.name === "settings");
-  assert.ok(settingsEntry, "جدول settings جوه الـmanifest");
-  assert.equal(
-    settingsEntry.rows,
-    one(sql("SELECT count(*) AS c FROM settings")),
-    "عدد صفوف settings في الـmanifest = القاعدة",
-  );
+  assert.equal(manifest.version, 2, "نسخة الـmanifest");
+  assert.ok(manifest.tables.length >= 10, "الـmanifest فيه الجداول");
 
-  // chunks فعلية في التخزين لكل جدول فيه صفوف.
-  const chunks = one(sql(`SELECT count(*) AS c FROM _test_backup_objects
-                           WHERE key LIKE 'backup/${day}/%/%.jsonl'`));
-  assert.ok(chunks >= manifest.tables.filter((table) => table.rows > 0).length, `chunks: ${chunks}`);
+  // كل chunk مسجّل بمفتاحه وحجمه وعدد صفوفه وبصمته.
+  const settingsTable = manifest.tables.find((table) => table.name === "settings");
+  assert.ok(settingsTable, "جدول settings جوه الـmanifest");
+  assert.ok(settingsTable.chunks.length >= 1, "settings له chunk");
+  const chunk = settingsTable.chunks[0];
+  for (const field of ["key", "rows", "bytes", "sha256"]) {
+    assert.ok(chunk[field] !== undefined, `الـchunk فيه ${field}`);
+  }
+  assert.match(chunk.sha256, /^[0-9a-f]{64}$/, "بصمة sha256 صحيحة");
+  const stored = sql(`SELECT bytes, length(body) AS chars FROM _test_backup_objects WHERE key = '${chunk.key}'`);
+  assert.equal(one(stored, "bytes"), chunk.bytes, "حجم الملف في التخزين = المسجّل");
 
-  // صف واحد في backup_runs بحالة verified ووقت تحقق.
-  const runs = sql(`SELECT status, verified_at, bytes, file_key FROM backup_runs
-                     WHERE id = (SELECT id FROM backup_runs ORDER BY at DESC, id DESC LIMIT 1)`);
+  // صف التشغيل: verified + وقت تحقق + مفروض.
+  const runs = sql(`SELECT status, verified_at, bytes, file_key, forced FROM backup_runs WHERE id = '${runId}'`);
   assert.match(runs, /"status":\s*"verified"/, `صف التشغيل: ${runs}`);
-  assert.match(runs, new RegExp(`"file_key":\\s*"backup/${day}/manifest.json"`), "مفتاح الـmanifest");
+  assert.match(runs, new RegExp(`"file_key":\\s*"${prefix}/manifest.json"`), "مفتاح الـmanifest");
+  assert.match(runs, /"forced":\s*1/, "التشغيل الفوري مسجّل مفروض");
 
-  // تشغيل تاني بدون إجبار = skipped (مرة واحدة في اليوم).
+  // التشغيل اليومي (غير المفروض) مرة واحدة في اليوم: الأول بيمشي، والتاني skipped.
+  // (التشغيل المفروض ليه مسار مستقل، فما بيمنعش النسخة اليومية.)
+  await post("/v1/admin/backup-run?force=0", {}, { "x-migrate-token": MIGRATE });
   const again = await post("/v1/admin/backup-run?force=0", {}, { "x-migrate-token": MIGRATE });
   assert.equal(again.status, 200, `التشغيل التاني فشل: ${again.status}`);
   assert.equal((await again.json()).status, "skipped", "التشغيل اليومي مرة واحدة");
@@ -222,7 +227,6 @@ test("النسخ الاحتياطي: تصدير كامل، manifest، تحقق،
   assert.equal(list.status, 200, `سجل التشغيلات فشل: ${list.status}`);
   const listed = await list.json();
   assert.ok(Array.isArray(listed.runs) && listed.runs.length >= 1, "السجل فيه تشغيل");
-  assert.equal(listed.runs[0].status, "verified", "آخر تشغيل متحقق");
 
   const gm = await supervisorToken();
   const forbidden = await get("/v1/admin/backup-runs", { authorization: `Bearer ${gm}` });
@@ -230,4 +234,61 @@ test("النسخ الاحتياطي: تصدير كامل، manifest، تحقق،
 
   const noToken = await post("/v1/admin/backup-run", {}, {});
   assert.equal(noToken.status, 403, `من غير توكن ترحيل = ٤٠٣: ${noToken.status}`);
+});
+
+test("التحقق بيكشف ملف ناقص: التشغيل يتسجل done مش verified", async () => {
+  sql("CREATE TABLE IF NOT EXISTS _test_barrier (key TEXT NOT NULL, tag TEXT PRIMARY KEY, at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))");
+  const barrier = `backupv-${RUN}-${Date.now()}`;
+  // الطلب بيقف **قبل** التحقق لحد ما نكتب `go:<barrier>`.
+  const headers = {
+    "x-migrate-token": MIGRATE,
+    "x-fault": "backup_verify_pause",
+    "x-barrier": barrier,
+    "x-barrier-tag": `v-${barrier}`,
+    "x-barrier-count": "1",
+    "x-barrier-go": "1",
+  };
+  const pending = post("/v1/admin/backup-run", {}, headers);
+
+  // نستنى لحد ما الطلب يوصل نقطة الوقفة.
+  let paused = 0;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    paused = one(sql(`SELECT count(*) AS c FROM _test_barrier WHERE key = '${barrier}'`));
+    if (paused > 0) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.equal(paused, 1, "الطلب وقف عند نقطة الوقفة");
+
+  // نجيب معرّف التشغيل الشغال ونمسح chunk من جدول settings.
+  const id = sql(`SELECT id FROM backup_runs WHERE status = 'pending' ORDER BY at DESC LIMIT 1`)
+    .match(/"id":\s*"([^"]+)"/)?.[1];
+  assert.ok(id, "فيه صف pending للتشغيل الشغال");
+  const day = new Date().toISOString().slice(0, 10);
+  const removed = sql(`DELETE FROM _test_backup_objects WHERE key LIKE 'backup/${day}/run-${id}/settings/%'`);
+  assert.ok(removed !== undefined);
+
+  // نفكّ الحاجز.
+  sql(`INSERT OR IGNORE INTO _test_barrier (key, tag) VALUES ('${barrier}', 'go:${barrier}')`);
+  const response = await pending;
+  assert.equal(response.status, 200, `التشغيل رجع: ${response.status} ${await response.clone().text()}`);
+  const body = await response.json();
+  assert.equal(body.verified, false, "التحقق فشل بسبب الملف الناقص");
+  assert.equal(body.status, "done", `الحالة done مش verified: ${body.status}`);
+
+  const row = sql(`SELECT status, note FROM backup_runs WHERE id = '${id}'`);
+  assert.match(row, /"status":\s*"done"/, `صف التشغيل: ${row}`);
+  assert.match(row, /التحقق ما تمش/, `السبب مكتوب: ${row}`);
+});
+
+test("تزامن: خمس تشغيلات يومية في نفس اللحظة = نسخة واحدة بس", async () => {
+  // نمسح صفوف اليوم غير المفروضة عشان نبدأ من حالة نضيفة للاختبار ده.
+  sql("DELETE FROM backup_runs WHERE forced = 0");
+  const responses = await Promise.all(
+    [1, 2, 3, 4, 5].map(() => post("/v1/admin/backup-run?force=0", {}, { "x-migrate-token": MIGRATE })),
+  );
+  const statuses = await Promise.all(responses.map(async (response) => (await response.json()).status));
+  const ran = statuses.filter((status) => status !== "skipped").length;
+  assert.equal(ran, 1, `نسخة واحدة بس اللي اشتغلت: ${JSON.stringify(statuses)}`);
+  const dailyRows = one(sql("SELECT count(*) AS c FROM backup_runs WHERE forced = 0"));
+  assert.equal(dailyRows, 1, `صف يومي واحد: ${dailyRows}`);
 });

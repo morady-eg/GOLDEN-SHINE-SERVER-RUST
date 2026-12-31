@@ -1,16 +1,23 @@
 //! التصدير اليومي لـTigris (متوافق S3) وسجل التشغيلات — الجزء ١٠.
 //!
-//! **الفكرة:** مهمة مجدولة مرة في اليوم (٠٢:٠٠ UTC = ٠٤:٠٠ القاهرة) بتصدير **كل جدول** JSONL،
-//! مقسّم chunks (٥٠٠٠ صف أو ~١ ميجا، الأقل) عشان أي جدول كبير ما يتعداش حدود الطلب.
-//! المفاتيح: `backup/<YYYY-MM-DD>/<table>/<NNN>.jsonl` + `backup/<YYYY-MM-DD>/manifest.json`.
+//! **الحجز:** قبل أي تصدير بيتكتب صف `pending` بحجز ذري (فهرس فريد على `env + اليوم` للصفوف
+//! غير المفروضة) وقفل بوقت انتهاء `locked_until` — فدورتان متزامنتان ما بيعملوش نسختين،
+//! والحجز المنتهي بيتستعاد. التشغيل المفروض بيكتب تحت مسار مستقل `run-<id>` فما بيدوسش على
+//! نسخة اليوم.
 //!
-//! **التحقق:** بعد الرفع بيُقرا الـmanifest من التخزين تاني، وعدد صفوف كل جدول بيتطابق مع
-//! القاعدة، وبعدها بس بيتسجل `verified_at` و`status = verified`. «نسخة ما اتأكدتش مش نسخة».
+//! **التصدير:** كل جدول JSONL مقسّم chunks (٥٠٠٠ صف أو ~١ ميجا)، وكل chunk بيتسجل في الـmanifest
+//! بمفتاحه وحجمه وعدد صفوفه و**بصمة sha256**. المفاتيح: `backup/<day>[/run-<id>]/<table>/<NNN>.jsonl`
+//! و`manifest.json`.
 //!
-//! **الإعداد:** `TIGRIS_BUCKET` و`TIGRIS_ENDPOINT` و`TIGRIS_REGION` vars، والمفاتيح أسرار
-//! (`TIGRIS_ACCESS_KEY_ID` / `TIGRIS_SECRET_ACCESS_KEY`). **مفيش مفتاح في الريبو.**
-//! **وضع الاختبار:** `TIGRIS_TEST = "ok"` بيحوّل الرفع والقراءة لجدول محلي `_test_backup_objects`
-//! بدل الشبكة (نفس نمط `FCM_SERVICE_ACCOUNT` في الجزء ٨) — الاختبارات ما بتلمسش أي حساب.
+//! **التحقق:** الـmanifest بيتقرا تاني، وكل chunk بيتقرا ويطابق **الحجم والبصمة وعدد الصفوف**،
+//! وكل جداول القاعدة لازم تكون موجودة فيه، والأعداد الكلية بتتطابق. أي اختلاف = `done` مش
+//! `verified`. صفر ملفات = فشل.
+//!
+//! **كل مسار فشل** (رفع، manifest، قراءة، عدّ) بيسجل صف `failed` بسببه قبل ما يرجّع الخطأ.
+//!
+//! **الإعداد:** `TIGRIS_BUCKET`/`TIGRIS_ENDPOINT`/`TIGRIS_REGION` vars، والمفاتيح أسرار
+//! (`TIGRIS_ACCESS_KEY_ID`/`TIGRIS_SECRET_ACCESS_KEY`). **مفيش مفتاح في الريبو.**
+//! **وضع الاختبار:** `TIGRIS_TEST = "ok"` بيحوّل الرفع/القراءة لجدول محلي `_test_backup_objects`.
 
 use serde::Deserialize;
 use worker::*;
@@ -28,6 +35,8 @@ const RUN_AFTER_HOUR_UTC: f64 = 2.0;
 const MAX_ROWS_PER_CHUNK: usize = 5_000;
 const MAX_BYTES_PER_CHUNK: usize = 1_000_000;
 const TEST_TABLE: &str = "_test_backup_objects";
+/// مدة قفل الحجز: تشغيل بيتعدّى ده بيتعتبر منتهي وبيتستعاد.
+const LEASE_MINUTES: i64 = 30;
 
 fn db(env: &Env) -> Result<worker::D1Database, ApiError> {
     env.d1("DB")
@@ -40,7 +49,6 @@ fn var(env: &Env, name: &str) -> Result<String, ApiError> {
         .map_err(|_| ApiError::Internal("backup configuration variable is missing"))
 }
 
-/// إعداد التخزين: الـvars من البيئة، والمفاتيح من الأسرار (أو وضع الاختبار).
 struct Storage {
     endpoint: String,
     bucket: String,
@@ -89,7 +97,6 @@ impl Storage {
             .ok_or(ApiError::Internal("TIGRIS_ENDPOINT is not a full URL"))
     }
 
-    /// مفتاح الكائن الكامل في التخزين (path-style).
     fn path(&self, key: &str) -> String {
         format!("/{}/{}", self.bucket, key)
     }
@@ -125,7 +132,7 @@ impl Storage {
 
         let host = self.host()?;
         let path = self.path(key);
-        let iso = crate::parts::security::session::now_iso();
+        let iso = now_iso();
         let (authorization, amz_date, payload_hash) = sigv4::sign(
             "PUT",
             &host,
@@ -138,7 +145,6 @@ impl Storage {
                 region: &self.region,
             },
         )?;
-
         let mut init = RequestInit::new();
         init.with_method(Method::Put)
             .with_body(Some(wasm_bindgen::JsValue::from_str(
@@ -158,7 +164,6 @@ impl Storage {
             .set("content-type", "application/x-ndjson")
             .map_err(|_| ApiError::Internal("failed to set content type"))?;
         init.with_headers(headers);
-
         let url = format!("{}{}", self.endpoint, path);
         let request = Request::new_with_init(&url, &init)
             .map_err(|_| ApiError::Internal("failed to build storage request"))?;
@@ -166,8 +171,7 @@ impl Storage {
             .send()
             .await
             .map_err(|_| ApiError::Internal("failed to reach storage"))?;
-        let status = response.status_code();
-        if !(200..300).contains(&status) {
+        if !(200..300).contains(&response.status_code()) {
             return Err(ApiError::Internal("storage rejected the upload"));
         }
         Ok(())
@@ -195,7 +199,7 @@ impl Storage {
 
         let host = self.host()?;
         let path = self.path(key);
-        let iso = crate::parts::security::session::now_iso();
+        let iso = now_iso();
         let (authorization, amz_date, payload_hash) = sigv4::sign(
             "GET",
             &host,
@@ -290,19 +294,26 @@ async fn count_rows(database: &worker::D1Database, table: &str) -> Result<i64, A
         .unwrap_or(0))
 }
 
+#[derive(Default, Clone)]
+struct ChunkInfo {
+    key: String,
+    rows: i64,
+    bytes: i64,
+    sha256: String,
+}
+
 #[derive(Default)]
 struct TableStats {
     name: String,
     rows: i64,
-    chunks: i64,
-    bytes: i64,
+    chunks: Vec<ChunkInfo>,
 }
 
 async fn export_table(
     env: &Env,
     storage: &Storage,
     database: &worker::D1Database,
-    day: &str,
+    prefix: &str,
     table: &str,
 ) -> Result<TableStats, ApiError> {
     let mut stats = TableStats { name: table.to_string(), ..Default::default() };
@@ -350,11 +361,16 @@ async fn export_table(
             break;
         }
 
-        let key = format!("backup/{day}/{table}/{chunk_index:03}.jsonl");
-        storage.put(env, &key, body.clone().into_bytes()).await?;
+        let bytes = body.clone().into_bytes();
+        let key = format!("{prefix}/{table}/{chunk_index:03}.jsonl");
+        storage.put(env, &key, bytes.clone()).await?;
         stats.rows += count;
-        stats.chunks += 1;
-        stats.bytes += body.len() as i64;
+        stats.chunks.push(ChunkInfo {
+            key,
+            rows: count,
+            bytes: bytes.len() as i64,
+            sha256: sigv4::sha256_hex(&bytes),
+        });
         chunk_index += 1;
 
         if (count as usize) < MAX_ROWS_PER_CHUNK {
@@ -373,88 +389,197 @@ pub struct Outcome {
     pub verified: bool,
 }
 
+/// حجز صف `pending` قبل أي شغل. `Ok(None)` = فيه تشغيل شغال أو خلص النهاردة.
+async fn claim(
+    database: &worker::D1Database,
+    cfg: &Config,
+    id: &str,
+    at: &str,
+    forced: bool,
+) -> Result<Option<()>, ApiError> {
+    let now = at;
+    // حجز منتهي (تعدّى وقته) بيتسجّل فاشل عشان ما يقفلش اليوم للأبد.
+    bound(
+        database,
+        "UPDATE backup_runs
+            SET status = 'failed', note = 'انتهت مدة الحجز قبل ما التشغيل يخلص'
+          WHERE status = 'pending' AND locked_until IS NOT NULL AND locked_until < ?1",
+        &[wasm_bindgen::JsValue::from_str(now)],
+    )?
+    .run()
+    .await
+    .map_err(|_| ApiError::Internal("failed to release stale backup leases"))?;
+
+    let locked_until = crate::parts::security::session::iso_after_minutes(LEASE_MINUTES);
+    let statement = bound(
+        database,
+        "INSERT OR IGNORE INTO backup_runs (id, at, env, status, lease, locked_until, forced)
+         VALUES (?1, ?2, ?3, 'pending', ?1, ?4, ?5)",
+        &[
+            wasm_bindgen::JsValue::from_str(id),
+            wasm_bindgen::JsValue::from_str(at),
+            wasm_bindgen::JsValue::from_str(&cfg.environment),
+            wasm_bindgen::JsValue::from_str(&locked_until),
+            wasm_bindgen::JsValue::from_f64(if forced { 1.0 } else { 0.0 }),
+        ],
+    )?;
+    let result = statement
+        .run()
+        .await
+        .map_err(|_| ApiError::Internal("failed to claim a backup run"))?;
+    // `changes()` مش متاح بعد `run` في كل الحالات، فبنتأكد بالقراءة: الحجز بتاعنا إحنا؟
+    let _ = result;
+    let owned = bound(
+        database,
+        "SELECT id FROM backup_runs WHERE id = ?1",
+        &[wasm_bindgen::JsValue::from_str(id)],
+    )?
+    .first::<IdRow>(None)
+    .await
+    .map_err(|_| ApiError::Internal("failed to read the backup claim"))?;
+    Ok(owned.map(|_| ()))
+}
+
+async fn finish(
+    database: &worker::D1Database,
+    id: &str,
+    status: &str,
+    file_key: Option<&str>,
+    bytes: i64,
+    row_counts: Option<&str>,
+    note: Option<&str>,
+) -> Result<(), ApiError> {
+    let text = |value: Option<&str>| match value {
+        Some(text) => wasm_bindgen::JsValue::from_str(text),
+        None => wasm_bindgen::JsValue::NULL,
+    };
+    let verified_at = if status == "verified" {
+        wasm_bindgen::JsValue::from_str(&now_iso())
+    } else {
+        wasm_bindgen::JsValue::NULL
+    };
+    bound(
+        database,
+        "UPDATE backup_runs
+            SET status = ?2, file_key = ?3, bytes = ?4, row_counts_json = ?5, note = ?6,
+                verified_at = ?7, locked_until = NULL
+          WHERE id = ?1",
+        &[
+            wasm_bindgen::JsValue::from_str(id),
+            wasm_bindgen::JsValue::from_str(status),
+            text(file_key),
+            wasm_bindgen::JsValue::from_f64(bytes as f64),
+            text(row_counts),
+            text(note),
+            verified_at,
+        ],
+    )?
+    .run()
+    .await
+    .map_err(|_| ApiError::Internal("failed to close the backup run"))?;
+    Ok(())
+}
+
 /// تصدير كامل لليوم الحالي. `force = false` بيحترم «تشغيل واحد في اليوم لكل بيئة».
-pub async fn run(env: &Env, cfg: &Config, force: bool) -> Result<Outcome, ApiError> {
+pub async fn run(
+    env: &Env,
+    cfg: &Config,
+    force: bool,
+    req: Option<&Request>,
+) -> Result<Outcome, ApiError> {
     let database = db(env)?;
     let storage = Storage::from_env(env)?;
     let at = now_iso();
     let day = at.chars().take(10).collect::<String>();
+    let id = uuid_like()?;
 
-    if !force {
-        let existing = bound(
-            &database,
-            "SELECT id FROM backup_runs
-              WHERE env = ?1 AND substr(at, 1, 10) = ?2 AND status IN ('done','verified')
-              LIMIT 1",
-            &[
-                wasm_bindgen::JsValue::from_str(&cfg.environment),
-                wasm_bindgen::JsValue::from_str(&day),
-            ],
-        )?
-        .first::<IdRow>(None)
-        .await
-        .map_err(|_| ApiError::Internal("failed to read backup runs"))?;
-        if existing.is_some() {
-            return Ok(Outcome { status: "skipped", day, tables: 0, rows: 0, bytes: 0, verified: true });
-        }
+    if claim(&database, cfg, &id, &at, force).await?.is_none() {
+        return Ok(Outcome { status: "skipped", day, tables: 0, rows: 0, bytes: 0, verified: true });
     }
 
-    let id = uuid_like()?;
+    // حاجز تزامن للاختبار الحتمي (بناء الاختبار بس): الطلب بيقف بعد الحجز وقبل التصدير.
+    #[cfg(feature = "fault-injection")]
+    if let Some(request) = req {
+        if let Err(error) =
+            crate::parts::security::routes::barrier(request, env, &database, "backup_pause").await
+        {
+            let _ = finish(&database, &id, "failed", None, 0, None, Some("فشل حاجز الاختبار")).await;
+            return Err(error);
+        }
+    }
+    #[cfg(not(feature = "fault-injection"))]
+    let _ = req;
+
+    // التشغيل المفروض ليه مسار مستقل — ما بيدوسش على نسخة اليوم.
+    let prefix = if force {
+        format!("backup/{day}/run-{id}")
+    } else {
+        format!("backup/{day}")
+    };
+
     let names = tables(&database).await?;
     let mut stats: Vec<TableStats> = Vec::new();
     for name in &names {
-        match export_table(env, &storage, &database, &day, name).await {
+        match export_table(env, &storage, &database, &prefix, name).await {
             Ok(table_stats) => stats.push(table_stats),
             Err(error) => {
                 let note = format!("فشل تصدير {}: {}", name, error.log_message());
-                record_run(&database, &id, &at, cfg, None, 0, None, "failed", Some(&note)).await?;
+                finish(&database, &id, "failed", None, 0, None, Some(&note)).await?;
                 return Err(error);
             }
         }
     }
 
     let total_rows: i64 = stats.iter().map(|table| table.rows).sum();
-    let total_bytes: i64 = stats.iter().map(|table| table.bytes).sum();
+    let total_bytes: i64 = stats.iter().map(|table| table.chunks.iter().map(|c| c.bytes).sum::<i64>()).sum();
     let manifest = serde_json::json!({
-        "version": 1,
+        "version": 2,
         "at": at,
+        "run_id": id,
         "env": cfg.environment,
         "bucket": storage.bucket,
+        "forced": force,
         "tables": stats
             .iter()
             .map(|table| serde_json::json!({
                 "name": table.name,
                 "rows": table.rows,
-                "chunks": table.chunks,
-                "bytes": table.bytes,
+                "chunks": table.chunks
+                    .iter()
+                    .map(|chunk| serde_json::json!({
+                        "key": chunk.key,
+                        "rows": chunk.rows,
+                        "bytes": chunk.bytes,
+                        "sha256": chunk.sha256,
+                    }))
+                    .collect::<Vec<_>>(),
             }))
             .collect::<Vec<_>>(),
         "totals": { "tables": stats.len(), "rows": total_rows, "bytes": total_bytes },
     });
-    let manifest_key = format!("backup/{day}/manifest.json");
-    storage
-        .put(env, &manifest_key, manifest.to_string().into_bytes())
-        .await?;
-
-    // التحقق: الـmanifest بيتقرا من التخزين تاني، والأعداد بتتطابق مع القاعدة.
-    let mut verified = false;
-    if let Some(value) = storage.get(env, &manifest_key).await? {
-        if let Ok(read_back) = serde_json::from_str::<serde_json::Value>(&value) {
-            if let Some(list) = read_back.get("tables").and_then(serde_json::Value::as_array) {
-                let mut all_match = !list.is_empty();
-                for table in list {
-                    let name = table.get("name").and_then(serde_json::Value::as_str).unwrap_or_default();
-                    let recorded = table.get("rows").and_then(serde_json::Value::as_i64).unwrap_or(-1);
-                    let actual = count_rows(&database, name).await?;
-                    if recorded != actual {
-                        all_match = false;
-                        break;
-                    }
-                }
-                verified = all_match;
-            }
-        }
+    let manifest_key = format!("{prefix}/manifest.json");
+    if let Err(error) = storage.put(env, &manifest_key, manifest.to_string().into_bytes()).await {
+        let note = format!("فشل رفع الـmanifest: {}", error.log_message());
+        finish(&database, &id, "failed", None, 0, None, Some(&note)).await?;
+        return Err(error);
     }
+
+    // حاجز اختبار تاني: بيوقف قبل التحقق عشان الاختبار يقدر يشوّه ملف ويتأكد إن التحقق بيكشفه.
+    #[cfg(feature = "fault-injection")]
+    if let Some(request) = req {
+        let _ = crate::parts::security::routes::barrier(request, env, &database, "backup_verify_pause")
+            .await;
+    }
+
+    // التحقق الكامل: وجود كل جدول، وقراءة كل chunk بمطابقة الحجم والبصمة وعدد الصفوف.
+    let verified = match verify(env, &storage, &database, &manifest_key, &names).await {
+        Ok(ok) => ok,
+        Err(error) => {
+            let note = format!("فشل التحقق: {}", error.log_message());
+            finish(&database, &id, "failed", Some(&manifest_key), total_bytes, None, Some(&note)).await?;
+            return Err(error);
+        }
+    };
 
     let row_counts = serde_json::json!(
         stats
@@ -462,16 +587,14 @@ pub async fn run(env: &Env, cfg: &Config, force: bool) -> Result<Outcome, ApiErr
             .map(|table| (table.name.clone(), table.rows))
             .collect::<std::collections::BTreeMap<_, _>>()
     );
-    record_run(
+    finish(
         &database,
         &id,
-        &at,
-        cfg,
+        if verified { "verified" } else { "done" },
         Some(&manifest_key),
         total_bytes,
         Some(&row_counts.to_string()),
-        if verified { "verified" } else { "done" },
-        if verified { None } else { Some("الملف اترفع بس المطابقة ما تمتش") },
+        if verified { None } else { Some("الملفات اترفعت بس التحقق ما تمش") },
     )
     .await?;
 
@@ -485,44 +608,72 @@ pub async fn run(env: &Env, cfg: &Config, force: bool) -> Result<Outcome, ApiErr
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn record_run(
+/// التحقق: كل جدول في القاعدة لازم يكون في الـmanifest، وكل chunk بيتقرا ويطابق
+/// الحجم والبصمة وعدد الصفوف، والأعداد الكلية بتتطابق. صفر ملفات = فشل.
+async fn verify(
+    env: &Env,
+    storage: &Storage,
     database: &worker::D1Database,
-    id: &str,
-    at: &str,
-    cfg: &Config,
-    file_key: Option<&str>,
-    bytes: i64,
-    row_counts: Option<&str>,
-    status: &str,
-    note: Option<&str>,
-) -> Result<(), ApiError> {
-    let verified_at = if status == "verified" { Some(at) } else { None };
-    let text = |value: Option<&str>| match value {
-        Some(text) => wasm_bindgen::JsValue::from_str(text),
-        None => wasm_bindgen::JsValue::NULL,
+    manifest_key: &str,
+    names: &[String],
+) -> Result<bool, ApiError> {
+    let Some(value) = storage.get(env, manifest_key).await? else {
+        return Ok(false);
     };
-    bound(
-        database,
-        "INSERT INTO backup_runs
-           (id, at, env, file_key, bytes, row_counts_json, verified_at, status, note)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-        &[
-            wasm_bindgen::JsValue::from_str(id),
-            wasm_bindgen::JsValue::from_str(at),
-            wasm_bindgen::JsValue::from_str(&cfg.environment),
-            text(file_key),
-            wasm_bindgen::JsValue::from_f64(bytes as f64),
-            text(row_counts),
-            text(verified_at),
-            wasm_bindgen::JsValue::from_str(status),
-            text(note),
-        ],
-    )?
-    .run()
-    .await
-    .map_err(|_| ApiError::Internal("failed to record backup run"))?;
-    Ok(())
+    let Ok(manifest) = serde_json::from_str::<serde_json::Value>(&value) else {
+        return Ok(false);
+    };
+    let Some(list) = manifest.get("tables").and_then(serde_json::Value::as_array) else {
+        return Ok(false);
+    };
+
+    // كل جداول القاعدة لازم تكون موجودة في الـmanifest.
+    let recorded: Vec<&str> = list
+        .iter()
+        .filter_map(|table| table.get("name").and_then(serde_json::Value::as_str))
+        .collect();
+    if recorded.len() != names.len() || names.iter().any(|name| !recorded.contains(&name.as_str())) {
+        return Ok(false);
+    }
+
+    let mut all_match = true;
+    let mut files_checked = 0i64;
+    for table in list {
+        let name = table.get("name").and_then(serde_json::Value::as_str).unwrap_or_default();
+        let rows = table.get("rows").and_then(serde_json::Value::as_i64).unwrap_or(-1);
+        let actual_rows = count_rows(database, name).await?;
+        if rows != actual_rows {
+            all_match = false;
+        }
+        let Some(chunks) = table.get("chunks").and_then(serde_json::Value::as_array) else {
+            all_match = false;
+            continue;
+        };
+        // جدول فيه صفوف لازم يكون له ملفات.
+        if actual_rows > 0 && chunks.is_empty() {
+            all_match = false;
+        }
+        for chunk in chunks {
+            let key = chunk.get("key").and_then(serde_json::Value::as_str).unwrap_or_default();
+            let expected_bytes = chunk.get("bytes").and_then(serde_json::Value::as_i64).unwrap_or(-1);
+            let expected_rows = chunk.get("rows").and_then(serde_json::Value::as_i64).unwrap_or(-1);
+            let expected_hash = chunk.get("sha256").and_then(serde_json::Value::as_str).unwrap_or_default();
+            files_checked += 1;
+            let Some(body) = storage.get(env, key).await? else {
+                all_match = false;
+                continue;
+            };
+            let bytes = body.as_bytes();
+            let lines = body.lines().filter(|line| !line.trim().is_empty()).count() as i64;
+            if bytes.len() as i64 != expected_bytes
+                || sigv4::sha256_hex(bytes) != expected_hash
+                || lines != expected_rows
+            {
+                all_match = false;
+            }
+        }
+    }
+    Ok(all_match && files_checked > 0)
 }
 
 /// بينادي عليه الـcron كل ٥ دقايق: بينفّذ التصدير اليومي مرة واحدة بعد ٠٢:٠٠ UTC.
@@ -532,13 +683,12 @@ pub async fn maybe_run_daily(env: &Env, cfg: &Config) {
     if hour < RUN_AFTER_HOUR_UTC {
         return;
     }
-    if let Err(error) = run(env, cfg, false).await {
+    if let Err(error) = run(env, cfg, false, None).await {
         crate::log::record_error(cfg, "/v1/cron/backup", "SCHEDULED", &error);
     }
 }
 
-/// `POST /v1/admin/backup-run?force=1` — تشغيل فوري (بتوكن الترحيل، زي `run-jobs`).
-/// `force` افتراضيًا ١ (تشغيل فوري مقصود)؛ `force=0` بيمشي بقاعدة «مرة في اليوم».
+/// `POST /v1/admin/backup-run?force=0|1` — تشغيل فوري (بتوكن الترحيل، زي `run-jobs`).
 pub async fn run_now(req: &Request, env: &Env, cfg: &Config) -> Result<Response, ApiError> {
     let expected = cfg
         .migrate_token
@@ -562,7 +712,7 @@ pub async fn run_now(req: &Request, env: &Env, cfg: &Config) -> Result<Response,
         })
         .map(|value| value != "0")
         .unwrap_or(true);
-    let outcome = run(env, cfg, force).await?;
+    let outcome = run(env, cfg, force, Some(req)).await?;
     http::json(
         &serde_json::json!({
             "status": outcome.status,
@@ -588,6 +738,7 @@ struct RunRow {
     restore_tested_at: Option<String>,
     status: String,
     note: Option<String>,
+    forced: i64,
 }
 
 /// `GET /v1/admin/backup-runs` — آخر التشغيلات (مدير التشغيل بس).
@@ -597,7 +748,7 @@ pub async fn list_runs(req: &Request, env: &Env) -> Result<Response, ApiError> {
     let rows = bound(
         &database,
         "SELECT id, at, env, file_key, bytes, row_counts_json, verified_at, restore_tested_at,
-                status, note
+                status, note, forced
            FROM backup_runs ORDER BY at DESC, id DESC LIMIT 30",
         &[],
     )?
@@ -625,6 +776,7 @@ pub async fn list_runs(req: &Request, env: &Env) -> Result<Response, ApiError> {
                     "restore_tested_at": row.restore_tested_at,
                     "status": row.status,
                     "note": row.note,
+                    "forced": row.forced == 1,
                 }))
                 .collect::<Vec<_>>(),
         }),

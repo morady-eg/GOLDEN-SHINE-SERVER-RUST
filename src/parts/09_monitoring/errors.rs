@@ -63,14 +63,46 @@ fn valid_time(text: &str) -> bool {
     {
         return false;
     }
+    // تحقق فعلي من التاريخ: شهر ٠١–١٢ ويوم ٠١–٣١ (والشكل الصح مش كفاية).
+    let month = text[5..7].parse::<u32>().unwrap_or(0);
+    let day = text[8..10].parse::<u32>().unwrap_or(0);
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return false;
+    }
     if bytes.len() == 10 {
         return true;
     }
-    matches!(bytes[10], b'T' | b' ')
-        && bytes[11..].iter().all(|byte| {
-            byte.is_ascii_digit()
-                || matches!(byte, b':' | b'.' | b'Z' | b'+' | b'-')
-        })
+    if !matches!(bytes[10], b'T' | b' ') {
+        return false;
+    }
+    let rest = &text[11..];
+    // الوقت: HH:MM أو HH:MM:SS أو HH:MM:SS.mmm، وبعدها اختياريًا Z أو ±HH:MM.
+    let (clock, zone) = match rest.find(['Z', '+']) {
+        Some(index) => (&rest[..index], &rest[index..]),
+        None => (rest, ""),
+    };
+    let clock_ok = {
+        let parts: Vec<&str> = clock.split(':').collect();
+        (2..=3).contains(&parts.len())
+            && parts.iter().all(|part| {
+                let (whole, fraction) = match part.split_once('.') {
+                    Some((whole, fraction)) => (whole, Some(fraction)),
+                    None => (*part, None),
+                };
+                !whole.is_empty()
+                    && whole.len() <= 2
+                    && whole.bytes().all(|byte| byte.is_ascii_digit())
+                    && fraction.map(|text| text.bytes().all(|byte| byte.is_ascii_digit())).unwrap_or(true)
+            })
+    };
+    let zone_ok = zone.is_empty()
+        || zone == "Z"
+        || (zone.len() == 6
+            && matches!(zone.as_bytes()[0], b'+' | b'-')
+            && zone[1..3].bytes().all(|byte| byte.is_ascii_digit())
+            && zone.as_bytes()[3] == b':'
+            && zone[4..6].bytes().all(|byte| byte.is_ascii_digit()));
+    clock_ok && zone_ok
 }
 
 #[derive(Deserialize)]

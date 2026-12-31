@@ -245,6 +245,25 @@ pub fn notify_roles(
 }
 
 /// سطر تدقيق موحّد.
+/// حارس التعارض: بيتكتب في نفس الـbatch بعد الجملة الحرجة. لو الجملة ما غيّرتش أي صف
+/// (شهر مقفول، حالة اتغيرت، مبلغ اتعدل في النص) بيسجل صف تدقيق بدل ما يفشل بـ500 —
+/// `audit_log.action` و`entity_type` عندهم NOT NULL، فالسطر القديم كان بيرمي
+/// `NOT NULL constraint failed: audit_log.action` ويحوّل التعارض لخطأ داخلي.
+pub fn conflict_guard(action: &str, entity_type: &str) -> (&'static str, Vec<wasm_bindgen::JsValue>) {
+    (
+        "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, ?1, ?2 WHERE changes() = 0",
+        vec![text(action), text(entity_type)],
+    )
+}
+
+/// بيتأكد إن الجملة الحرجة أثّرت على صف واحد على الأقل؛ غير كده 409 صريح.
+pub fn ensure_applied(changed: &[u32], message: &str) -> Result<(), ApiError> {
+    if changed.first().copied().unwrap_or(0) == 0 {
+        return Err(ApiError::Conflict(message));
+    }
+    Ok(())
+}
+
 pub fn audit(
     actor: &UserRow,
     action: &str,

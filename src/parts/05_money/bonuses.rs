@@ -10,6 +10,7 @@ use worker::*;
 
 use crate::error::ApiError;
 use crate::http;
+use crate::parts::money::common::conflict_guard;
 use crate::parts::security::routes::{authenticate, bound, permissions_of, run_batch_n};
 
 use super::common::{
@@ -110,7 +111,7 @@ pub async fn create(mut req: Request, env: &Env) -> Result<Response, ApiError> {
             ],
         ),
         (
-            "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+            conflict_guard("bonuses.create_conflict", "bonus"),
             Vec::new(),
         ),
         step_statement("bonus", &id, "requested", "open", Some(&actor), None)?,
@@ -178,7 +179,7 @@ pub async fn cancel(mut req: Request, env: &Env, id: &str) -> Result<Response, A
             vec![text(&actor.id), text(&reason), text(id)],
         ),
         (
-            "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+            conflict_guard("bonuses.cancel_conflict", "bonus"),
             Vec::new(),
         ),
         step_statement("bonus", id, "cancelled", "cancelled", Some(&actor), Some(&reason))?,

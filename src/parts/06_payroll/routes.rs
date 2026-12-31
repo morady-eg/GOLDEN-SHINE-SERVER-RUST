@@ -13,6 +13,7 @@ use worker::*;
 
 use crate::error::ApiError;
 use crate::http;
+use crate::parts::money::common::conflict_guard;
 use crate::parts::security::routes::{bound, require, run_batch_n};
 
 use super::compute::{self, month_bounds, payslip_for};
@@ -430,7 +431,7 @@ pub async fn approve_month(mut req: Request, env: &Env, month: &str) -> Result<R
             ),
             // حارس: صفر صفوف في الـUPDATE = طلب تاني اعتمد قبله — المعاملة ترجع (٤٠٩).
             (
-                "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+                conflict_guard("routes.approve_month_conflict", "payroll_month"),
                 Vec::new(),
             ),
             (

@@ -17,7 +17,7 @@ use worker::*;
 
 use crate::error::ApiError;
 use crate::http;
-use crate::parts::money::common::conflict_guard;
+use crate::parts::money::common::{conflict_guard, ensure_applied};
 use crate::parts::attendance::settings::{bool_setting, int_setting_checked};
 use crate::parts::security::routes::{bound, require, run_batch_n, UserRow};
 use crate::parts::time::cairo;
@@ -530,9 +530,10 @@ pub async fn check_in(mut req: Request, env: &Env) -> Result<Response, ApiError>
         }
     }
 
-    run_batch_n(&db, statements)
+    let changed = run_batch_n(&db, statements)
         .await
         .map_err(|_| ApiError::Conflict("فيه بصمة مسجلة بالفعل في اليوم ده"))?;
+    ensure_applied(&changed, "فيه بصمة مسجلة بالفعل في اليوم ده")?;
 
     http::json(
         &serde_json::json!({
@@ -756,9 +757,10 @@ pub async fn review(mut req: Request, env: &Env, id: &str, action: &str) -> Resu
         shift_id: body.shift_id.as_deref(),
     };
     let statements = apply_review(&db, env, &actor, &row, &decision).await?;
-    run_batch_n(&db, statements)
+    let changed = run_batch_n(&db, statements)
         .await
         .map_err(|_| ApiError::Conflict("البصمة اتحسمت في نفس اللحظة — أعد القراءة"))?;
+    ensure_applied(&changed, "البصمة اتحسمت في نفس اللحظة — أعد القراءة")?;
 
     http::json(
         &serde_json::json!({

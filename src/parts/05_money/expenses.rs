@@ -14,7 +14,7 @@ use worker::*;
 
 use crate::error::ApiError;
 use crate::http;
-use crate::parts::money::common::conflict_guard;
+use crate::parts::money::common::{conflict_guard, ensure_applied};
 use crate::parts::attendance::approvals::can_bypass;
 use crate::parts::attendance::settings::int_setting_checked;
 use crate::parts::security::routes::{authenticate, bound, permissions_of, run_batch_n};
@@ -207,9 +207,10 @@ pub async fn create(mut req: Request, env: &Env) -> Result<Response, ApiError> {
             &format!("expense_requested:{id}:"),
         )?),
     }
-    run_batch_n(&db, statements)
+    let changed = run_batch_n(&db, statements)
         .await
         .map_err(|_| ApiError::Conflict("طلب مصاريف واحد في اليوم"))?;
+    ensure_applied(&changed, "طلب مصاريف واحد في اليوم")?;
 
     http::json(
         &serde_json::json!({
@@ -299,9 +300,10 @@ pub async fn edit(mut req: Request, env: &Env, id: &str) -> Result<Response, Api
             &format!("amount:{}", body.amount_piasters),
         ),
     ];
-    run_batch_n(&db, statements)
+    let changed = run_batch_n(&db, statements)
         .await
         .map_err(|_| ApiError::Conflict("مدة التعديل خلصت — الطلب اتقفل"))?;
+    ensure_applied(&changed, "مدة التعديل خلصت — الطلب اتقفل")?;
 
     http::json(
         &serde_json::json!({
@@ -377,9 +379,10 @@ pub async fn approve(req: Request, env: &Env, id: &str) -> Result<Response, ApiE
             serde_json::json!({ "expense_id": id }),
             &format!("expense_employee_first:{id}"),
         )?);
-        run_batch_n(&db, statements)
+        let changed = run_batch_n(&db, statements)
             .await
             .map_err(|_| ApiError::Conflict("الطلب اتحسم في نفس اللحظة"))?;
+        ensure_applied(&changed, "الطلب اتحسم في نفس اللحظة")?;
         return http::json(
             &serde_json::json!({
                 "id": id,
@@ -469,9 +472,10 @@ pub async fn approve(req: Request, env: &Env, id: &str) -> Result<Response, ApiE
             ],
         ));
     }
-    run_batch_n(&db, statements)
+    let changed = run_batch_n(&db, statements)
         .await
         .map_err(|_| ApiError::Conflict("تم الوصول للحد الأقصى"))?;
+    ensure_applied(&changed, "تم الوصول للحد الأقصى")?;
     // الجزء ٨: دفع الإشعار اللي اتسجل في نفس المعاملة (التذكير نفسه اتجدول جوه المعاملة).
     // فشل الدفع ما يفشلش الاعتماد — الإشعار مسجل في القايمة، وماسح `queued` بيعيده بعدين.
     let _ = crate::parts::notifications::cron::after_expense(env, &db, id, true, &row.employee_id, Some(&req)).await;
@@ -550,9 +554,10 @@ pub async fn reject(mut req: Request, env: &Env, id: &str) -> Result<Response, A
             &format!("expense_rejected:{id}"),
         )?);
     }
-    run_batch_n(&db, statements)
+    let changed = run_batch_n(&db, statements)
         .await
         .map_err(|_| ApiError::Conflict("الطلب اتحسم في نفس اللحظة"))?;
+    ensure_applied(&changed, "الطلب اتحسم في نفس اللحظة")?;
     // الجزء ٨: دفع إشعار الرفض (مسجل في نفس المعاملة).
     let _ = crate::parts::notifications::cron::after_expense(env, &db, id, false, &row.employee_id, Some(&req)).await;
 
@@ -633,9 +638,10 @@ pub async fn cancel(mut req: Request, env: &Env, id: &str) -> Result<Response, A
         ));
         statements.push(audit(&actor, "expense.cancelled", "expense", id, "pending", "cancelled"));
     }
-    run_batch_n(&db, statements)
+    let changed = run_batch_n(&db, statements)
         .await
         .map_err(|_| ApiError::Conflict("مدة التعديل خلصت — الطلب اتقفل"))?;
+    ensure_applied(&changed, "مدة التعديل خلصت — الطلب اتقفل")?;
 
     http::json(&serde_json::json!({ "id": id, "status": "cancelled" }), 200)
 }

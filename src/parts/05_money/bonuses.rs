@@ -129,9 +129,10 @@ pub async fn create(mut req: Request, env: &Env) -> Result<Response, ApiError> {
             &format!("bonus_added:{id}"),
         )?);
     }
-    let changed = run_batch_n(&db, statements)
+    let changed = let changed = run_batch_n(&db, statements)
         .await
         .map_err(|_| ApiError::Internal("failed to add bonus"))?;
+    ensure_applied(&changed, "failed to add bonus")?;
         ensure_applied(&changed, "المكافأة اتغيرت أو الشهر مقفول — العملية مرفوضة")?;
 
     http::json(
@@ -197,9 +198,10 @@ pub async fn cancel(mut req: Request, env: &Env, id: &str) -> Result<Response, A
             &format!("bonus_cancelled:{id}"),
         )?);
     }
-    run_batch_n(&db, statements)
+    let changed = run_batch_n(&db, statements)
         .await
         .map_err(|_| ApiError::Conflict("المكافأة اتحسمت في نفس اللحظة"))?;
+    ensure_applied(&changed, "المكافأة اتحسمت في نفس اللحظة")?;
 
     http::json(&serde_json::json!({ "id": id, "status": "cancelled" }), 200)
 }

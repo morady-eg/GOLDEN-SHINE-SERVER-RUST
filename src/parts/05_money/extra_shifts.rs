@@ -243,9 +243,10 @@ pub async fn create(mut req: Request, env: &Env) -> Result<Response, ApiError> {
             )?);
         }
     }
-    run_batch_n(&db, statements)
+    let changed = run_batch_n(&db, statements)
         .await
         .map_err(|_| ApiError::Conflict("فيه تطبيق مسجل للموظف في اليوم ده"))?;
+    ensure_applied(&changed, "فيه تطبيق مسجل للموظف في اليوم ده")?;
 
     http::json(
         &serde_json::json!({
@@ -322,9 +323,10 @@ pub async fn approve(req: Request, env: &Env, id: &str) -> Result<Response, ApiE
                 &format!("extra_shift_employee_first:{id}"),
             )?);
         }
-        run_batch_n(&db, statements)
+        let changed = run_batch_n(&db, statements)
             .await
             .map_err(|_| ApiError::Conflict("التطبيق اتحسم في نفس اللحظة"))?;
+        ensure_applied(&changed, "التطبيق اتحسم في نفس اللحظة")?;
         return http::json(
             &serde_json::json!({
                 "id": id,
@@ -364,9 +366,10 @@ pub async fn approve(req: Request, env: &Env, id: &str) -> Result<Response, ApiE
             &format!("extra_shift_approved:{id}"),
         )?);
     }
-    run_batch_n(&db, statements)
+    let changed = run_batch_n(&db, statements)
         .await
         .map_err(|_| ApiError::Conflict("التطبيق اتحسم في نفس اللحظة"))?;
+    ensure_applied(&changed, "التطبيق اتحسم في نفس اللحظة")?;
 
     http::json(&serde_json::json!({ "id": id, "status": "approved", "reference": row.reference }), 200)
 }
@@ -429,9 +432,10 @@ pub async fn reject(mut req: Request, env: &Env, id: &str) -> Result<Response, A
             &format!("extra_shift_rejected:{id}"),
         )?);
     }
-    run_batch_n(&db, statements)
+    let changed = run_batch_n(&db, statements)
         .await
         .map_err(|_| ApiError::Conflict("التطبيق اتحسم في نفس اللحظة"))?;
+    ensure_applied(&changed, "التطبيق اتحسم في نفس اللحظة")?;
 
     http::json(&serde_json::json!({ "id": id, "status": "rejected", "reason": reason }), 200)
 }
@@ -483,9 +487,10 @@ pub async fn cancel(mut req: Request, env: &Env, id: &str) -> Result<Response, A
             &format!("extra_shift_cancelled:{id}"),
         )?);
     }
-    run_batch_n(&db, statements)
+    let changed = run_batch_n(&db, statements)
         .await
         .map_err(|_| ApiError::Conflict("التطبيق اتحسم في نفس اللحظة"))?;
+    ensure_applied(&changed, "التطبيق اتحسم في نفس اللحظة")?;
 
     http::json(&serde_json::json!({ "id": id, "status": "cancelled" }), 200)
 }
@@ -544,9 +549,10 @@ pub async fn set_price(mut req: Request, env: &Env, id: &str) -> Result<Response
             &format!("price:{}", body.price_piasters),
         ),
     ];
-    let changed = let changed = run_batch_n(&db, statements)
+    let changed = let changed = let changed = run_batch_n(&db, statements)
         .await
         .map_err(|_| ApiError::Internal("failed to update price"))?;
+    ensure_applied(&changed, "failed to update price")?;
         ensure_applied(&changed, "التطبيق اتغير أو الشهر مقفول — العملية مرفوضة")?;
     // 0 صف متأثر معناها الشهر اتقفل بعد الفحص المسبق ⇒ 409، مش نجاح كاذب.
     if changed.first().copied().unwrap_or(0) == 0 {

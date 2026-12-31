@@ -17,7 +17,7 @@ use worker::*;
 
 use crate::error::ApiError;
 use crate::http;
-use crate::parts::money::common::conflict_guard;
+use crate::parts::money::common::{conflict_guard, ensure_applied};
 use crate::parts::attendance::approvals::{can_bypass, create_request};
 use crate::parts::attendance::settings::{bool_setting, int_setting_checked};
 use crate::parts::money::common as money_common;
@@ -596,9 +596,10 @@ async fn decide_leave(
     } else {
         apply_rejection(&actor, &row, body.reason.as_deref())
     };
-    run_batch_n(&db, statements)
+    let changed = run_batch_n(&db, statements)
         .await
         .map_err(|_| ApiError::Conflict("الطلب اتحسم في نفس اللحظة — أعد القراءة"))?;
+    ensure_applied(&changed, "الطلب اتحسم في نفس اللحظة — أعد القراءة")?;
 
     http::json(
         &serde_json::json!({

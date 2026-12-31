@@ -10,7 +10,7 @@ use worker::*;
 
 use crate::error::ApiError;
 use crate::http;
-use crate::parts::money::common::conflict_guard;
+use crate::parts::money::common::{conflict_guard, ensure_applied};
 use crate::parts::security::routes::{authenticate, bound, permissions_of, run_batch_n};
 
 use super::cap;
@@ -169,9 +169,10 @@ pub async fn create(mut req: Request, env: &Env) -> Result<Response, ApiError> {
         serde_json::json!({ "objection_id": id }),
         &format!("objection_employee:{id}"),
     )?);
-    run_batch_n(&db, statements)
+    let changed = run_batch_n(&db, statements)
         .await
         .map_err(|_| ApiError::Conflict("فيه اعتراض مسجل على الحركة دي بالفعل"))?;
+    ensure_applied(&changed, "فيه اعتراض مسجل على الحركة دي بالفعل")?;
 
     http::json(
         &serde_json::json!({
@@ -393,9 +394,10 @@ pub async fn decide(mut req: Request, env: &Env, id: &str) -> Result<Response, A
             &format!("objection_decided:{id}"),
         )?);
     }
-    run_batch_n(&db, statements)
+    let changed = run_batch_n(&db, statements)
         .await
         .map_err(|_| ApiError::Conflict("الاعتراض اتحسم في نفس اللحظة"))?;
+    ensure_applied(&changed, "الاعتراض اتحسم في نفس اللحظة")?;
 
     http::json(
         &serde_json::json!({

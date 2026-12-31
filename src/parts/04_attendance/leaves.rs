@@ -19,6 +19,7 @@ use crate::error::ApiError;
 use crate::http;
 use crate::parts::attendance::approvals::{can_bypass, create_request};
 use crate::parts::attendance::settings::{bool_setting, int_setting_checked};
+use crate::parts::money::common as money_common;
 use crate::parts::security::routes::{bound, require, run_batch_n, UserRow};
 use crate::parts::time::cairo;
 use crate::parts::time::rules::parse_utc;
@@ -649,6 +650,10 @@ pub async fn cancel_rest_day(mut req: Request, env: &Env, id: &str) -> Result<Re
     if row.status != "approved" {
         return Err(ApiError::Conflict("اليوم مش معتمد — مفيش إلغاء"));
     }
+    // بند ١٨: إلغاء راحة معتمدة كان بيمشي على شهر مقفول. القراءة دي للرسالة الواضحة بس؛
+    // القرار الحقيقي **جوه** جملة التحديث (شرط عدم وجود شهر مقفول)، فالسباق مع القفل
+    // ما يعديش: يا الشهر مقفول قبل التحديث فيرجع ٤٠٩، يا التحديث بيحصل قبل القفل.
+    money_common::ensure_month_open(&db, &row.work_date).await?;
 
     run_batch_n(
         &db,
@@ -657,17 +662,26 @@ pub async fn cancel_rest_day(mut req: Request, env: &Env, id: &str) -> Result<Re
                 "UPDATE rest_days
                     SET status = 'cancelled', cancelled_by_user_id = ?1,
                         cancelled_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'), cancel_reason = ?2
-                  WHERE id = ?3 AND status = 'approved'",
+                  WHERE id = ?3 AND status = 'approved'
+                    AND NOT EXISTS (SELECT 1 FROM payroll_months m
+                                     WHERE m.month = substr(?4, 1, 7) AND m.status <> 'open')",
                 vec![
                     wasm_bindgen::JsValue::from_str(&actor.id),
                     wasm_bindgen::JsValue::from_str(&reason),
                     wasm_bindgen::JsValue::from_str(id),
+                    wasm_bindgen::JsValue::from_str(&row.work_date),
                 ],
+            ),
+            // حارس الصفوف: لو مفيش صف اتغيّر (سباق مع القفل)، الجملة دي بتكسر المعاملة.
+            (
+                "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+                Vec::new(),
             ),
             audit(&actor, "rest_day.cancelled", "rest_day", id, "approved".into(), reason),
         ],
     )
-    .await?;
+    .await
+    .map_err(|_| ApiError::Conflict("الشهر مقفول أو الراحة اتغيّرت — مفيش إلغاء"))?;
 
     http::json(
         &serde_json::json!({ "id": row.id, "employee_id": row.employee_id, "date": row.work_date, "status": "cancelled" }),

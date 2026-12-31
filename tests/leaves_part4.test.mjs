@@ -7,6 +7,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
+import { sql } from "./local-sql.mjs";
+
 const BASE = process.env.BASE_URL ?? "http://127.0.0.1:8787";
 const PASSWORD = "Staging-Pass-1";
 const JOB = "11111111-1111-4111-8111-111111111111";
@@ -169,4 +171,34 @@ test("بند ٢: اعتماد المشرف مبدئي، وops نهائي، وا�
   assert.equal(opsCancel.status, 200, `إلغاء ops فشل: ${opsCancel.status}`);
   const after = await (await get(`/v1/leaves?employee_id=${worker.employee.id}&month=${month}`, opsHeaders)).json();
   assert.equal(after.rest_days.find((row) => row.id === restDay.id).status, "cancelled", "اليوم بقى ملغي");
+});
+
+test("بند ١٨: إلغاء راحة معتمدة ممنوع بعد قفل الشهر", async () => {
+  const headers = await ops();
+  const worker = await makeEmployee(`${RUN}31`);
+  const emp = { authorization: `Bearer ${worker.token}` };
+  const date = tomorrow();
+  const month = date.slice(0, 7);
+  const created = await (await post("/v1/leaves", { date }, emp)).json();
+  assert.ok(created.id, `طلب الراحة ما اتخلقش: ${JSON.stringify(created)}`);
+
+  // نعتمد اليوم مباشرة في القاعدة (مسار الاعتماد متغطي في اختبار تاني) ونقفل الشهر.
+  const restId = `rd-18-${worker.employee.id.slice(0, 8)}`;
+  sql(`INSERT INTO rest_days (id, employee_id, work_date, status, source)
+       VALUES ('${restId}', '${worker.employee.id}', '${date}', 'approved', 'request')`);
+  sql(`INSERT OR REPLACE INTO payroll_months (month, status) VALUES ('${month}', 'locked')`);
+
+  const blocked = await post(`/v1/rest-days/${restId}/cancel`, { reason: "خطأ في التسجيل" }, headers);
+  assert.equal(blocked.status, 409, `إلغاء في شهر مقفول لازم ٤٠٩: ${blocked.status}`);
+  const still = sql(`SELECT status FROM rest_days WHERE id = '${restId}'`);
+  assert.match(still, /"status": ?"approved"/, `اليوم لازم يفضل معتمد: ${still}`);
+  const noAudit = sql(`SELECT count(*) AS c FROM audit_log WHERE action = 'rest_day.cancelled' AND entity_id = '${restId}'`);
+  assert.match(noAudit, /"c": ?0/, `مفيش سطر تدقيق لإلغاء مرفوض: ${noAudit}`);
+
+  // بعد فتح الشهر الإلغاء بيمشي عادي.
+  sql(`DELETE FROM payroll_months WHERE month = '${month}'`);
+  const ok = await post(`/v1/rest-days/${restId}/cancel`, { reason: "خطأ في التسجيل" }, headers);
+  assert.equal(ok.status, 200, `إلغاء في شهر مفتوح لازم ٢٠٠: ${ok.status}`);
+  const after = sql(`SELECT status FROM rest_days WHERE id = '${restId}'`);
+  assert.match(after, /"status": ?"cancelled"/, `اليوم بقى ملغي: ${after}`);
 });

@@ -174,9 +174,11 @@ test("بند ٢: اعتماد المشرف مبدئي، وops نهائي، وا�
 });
 
 test("بند ١٨: إلغاء راحة معتمدة ممنوع بعد قفل الشهر", async () => {
-  const headers = await ops();
+  // الترتيب مهم: makeEmployee بيعمل دخول ops جديد، والدخول بيلغي الجلسة القديمة
+  // (جلسة واحدة للحساب)، فالتوكن لازم يتاخد **بعد** إنشاء الموظف.
   const worker = await makeEmployee(`${RUN}31`);
   const emp = { authorization: `Bearer ${worker.token}` };
+  const headers = await ops();
   const date = tomorrow();
   const month = date.slice(0, 7);
   const created = await (await post("/v1/leaves", { date }, emp)).json();

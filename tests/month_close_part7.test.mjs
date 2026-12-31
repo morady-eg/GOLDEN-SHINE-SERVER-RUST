@@ -28,7 +28,15 @@ const post = (path, body, headers = {}) => call("POST", path, body, headers);
 const get = (path, headers = {}) => call("GET", path, undefined, headers);
 
 const RUN = String(10 + Math.floor(Math.random() * 90));
-const MONTH = "2026-11";
+/** الشهر اللي بنقفله: الشهر اللي فات كامل (كل أيامه عدّت)، مش شهر ثابت. */
+const MONTH = (() => {
+  const d = new Date(Date.now() + 2 * 60 * 60 * 1000);
+  d.setUTCDate(1);
+  d.setUTCMonth(d.getUTCMonth() - 1);
+  return d.toISOString().slice(0, 7);
+})();
+/** الشهر الحالي — القفل ممنوع فيه. */
+const CURRENT_MONTH = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString().slice(0, 7);
 const tail4 = (index) => String(7100 + index);
 const tail6 = (index) => String(710000 + index);
 
@@ -134,7 +142,7 @@ test("القفل: ممنوع في الشهر الحالي، وبينجح في ش
   sql(`UPDATE employee_salaries SET effective_from = '${MONTH}-01' WHERE employee_id = '${worker.id}'`);
   seedAttendance(worker.id, MONTH, 30);
 
-  const current = await post("/v1/payroll/months/2026-12/close", {}, headers);
+  const current = await post(`/v1/payroll/months/${CURRENT_MONTH}/close`, {}, headers);
   assert.equal(current.status, 409, `قفل الشهر الحالي لازم ٤٠٩: ${current.status}`);
 
   const readiness = await get(`/v1/payroll/months/${MONTH}/readiness`, headers);

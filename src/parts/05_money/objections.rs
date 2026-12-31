@@ -237,18 +237,29 @@ pub async fn decide(mut req: Request, env: &Env, id: &str) -> Result<Response, A
         };
         // تغيير المبلغ بيتقيد بالسقف في نفس الجملة (مصاريف وجزاء)، ومفيش حساب سقف في Rust.
         let sql: &'static str = match row.target_type.as_str() {
+            // بند ١٠ (حكم المراجع): شرط «الشهر مفتوح» جوه كل جملة تحديث، مش فحص مسبق بس.
             "expense" => concat!(
                 "UPDATE expenses SET amount_piasters = ?1
-                  WHERE id = ?2 AND status = 'approved' AND ",
+                  WHERE id = ?2 AND status = 'approved'
+                    AND NOT EXISTS (SELECT 1 FROM payroll_months m
+                                     WHERE m.month = substr(?14, 1, 7) AND m.status <> 'open')
+                    AND ",
                 crate::cap_sql!(3)
             ),
             "penalty" => concat!(
                 "UPDATE penalties SET amount_piasters = ?1
-                  WHERE id = ?2 AND status = 'active' AND ",
+                  WHERE id = ?2 AND status = 'active'
+                    AND NOT EXISTS (SELECT 1 FROM payroll_months m
+                                     WHERE m.month = substr(?14, 1, 7) AND m.status <> 'open')
+                    AND ",
                 crate::cap_sql!(3)
             ),
-            "bonus" => "UPDATE bonuses SET amount_piasters = ?1 WHERE id = ?2 AND status = 'active'",
-            _ => "UPDATE extra_shifts SET price_piasters = ?1 WHERE id = ?2 AND status = 'approved'",
+            "bonus" => "UPDATE bonuses SET amount_piasters = ?1 WHERE id = ?2 AND status = 'active'
+                          AND NOT EXISTS (SELECT 1 FROM payroll_months m
+                                           WHERE m.month = substr(?3, 1, 7) AND m.status <> 'open')",
+            _ => "UPDATE extra_shifts SET price_piasters = ?1 WHERE id = ?2 AND status = 'approved'
+                    AND NOT EXISTS (SELECT 1 FROM payroll_months m
+                                     WHERE m.month = substr(?3, 1, 7) AND m.status <> 'open')",
         };
         let mut values: Vec<wasm_bindgen::JsValue> = vec![number(amount), text(&row.target_id)];
         if row.target_type == "expense" || row.target_type == "penalty" {
@@ -264,6 +275,11 @@ pub async fn decide(mut req: Request, env: &Env, id: &str) -> Result<Response, A
                 Some(&row.target_id),
                 &target.work_date,
             ));
+            // ?14 = تاريخ العمل (شرط الشهر المفتوح).
+            values.push(text(&target.work_date));
+        } else {
+            // bonus/extra: الجملة مفيهاش قيم سقف، فتاريخ العمل هو ?3.
+            values.push(text(&target.work_date));
         }
         statements.push((sql, values));
         statements.push((
@@ -284,15 +300,23 @@ pub async fn decide(mut req: Request, env: &Env, id: &str) -> Result<Response, A
         let sql: &'static str = match row.target_type.as_str() {
             "expense" => "UPDATE expenses SET status = 'cancelled', cancelled_by_user_id = ?1,
                             cancelled_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'), cancel_reason = ?2
-                           WHERE id = ?3 AND status IN ('pending','first_approved','approved')",
+                           WHERE id = ?3 AND status IN ('pending','first_approved','approved')
+                             AND NOT EXISTS (SELECT 1 FROM payroll_months m
+                                              WHERE m.month = substr(?4, 1, 7) AND m.status <> 'open')",
             "penalty" => "UPDATE penalties SET status = 'cancelled', cancelled_by_user_id = ?1,
                             cancelled_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'), cancel_reason = ?2
-                           WHERE id = ?3 AND status = 'active'",
+                           WHERE id = ?3 AND status = 'active'
+                             AND NOT EXISTS (SELECT 1 FROM payroll_months m
+                                              WHERE m.month = substr(?4, 1, 7) AND m.status <> 'open')",
             "bonus" => "UPDATE bonuses SET status = 'cancelled', cancelled_by_user_id = ?1,
                             cancelled_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'), cancel_reason = ?2
-                           WHERE id = ?3 AND status = 'active'",
+                           WHERE id = ?3 AND status = 'active'
+                             AND NOT EXISTS (SELECT 1 FROM payroll_months m
+                                              WHERE m.month = substr(?4, 1, 7) AND m.status <> 'open')",
             _ => "UPDATE extra_shifts SET status = 'cancelled', reject_reason = ?2
-                    WHERE id = ?3 AND status IN ('pending','first_approved','approved')",
+                    WHERE id = ?3 AND status IN ('pending','first_approved','approved')
+                      AND NOT EXISTS (SELECT 1 FROM payroll_months m
+                                       WHERE m.month = substr(?4, 1, 7) AND m.status <> 'open')",
         };
         statements.push((
             sql,
@@ -300,6 +324,7 @@ pub async fn decide(mut req: Request, env: &Env, id: &str) -> Result<Response, A
                 text(&actor.id),
                 text(cancel_reason),
                 text(&row.target_id),
+                text(&target.work_date),
             ],
         ));
         statements.push((

@@ -514,11 +514,14 @@ pub async fn set_price(mut req: Request, env: &Env, id: &str) -> Result<Response
 
     let statements: Vec<Statement> = vec![
         (
+            // بند ١٠ (حكم المراجع): شرط الشهر المفتوح جوه جملة التحديث نفسها.
             "UPDATE extra_shifts
                 SET price_piasters = ?1, price_updated_by_user_id = ?2,
                     price_updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-              WHERE id = ?3",
-            vec![number(body.price_piasters), text(&actor.id), text(id)],
+              WHERE id = ?3
+                AND NOT EXISTS (SELECT 1 FROM payroll_months m
+                                 WHERE m.month = substr(?4, 1, 7) AND m.status <> 'open')",
+            vec![number(body.price_piasters), text(&actor.id), text(id), text(&row.work_date)],
         ),
         (
             "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",

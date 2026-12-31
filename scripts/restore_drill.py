@@ -57,8 +57,11 @@ def normalize_sql(text):
     """تطبيع SQL مع **الحفاظ على النصوص الحرفية**.
 
     المسافات بتتوحّد والحالة بتتوطّى للكلمات المفتاحية بس — أي حاجة جوّه `'...'` أو `"..."` أو
-    backtick بتفضل زي ما هي. من غير كده فهرسان جزئيان بشرطين `'ACTIVE'` و`'active'` بيتطبعوا
-    لنفس النص والفحص يقول تطابق رغم اختلاف الشرط.
+    backtick أو `[...]` بتفضل زي ما هي. من غير كده فهرسان جزئيان بشرطين `'ACTIVE'` و`'active'`
+    بيتطبعوا لنفس النص والفحص يقول تطابق رغم اختلاف الشرط.
+
+    `[...]` مقتبس أسماء في SQLite (زي `"..."`)، ومفيش هروب جوّاه: بيتقفل عند أول `]`. المسافات
+    جوّاه جزء من اسم العمود، فـ`[status  code]` مش `[status code]` — عشان كده بيتحفظ حرفيًا.
     """
     out = []
     quote = None
@@ -69,11 +72,12 @@ def normalize_sql(text):
             if character == quote:
                 quote = None
             continue
-        if character in ("'", '"', "`"):
+        if character in ("'", '"', "`", "["):
             if pending_space and out:
                 out.append(" ")
             pending_space = False
-            quote = character
+            # `[` بيتقفل بـ`]`، والباقي بينقفل بنفسه.
+            quote = "]" if character == "[" else character
             out.append(character)
             continue
         if character.isspace():

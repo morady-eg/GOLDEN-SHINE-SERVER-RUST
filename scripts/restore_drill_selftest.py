@@ -16,6 +16,9 @@ import shutil
 import subprocess
 import sys
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__))))
+from restore_drill import normalize_sql, structure  # noqa: E402
+
 WORK = "/tmp/drill/selftest"
 MIGRATIONS = "migrations"
 # فهارس بيضيفها الاختبار على القاعدة المصدر، وبتتشال في الآخر عشان القاعدة تفضل زي ما هي.
@@ -135,6 +138,42 @@ def run_case(label, migrations, expect, totals=None, flagged=(), clean=()):
         print(result.stdout[-1200:])
         print(result.stderr[-600:])
     return ok
+
+
+
+def bracket_case():
+    """`[...]` مقتبس أسماء في SQLite، والمسافة جوّاه جزء من الاسم.
+
+    مفيش ترحيل في الريبو بيستخدم الأقواس المربعة، فالحالة نظرية — بس لازم تتقفل: التطبيع مايصغّرش
+    المسافات جوّه `[...]`، ودالة المقارنة الحقيقية (`structure`) تفرّق بين الفهرسـين.
+
+    الحالة بتتبني على قاعدتين مؤقتتين بنفس الجدول ونفس اسم الفهرس، والفرق الوحيد مسافة جوّه `[..]`،
+    وبتنادي `structure()` نفسها اللي التدريب بيقارن بيها.
+    """
+    ok = True
+
+    left = "CREATE INDEX idx_bracket ON t([a  b]) WHERE id > 0"
+    right = "CREATE INDEX idx_bracket ON t([a b]) WHERE id > 0"
+    spaced = "CREATE  INDEX  idx_bracket  ON  t([a  b])  WHERE  id  >  0"
+    differs = normalize_sql(left) != normalize_sql(right)
+    same_outside = normalize_sql(left) == normalize_sql(spaced)
+    print("%-42s %s" % ("تطبيع: مسافة جوّه [..] بتفرّق", "✅" if differs else "❌"))
+    print("%-42s %s" % ("تطبيع: مسافة بره [..] مش بتفرّق", "✅" if same_outside else "❌"))
+    ok = ok and differs and same_outside
+
+    def build(index_sql):
+        connection = sqlite3.connect(":memory:")
+        connection.executescript(
+            'CREATE TABLE t (id INTEGER PRIMARY KEY, [a  b] TEXT, [a b] TEXT);' + index_sql + ";"
+        )
+        return connection
+
+    left_db, right_db = build(left), build(right)
+    structural_diff = structure(left_db, "t") != structure(right_db, "t")
+    left_db.close()
+    right_db.close()
+    print("%-42s %s" % ("بنية: فهرسان باختلاف مسافة جوّه [..]", "✅" if structural_diff else "❌"))
+    return ok and structural_diff
 
 
 def main():
@@ -266,6 +305,8 @@ def main():
                 flagged=("settings",),
             )
         )
+        # ١١) الأقواس المربعة `[...]`: المسافة جوّاها جزء من الاسم، فلازم تتفرّق.
+        results.append(bracket_case())
     finally:
         drop_source_indexes()
 

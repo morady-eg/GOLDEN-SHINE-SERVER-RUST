@@ -1007,3 +1007,75 @@ test("بند ٩ (حكم المراجع): بصمة متأخرة من غير ور�
   assert.match(row, /"d":\s*0/, `مفيش خصم اتسجل: ${row}`);
   sql("UPDATE attendance_rules SET late_deduction_enabled = 0 WHERE id = 'global'");
 });
+
+test("بند ١٠ (حكم المراجع): تغيير مبلغ حركة من الاعتراض ما بيمشيش لو الشهر اتقفل في النص", async () => {
+  await opsSession();
+  const worker = await makeEmployee(295);
+  await setSalary(worker.employee.id, 900000);
+  const emp = { authorization: `Bearer ${worker.token}` };
+  const headers = await ops();
+  const day = today();
+  const month = day.slice(0, 7);
+  const expense = await (await post("/v1/expenses", { amount_piasters: 20000 }, emp)).json();
+  await post(`/v1/expenses/${expense.id}/approve`, {}, headers);
+  const objection = await (await post("/v1/objections",
+    { target_type: "expense", target_id: expense.id, text: "المبلغ غلط" }, emp)).json();
+  assert.ok(objection.id, `الاعتراض ما اتخلقش: ${JSON.stringify(objection)}`);
+
+  sql("CREATE TABLE IF NOT EXISTS _test_barrier (key TEXT NOT NULL, tag TEXT PRIMARY KEY, at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))");
+  const barrier = `m10obj-${RUN}-${Date.now()}`;
+  const pending = post(`/v1/objections/${objection.id}/decide`, { decision: "amount_changed", new_amount_piasters: 5000, reason: "تصحيح" }, {
+    ...headers, "x-fault": "cap_pause", "x-barrier": barrier, "x-barrier-tag": `o-${barrier}`, "x-barrier-count": "1", "x-barrier-go": "1",
+  });
+  let paused = 0;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    paused = Number((sql(`SELECT count(*) AS c FROM _test_barrier WHERE key = '${barrier}'`).match(/"c":\s*(\d+)/) || [])[1] ?? 0);
+    if (paused > 0) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.equal(paused, 1, "قرار الاعتراض وقف عند الحاجز");
+  sql(`INSERT OR REPLACE INTO payroll_months (month, status) VALUES ('${month}', 'locked')`);
+  sql(`INSERT OR IGNORE INTO _test_barrier (key, tag) VALUES ('${barrier}', 'go:${barrier}')`);
+
+  const response = await pending;
+  assert.equal(response.status, 409, `قرار في شهر مقفول لازم ٤٠٩: ${response.status} ${await response.clone().text()}`);
+  const row = sql(`SELECT amount_piasters AS a FROM expenses WHERE id = '${expense.id}'`);
+  assert.match(row, /"a":\s*20000/, `المبلغ ما اتغيرش: ${row}`);
+  const objectionRow = sql(`SELECT status FROM objections WHERE id = '${objection.id}'`);
+  assert.match(objectionRow, /"status":\s*"pending"/, `الاعتراض لازم يفضل معلّق: ${objectionRow}`);
+  sql(`DELETE FROM payroll_months WHERE month = '${month}'`);
+});
+
+test("بند ١٠ (حكم المراجع): تعديل سعر التطبيق ما بيمشيش لو الشهر اتقفل في النص", async () => {
+  await opsSession();
+  const worker = await makeEmployee(296);
+  await setSalary(worker.employee.id, 900000);
+  const headers = await ops();
+  const day = today();
+  const month = day.slice(0, 7);
+  const site = await makeSite(`موقع تطبيق ${RUN}296`);
+  const created = await (await post("/v1/extra-shifts",
+    { employee_id: worker.employee.id, site_id: site.id, price_piasters: 30000 }, headers)).json();
+  assert.ok(created.id, `التطبيق ما اتخلقش: ${JSON.stringify(created)}`);
+
+  sql("CREATE TABLE IF NOT EXISTS _test_barrier (key TEXT NOT NULL, tag TEXT PRIMARY KEY, at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))");
+  const barrier = `m10ext-${RUN}-${Date.now()}`;
+  const pending = post(`/v1/extra-shifts/${created.id}/price`, { price_piasters: 70000 }, {
+    ...headers, "x-fault": "cap_pause", "x-barrier": barrier, "x-barrier-tag": `x-${barrier}`, "x-barrier-count": "1", "x-barrier-go": "1",
+  });
+  let paused = 0;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    paused = Number((sql(`SELECT count(*) AS c FROM _test_barrier WHERE key = '${barrier}'`).match(/"c":\s*(\d+)/) || [])[1] ?? 0);
+    if (paused > 0) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.equal(paused, 1, "تعديل السعر وقف عند الحاجز");
+  sql(`INSERT OR REPLACE INTO payroll_months (month, status) VALUES ('${month}', 'locked')`);
+  sql(`INSERT OR IGNORE INTO _test_barrier (key, tag) VALUES ('${barrier}', 'go:${barrier}')`);
+
+  const response = await pending;
+  assert.equal(response.status, 409, `تعديل سعر في شهر مقفول لازم ٤٠٩: ${response.status} ${await response.clone().text()}`);
+  const row = sql(`SELECT price_piasters AS p FROM extra_shifts WHERE id = '${created.id}'`);
+  assert.match(row, /"p":\s*30000/, `السعر ما اتغيرش: ${row}`);
+  sql(`DELETE FROM payroll_months WHERE month = '${month}'`);
+});

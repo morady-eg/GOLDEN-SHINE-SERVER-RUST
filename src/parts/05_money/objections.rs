@@ -209,6 +209,10 @@ pub async fn decide(mut req: Request, env: &Env, id: &str) -> Result<Response, A
     let target = load_target(&db, &row.target_type, &row.target_id).await?;
     ensure_month_open(&db, &target.work_date).await?;
 
+    // نقطة وقفة للاختبار: بين الفحص المسبق وجملة الكتابة (بند ١٠).
+    #[cfg(feature = "fault-injection")]
+    crate::parts::money::common::cap_barrier(&req, env, &db).await?;
+
     let (status, decision) = match body.decision.as_str() {
         "kept" => ("kept", "kept"),
         "rejected" => ("rejected", "rejected"),

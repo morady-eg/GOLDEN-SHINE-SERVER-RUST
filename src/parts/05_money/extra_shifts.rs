@@ -512,6 +512,10 @@ pub async fn set_price(mut req: Request, env: &Env, id: &str) -> Result<Response
     let row = load(&db, id).await?;
     ensure_month_open(&db, &row.work_date).await?;
 
+    // نقطة وقفة للاختبار: بين الفحص المسبق وجملة التحديث (بند ١٠).
+    #[cfg(feature = "fault-injection")]
+    super::common::cap_barrier(&req, env, &db).await?;
+
     let statements: Vec<Statement> = vec![
         (
             // بند ١٠ (حكم المراجع): شرط الشهر المفتوح جوه جملة التحديث نفسها.

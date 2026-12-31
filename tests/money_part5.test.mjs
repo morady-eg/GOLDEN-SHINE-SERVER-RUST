@@ -464,7 +464,7 @@ test("الإشعارات: الموظف بيوصله إشعار الاعتماد"
 
 test("السقف: خصم التأخير المخزّن على صف الحضور بيدخل في المتاح", async () => {
   await opsSession();
-  const worker = await makeEmployee(131);
+  const worker = await makeEmployee(271);
   await setSalary(worker.employee.id, 300000); // المتاح ٢٥٠٠ جنيه
   const emp = { authorization: `Bearer ${worker.token}` };
   const day = today();
@@ -845,7 +845,7 @@ test("اعتماد البصمة عبر طلب موافقة المشرف: نفس 
 
 test("بند ٦٤: إلغاء حركة مالية بالاعتراض بسبب مكتوب إجباري + سطر تدقيق فيه السبب والقيمة قبل وبعد", async () => {
   await opsSession();
-  const worker = await makeEmployee(131);
+  const worker = await makeEmployee(271);
   await setSalary(worker.employee.id, 600000);
   const emp = { authorization: `Bearer ${worker.token}` };
   const headers = await ops();

@@ -800,7 +800,9 @@ test("اعتماد بصمة معلّقة: خصم التأخير بيتحسب ب�
 
   const row = sql(`SELECT late_deduction_piasters AS d, review_status AS r FROM attendance WHERE id = '${attendanceId}'`);
   const value = Number((row.match(/"d":\s*(\d+)/) || [])[1] ?? -1);
-  assert.equal(value, 40500, `خصم التأخير بعد الاعتماد لازم ٤٠٥٠٠ (٤٥ × ٩٠٠): ${value}`);
+  // بند ٩: الخصم من يومية الموظف — ٩٠٠٠ ÷ ٣٠ = ٣٠٠ جنيه يومية، ÷ ٤٨٠ دقيقة = ٦٢.٥ قرش،
+  // × ٤٥ دقيقة = ٢٨١٣ قرش. معدل الدقيقة الثابت/الاستثناء مش مصدر الخصم بعد بند ٩.
+  assert.equal(value, 2813, `خصم التأخير بعد الاعتماد لازم ٢٨١٣ (٤٥ × ٦٢.٥): ${value}`);
   assert.match(row, /"r":\s*"approved"/, "المراجعة اتحسمت approved");
 
   // رجّع القاعدة العامة زي ما كانت عشان الاختبارات اللي بعده ما تتأثرش.
@@ -837,7 +839,7 @@ test("اعتماد البصمة عبر طلب موافقة المشرف: نفس 
 
   const row = sql(`SELECT late_deduction_piasters AS d, review_status AS r FROM attendance WHERE id = '${attendanceId}'`);
   const value = Number((row.match(/"d":\s*(\d+)/) || [])[1] ?? -1);
-  assert.equal(value, 40500, `خصم التأخير بعد اعتماد الطلب لازم ٤٠٥٠٠: ${value}`);
+  assert.equal(value, 2813, `خصم التأخير بعد اعتماد الطلب لازم ٢٨١٣: ${value}`);
   assert.match(row, /"r":\s*"approved"/, "المراجعة اتحسمت approved");
 
   sql("UPDATE attendance_rules SET late_deduction_enabled = 0, late_minute_rate_piasters = 0 WHERE id = 'global'");

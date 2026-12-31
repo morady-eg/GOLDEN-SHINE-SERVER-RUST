@@ -160,7 +160,12 @@ test("تقرير الأخطاء: فلترة بالفترة ورفض التاري
   const bad = await get("/v1/admin/error-report?from=امبارح", headers);
   assert.equal(bad.status, 422, `تاريخ مش مفهوم = ٤٢٢: ${bad.status}`);
   // الشكل الصح مش كفاية: التاريخ لازم يكون موجود فعلًا.
-  for (const value of ["2026-99-99", "2026-13-01", "2026-00-10", "2026-12-32", "2026-12-31T99:99:00Z", "2026-12-31T10:00:00+9"]) {
+  for (const value of [
+    "2026-99-99", "2026-13-01", "2026-00-10", "2026-12-32",
+    "2026-02-31", "2026-02-29", "2026-04-31", // تقويم: ٢٠٢٦ مش سنة كبيسة
+    "2026-12-31T99:99:00Z", "2026-12-31T10:00:00+9", "2026-12-31T10:00:00+24:00",
+    "2026-12-31T10:60:00Z", "2026-12-31T10:00:00+05:70",
+  ]) {
     const invalid = await get(`/v1/admin/error-report?from=${encodeURIComponent(value)}`, headers);
     assert.equal(invalid.status, 422, `تاريخ غير موجود = ٤٢٢ (${value}): ${invalid.status}`);
   }
@@ -169,6 +174,11 @@ test("تقرير الأخطاء: فلترة بالفترة ورفض التاري
     headers,
   );
   assert.equal(valid.status, 200, `ISO بصيغة كاملة مقبول: ${valid.status}`);
+  // ٢٠٢٨ سنة كبيسة: ٢٩ فبراير مقبول، والمنطقة السالبة مقبولة.
+  for (const value of ["2028-02-29", "2026-12-31T10:00:00-05:00", "2026-12-31T23:59:59.500Z"]) {
+    const accepted = await get(`/v1/admin/error-report?from=${encodeURIComponent(value)}`, headers);
+    assert.equal(accepted.status, 200, `تاريخ صحيح مقبول (${value}): ${accepted.status}`);
+  }
   const badLimit = await get("/v1/admin/error-report?limit=abc", headers);
   assert.equal(badLimit.status, 422, `limit مش رقم = ٤٢٢: ${badLimit.status}`);
 
@@ -301,4 +311,56 @@ test("تزامن: خمس تشغيلات يومية في نفس اللحظة = ن
   assert.equal(ran, 1, `نسخة واحدة بس اللي اشتغلت: ${JSON.stringify(statuses)}`);
   const dailyRows = one(sql("SELECT count(*) AS c FROM backup_runs WHERE forced = 0"));
   assert.equal(dailyRows, 1, `صف يومي واحد: ${dailyRows}`);
+});
+
+test("التحقق بيرفض manifest مش مطابق لمجموع الـchunks (والملفات موجودة)", async () => {
+  sql("CREATE TABLE IF NOT EXISTS _test_barrier (key TEXT NOT NULL, tag TEXT PRIMARY KEY, at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))");
+  const barrier = `backupm-${RUN}-${Date.now()}`;
+  const headers = {
+    "x-migrate-token": MIGRATE,
+    "x-fault": "backup_verify_pause",
+    "x-barrier": barrier,
+    "x-barrier-tag": `m-${barrier}`,
+    "x-barrier-count": "1",
+    "x-barrier-go": "1",
+  };
+  const pending = post("/v1/admin/backup-run", {}, headers);
+
+  let paused = 0;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    paused = one(sql(`SELECT count(*) AS c FROM _test_barrier WHERE key = '${barrier}'`));
+    if (paused > 0) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.equal(paused, 1, "الطلب وقف قبل التحقق");
+
+  const id = sql(`SELECT id FROM backup_runs WHERE status = 'pending' ORDER BY at DESC LIMIT 1`)
+    .match(/"id":\s*"([^"]+)"/)?.[1];
+  assert.ok(id, "صف pending موجود");
+  const day = new Date().toISOString().slice(0, 10);
+  const prefix = `backup/${day}/run-${id}`;
+  const manifestKey = `${prefix}/manifest.json`;
+  const manifest = JSON.parse(
+    JSON.parse(sql(`SELECT body FROM _test_backup_objects WHERE key = '${manifestKey}'`))[0].results[0].body,
+  );
+  // جدول متعدد الـchunks (حجم الـchunk في الاختبار = ٣ صفوف).
+  const multi = manifest.tables.find((table) => table.chunks.length >= 2);
+  assert.ok(multi, `لازم يكون فيه جدول بأكتر من chunk: ${manifest.tables.map((t) => t.chunks.length).join(",")}`);
+  const removed = multi.chunks.pop(); // نشيل chunk من الـmanifest بس — الملف نفسه يفضل موجود
+
+  // نكتب الـmanifest المعدّل مكانه، ونتأكد إن ملف الـchunk لسه في التخزين.
+  const body = JSON.stringify(manifest).replace(/'/g, "''");
+  sql(`UPDATE _test_backup_objects SET body = '${body}' WHERE key = '${manifestKey}'`);
+  const stillThere = one(sql(`SELECT count(*) AS c FROM _test_backup_objects WHERE key = '${removed.key}'`));
+  assert.equal(stillThere, 1, "ملف الـchunk لسه موجود — الفشل مش بسبب ملف ناقص");
+
+  sql(`INSERT OR IGNORE INTO _test_barrier (key, tag) VALUES ('${barrier}', 'go:${barrier}')`);
+  const response = await pending;
+  assert.equal(response.status, 200, `التشغيل رجع: ${response.status}`);
+  const result = await response.json();
+  assert.equal(result.verified, false, "التحقق فشل: مجموع الـchunks ما بقاش مطابق");
+  assert.equal(result.status, "done", `الحالة done: ${result.status}`);
+
+  const row = sql(`SELECT status, note FROM backup_runs WHERE id = '${id}'`);
+  assert.match(row, /"status":\s*"done"/, `صف التشغيل: ${row}`);
 });

@@ -33,6 +33,14 @@ use super::sigv4::{self, Credentials};
 /// الساعة (UTC) اللي بعدها التشغيل اليومي مسموح.
 const RUN_AFTER_HOUR_UTC: f64 = 2.0;
 const MAX_ROWS_PER_CHUNK: usize = 5_000;
+/// حجم الـchunk من البيئة (اختبارات): `BACKUP_CHUNK_ROWS`. غيابه = الافتراضي ٥٠٠٠.
+fn chunk_rows(env: &Env) -> usize {
+    env.var("BACKUP_CHUNK_ROWS")
+        .ok()
+        .and_then(|value| value.to_string().parse::<usize>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(MAX_ROWS_PER_CHUNK)
+}
 const MAX_BYTES_PER_CHUNK: usize = 1_000_000;
 const TEST_TABLE: &str = "_test_backup_objects";
 /// مدة قفل الحجز: تشغيل بيتعدّى ده بيتعتبر منتهي وبيتستعاد.
@@ -317,6 +325,7 @@ async fn export_table(
     table: &str,
 ) -> Result<TableStats, ApiError> {
     let mut stats = TableStats { name: table.to_string(), ..Default::default() };
+    let per_chunk = chunk_rows(env);
     let mut last_rowid: f64 = 0.0;
     let mut chunk_index = 0;
     loop {
@@ -329,7 +338,7 @@ async fn export_table(
             &sql,
             &[
                 wasm_bindgen::JsValue::from_f64(last_rowid),
-                wasm_bindgen::JsValue::from_f64(MAX_ROWS_PER_CHUNK as f64),
+                wasm_bindgen::JsValue::from_f64(per_chunk as f64),
             ],
         )?
         .all()
@@ -373,7 +382,7 @@ async fn export_table(
         });
         chunk_index += 1;
 
-        if (count as usize) < MAX_ROWS_PER_CHUNK {
+        if (count as usize) < per_chunk {
             break;
         }
     }
@@ -517,7 +526,14 @@ pub async fn run(
         format!("backup/{day}")
     };
 
-    let names = tables(&database).await?;
+    let names = match tables(&database).await {
+        Ok(names) => names,
+        Err(error) => {
+            let note = format!("فشل تعداد الجداول: {}", error.log_message());
+            finish(&database, &id, "failed", None, 0, None, Some(&note)).await?;
+            return Err(error);
+        }
+    };
     let mut stats: Vec<TableStats> = Vec::new();
     for name in &names {
         match export_table(env, &storage, &database, &prefix, name).await {
@@ -638,6 +654,8 @@ async fn verify(
 
     let mut all_match = true;
     let mut files_checked = 0i64;
+    let mut rows_sum = 0i64;
+    let mut bytes_sum = 0i64;
     for table in list {
         let name = table.get("name").and_then(serde_json::Value::as_str).unwrap_or_default();
         let rows = table.get("rows").and_then(serde_json::Value::as_i64).unwrap_or(-1);
@@ -645,10 +663,19 @@ async fn verify(
         if rows != actual_rows {
             all_match = false;
         }
+        rows_sum += rows.max(0);
         let Some(chunks) = table.get("chunks").and_then(serde_json::Value::as_array) else {
             all_match = false;
             continue;
         };
+        // مجموع صفوف الـchunks لازم يساوي عدد صفوف الجدول المسجّل.
+        let chunk_rows_sum: i64 = chunks
+            .iter()
+            .map(|chunk| chunk.get("rows").and_then(serde_json::Value::as_i64).unwrap_or(0))
+            .sum();
+        if chunk_rows_sum != rows {
+            all_match = false;
+        }
         // جدول فيه صفوف لازم يكون له ملفات.
         if actual_rows > 0 && chunks.is_empty() {
             all_match = false;
@@ -664,6 +691,7 @@ async fn verify(
                 continue;
             };
             let bytes = body.as_bytes();
+            bytes_sum += bytes.len() as i64;
             let lines = body.lines().filter(|line| !line.trim().is_empty()).count() as i64;
             if bytes.len() as i64 != expected_bytes
                 || sigv4::sha256_hex(bytes) != expected_hash
@@ -673,6 +701,27 @@ async fn verify(
             }
         }
     }
+    // الـtotals لازم تطابق اللي اتقرا فعلًا من الملفات.
+    let totals = manifest.get("totals");
+    let total_tables = totals
+        .and_then(|value| value.get("tables"))
+        .and_then(serde_json::Value::as_i64)
+        .unwrap_or(-1);
+    let total_rows = totals
+        .and_then(|value| value.get("rows"))
+        .and_then(serde_json::Value::as_i64)
+        .unwrap_or(-1);
+    let total_bytes = totals
+        .and_then(|value| value.get("bytes"))
+        .and_then(serde_json::Value::as_i64)
+        .unwrap_or(-1);
+    if total_tables != list.len() as i64
+        || total_rows != rows_sum
+        || total_bytes != bytes_sum
+    {
+        all_match = false;
+    }
+
     Ok(all_match && files_checked > 0)
 }
 

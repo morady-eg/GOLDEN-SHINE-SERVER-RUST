@@ -63,23 +63,53 @@ for table in manifest["tables"]:
     restored[name] = rows
 dst.commit()
 
-# ٣) المطابقة: الـmanifest مقابل المستعاد (+ عمود الأصل للمعلومة)
+# ٣) المطابقة التلاتية: المصدر ↔ الـmanifest ↔ المستعاد + فحص بنية الجداول
 src = sqlite3.connect(SRC)
-print("%-34s %8s %9s %9s" % ("table", "source", "manifest", "restored"))
-mismatches = 0
+
+
+def structure(connection, name):
+    """بنية الجدول: الأعمدة وأنواعها، الفهارس، والمفاتيح الأجنبية."""
+    columns = [
+        (row[1], row[2] or "", row[3], row[5])
+        for row in connection.execute('PRAGMA table_info("%s")' % name)
+    ]
+    indexes = sorted(
+        (row[1], row[2]) for row in connection.execute('PRAGMA index_list("%s")' % name)
+    )
+    foreign = sorted(
+        (row[2], row[3], row[4]) for row in connection.execute('PRAGMA foreign_key_list("%s")' % name)
+    )
+    return {"columns": sorted(columns), "indexes": indexes, "foreign": foreign}
+
+
+print("%-32s %8s %9s %9s %s" % ("table", "source", "manifest", "restored", "structure"))
+count_mismatch = 0
+structure_mismatch = 0
 for table in manifest["tables"]:
     name = table["name"]
     source_count = src.execute('SELECT count(*) FROM "%s"' % name).fetchone()[0]
     restored_count = restored.get(name, 0)
-    flag = "" if restored_count == table["rows"] else "  <-- اختلاف"
-    if flag:
-        mismatches += 1
-    print("%-34s %8d %9d %9d%s" % (name, source_count, table["rows"], restored_count, flag))
+    same_structure = structure(src, name) == structure(dst, name)
+    flags = ""
+    if not (source_count == restored_count == table["rows"]):
+        flags += " عدد-مختلف"
+        count_mismatch += 1
+    if not same_structure:
+        flags += " بنية-مختلفة"
+        structure_mismatch += 1
+    print(
+        "%-32s %8d %9d %9d %s%s"
+        % (name, source_count, table["rows"], restored_count, "✅" if same_structure else "❌", flags)
+    )
 
 manifest_total = sum(table["rows"] for table in manifest["tables"])
 total_restored = sum(restored.values())
-print(
-    "\nالإجمالي: الـmanifest %d · المستعاد %d · جداول فيها اختلاف %d"
-    % (manifest_total, total_restored, mismatches)
+total_source = sum(
+    src.execute('SELECT count(*) FROM "%s"' % table["name"]).fetchone()[0]
+    for table in manifest["tables"]
 )
-sys.exit(0 if mismatches == 0 and manifest_total == total_restored else 1)
+print(
+    "\nالإجمالي: المصدر %d · الـmanifest %d · المستعاد %d · اختلاف عدد %d · اختلاف بنية %d"
+    % (total_source, manifest_total, total_restored, count_mismatch, structure_mismatch)
+)
+sys.exit(0 if count_mismatch == 0 and structure_mismatch == 0 else 1)

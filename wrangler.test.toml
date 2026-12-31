@@ -23,6 +23,8 @@ TIGRIS_ENDPOINT = "https://t3.storage.dev"
 TIGRIS_REGION = "auto"
 # وضع الاختبار: الرفع بيروح لجدول محلي بدل الشبكة — مفيش أي مفتاح ولا اتصال.
 TIGRIS_TEST = "ok"
+# حجم chunk صغير في الاختبار عشان الجداول تبقى متعددة الـchunks.
+BACKUP_CHUNK_ROWS = "3"
 
 # مفتاح اختبار لمسار الدفع: `test` بيخلي الإرسال ينجح من غير أي اتصال شبكة (مفيش مفتاح حقيقي هنا).
 FCM_SERVICE_ACCOUNT = '{"client_email":"test@example.com","private_key":"","project_id":"test","test":"ok"}'

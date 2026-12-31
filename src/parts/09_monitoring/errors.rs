@@ -49,7 +49,8 @@ pub async fn record(env: &Env, cfg: &Config, path: &str, method: &str, err: &Api
 }
 
 /// التاريخ المسموح: `YYYY-MM-DD` أو ISO 8601 (`YYYY-MM-DDTHH:MM[:SS[.mmm]][Z|±HH:MM]`).
-/// أي شكل تاني = ٤٢٢، مش فلترة صامتة على قيمة غلط.
+/// تحقق **تقويمي فعلي**: أيام الشهر والسنة الكبيسة، ونطاق الساعة/الدقيقة/الثانية،
+/// ونطاق منطقة التوقيت. أي شكل أو قيمة غلط = ٤٢٢، مش فلترة صامتة.
 fn valid_time(text: &str) -> bool {
     let bytes = text.as_bytes();
     if bytes.len() < 10 {
@@ -63,10 +64,18 @@ fn valid_time(text: &str) -> bool {
     {
         return false;
     }
-    // تحقق فعلي من التاريخ: شهر ٠١–١٢ ويوم ٠١–٣١ (والشكل الصح مش كفاية).
+    let year = text[0..4].parse::<i64>().unwrap_or(0);
     let month = text[5..7].parse::<u32>().unwrap_or(0);
     let day = text[8..10].parse::<u32>().unwrap_or(0);
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    if day < 1 || day > max_day {
         return false;
     }
     if bytes.len() == 10 {
@@ -76,43 +85,54 @@ fn valid_time(text: &str) -> bool {
         return false;
     }
     let rest = &text[11..];
-    // الوقت: HH:MM أو HH:MM:SS أو HH:MM:SS.mmm، وبعدها اختياريًا Z أو ±HH:MM.
-    let (clock, zone) = match rest.find(['Z', '+']) {
+    // المنطقة: `Z` أو `±HH:MM`. الساعة والدقيقة في المنطقة ليها حدود كمان.
+    let split = rest.find(['Z', '+', '-']);
+    let (clock, zone) = match split {
         Some(index) => (&rest[..index], &rest[index..]),
         None => (rest, ""),
     };
+    let number = |value: &str| -> Option<u32> {
+        if value.is_empty() || value.len() > 2 || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        value.parse::<u32>().ok()
+    };
     let clock_ok = {
         let parts: Vec<&str> = clock.split(':').collect();
-        let range_ok = |index: usize, max: u32| -> bool {
-            parts
-                .get(index)
-                .and_then(|part| part.split('.').next())
-                .and_then(|whole| whole.parse::<u32>().ok())
-                .map(|value| value <= max)
-                .unwrap_or(false)
+        if !(2..=3).contains(&parts.len()) {
+            return false;
+        }
+        let (whole, fraction) = match parts[0].split_once('.') {
+            Some((whole, fraction)) => (whole, Some(fraction)),
+            None => (parts[0], None),
         };
-        (2..=3).contains(&parts.len())
-            && parts.iter().all(|part| {
-                let (whole, fraction) = match part.split_once('.') {
-                    Some((whole, fraction)) => (whole, Some(fraction)),
-                    None => (*part, None),
-                };
-                !whole.is_empty()
-                    && whole.len() <= 2
-                    && whole.bytes().all(|byte| byte.is_ascii_digit())
-                    && fraction.map(|text| text.bytes().all(|byte| byte.is_ascii_digit())).unwrap_or(true)
-            })
-            && range_ok(0, 23)
-            && range_ok(1, 59)
-            && (parts.len() < 3 || range_ok(2, 59))
+        let seconds_ok = if parts.len() == 3 {
+            let (seconds, seconds_fraction) = match parts[2].split_once('.') {
+                Some((seconds, fraction)) => (seconds, Some(fraction)),
+                None => (parts[2], None),
+            };
+            number(seconds).map(|value| value <= 59).unwrap_or(false)
+                && seconds_fraction
+                    .map(|text| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()))
+                    .unwrap_or(true)
+        } else {
+            fraction
+                .map(|text| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()))
+                .unwrap_or(true)
+        };
+        number(whole).map(|value| value <= 23).unwrap_or(false)
+            && number(parts[1]).map(|value| value <= 59).unwrap_or(false)
+            && seconds_ok
     };
-    let zone_ok = zone.is_empty()
-        || zone == "Z"
-        || (zone.len() == 6
+    let zone_ok = if zone.is_empty() || zone == "Z" {
+        true
+    } else {
+        zone.len() == 6
             && matches!(zone.as_bytes()[0], b'+' | b'-')
-            && zone[1..3].bytes().all(|byte| byte.is_ascii_digit())
             && zone.as_bytes()[3] == b':'
-            && zone[4..6].bytes().all(|byte| byte.is_ascii_digit()));
+            && number(&zone[1..3]).map(|value| value <= 23).unwrap_or(false)
+            && number(&zone[4..6]).map(|value| value <= 59).unwrap_or(false)
+    };
     clock_ok && zone_ok
 }
 

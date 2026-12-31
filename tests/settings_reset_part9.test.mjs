@@ -125,9 +125,9 @@ test("الكتالوج: كل إعداد له افتراضي مسجّل، و`mone
 
 test("إعادة التعيين: ترجّع القيمة الافتراضية وتتسجل في audit_log", async () => {
   const headers = await ops();
-  const key = "payroll.month_days";
+  const key = "payroll.rest_cap_per_month";
   const original = await valueOf(key);
-  const changed = original === 30 ? 29 : 30;
+  const changed = original === 4 ? 3 : 4;
 
   const updated = await put(`/v1/settings/${key}`, { value: changed }, headers);
   assert.equal(updated.status, 200, `التعديل فشل: ${updated.status}`);
@@ -152,7 +152,7 @@ test("إعادة التعيين: ترجّع القيمة الافتراضية و
 
 test("إعادة التعيين: ٤٢٢ لو مفيش تغيير، ٤٠٤ لمفتاح مجهول، و٤٢٢ للملغي", async () => {
   const headers = await ops();
-  const key = "payroll.month_days";
+  const key = "payroll.rest_cap_per_month";
   // نضمن إن القيمة على الافتراضي الأول (مهما كانت حالة التشغيل اللي قبلنا)، وبعدها الإعادة = ٤٢٢.
   await post(`/v1/settings/${key}/reset`, {}, headers);
   const noChange = await post(`/v1/settings/${key}/reset`, {}, headers);
@@ -194,9 +194,9 @@ test("إعادة التعيين لقواعد الحضور: ترجّع افترا
 
 test("إعادة التعيين لمدير التشغيل بس", async () => {
   const gm = await supervisorToken("1");
-  const forbidden = await post("/v1/settings/payroll.month_days/reset", {}, { authorization: `Bearer ${gm}` });
+  const forbidden = await post(`/v1/settings/${"payroll.rest_cap_per_month"}/reset`, {}, { authorization: `Bearer ${gm}` });
   assert.equal(forbidden.status, 403, `المشرف العام مابيعيدش تعيين إعداد: ${forbidden.status}`);
-  const anonymous = await post("/v1/settings/payroll.month_days/reset", {});
+  const anonymous = await post(`/v1/settings/${"payroll.rest_cap_per_month"}/reset`, {});
   assert.equal(anonymous.status, 401, `من غير توكن = ٤٠١: ${anonymous.status}`);
 });
 
@@ -216,9 +216,9 @@ test("security.password_iterations ملغي: التكرارات ثابتة في 
 
 test("إعادة التعيين بترفض افتراضي تالف (٥٠٠) من غير أي كتابة ولا تدقيق", async () => {
   const headers = await ops();
-  const key = "payroll.month_days";
+  const key = "payroll.rest_cap_per_month";
   const current = await valueOf(key);
-  const changed = current === 29 ? 30 : 29;
+  const changed = current === 3 ? 4 : 3;
   const originalDefault = sql(`SELECT default_value FROM settings WHERE key = '${key}'`)
     .match(/"default_value":\s*"?(\d+)/)?.[1];
   assert.ok(originalDefault, "افتراضي الإعداد مش مسجّل");
@@ -232,7 +232,7 @@ test("إعادة التعيين بترفض افتراضي تالف (٥٠٠) من
     const notNumber = await post(`/v1/settings/${key}/reset`, {}, headers);
     assert.equal(notNumber.status, 500, `افتراضي مش رقم = ٥٠٠: ${notNumber.status}`);
 
-    // افتراضي رقم وبره المدى (٣١ أقصى `payroll.month_days`).
+    // افتراضي رقم وبره المدى (٩٩٩ أكبر من أي حد أقصى).
     sql(`UPDATE settings SET default_value = '999' WHERE key = '${key}'`);
     const outOfRange = await post(`/v1/settings/${key}/reset`, {}, headers);
     assert.equal(outOfRange.status, 500, `افتراضي بره المدى = ٥٠٠: ${outOfRange.status}`);

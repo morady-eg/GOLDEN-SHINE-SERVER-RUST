@@ -86,7 +86,8 @@ async function supervisorToken() {
   return gmCached;
 }
 
-const SETTING = "payroll.month_days";
+// إعداد لسه مسار الحساب بيقراه (month_days بقى ثابت في الكود، فمسحه مش بيعمل ٥٠٠).
+const SETTING = "payroll.paid_days_cap";
 
 function readSetting() {
   const row = sql(`SELECT value, value_type, section, label_ar, editable_by, min_value, max_value,

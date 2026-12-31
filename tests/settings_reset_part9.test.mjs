@@ -105,8 +105,8 @@ test("الكتالوج: كل إعداد له افتراضي مسجّل، و`mone
   assert.equal(nullRuleDefaults, 0, "كل صف في rule_limits لازم يكون له default_value");
 
   const deprecated = settings.filter((row) => row.deprecated === true).map((row) => row.key).sort();
-  assert.deepEqual(deprecated, ["money.expense_cap_percent", "security.password_iterations"],
-    "الإعدادات الملغية: نسبة سقف المصاريف القديمة، وتكرارات التشفير اللي الكود مش بيقراها");
+  assert.deepEqual(deprecated, ["money.expense_cap_percent", "payroll.month_days", "security.password_iterations"],
+    "الإعدادات الملغية: نسبة سقف المصاريف القديمة، وعدد أيام الشهر (ثابت ٣٠ في المعادلة — بند ٥٧/٦١)، وتكرارات التشفير");
   assert.equal(byKey(settings, "money.expense_cap_percent").value, 100, "الصف سايبه بقيمته للتوافق");
 
   // أرقام الـ١٣ رقم كلها ليها افتراضي معروض، ما عدا شرائح التأخير (مش رقم، افتراضيها NULL).

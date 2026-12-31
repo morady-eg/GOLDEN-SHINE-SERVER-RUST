@@ -48,12 +48,7 @@ const pad = (n) => String(n).padStart(2, "0");
 function hhmm(date) {
   return `${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}`;
 }
-/** وقت البصمة ثابت ٠٩:٢٠ بتوقيت القاهرة على تاريخ اليوم: الاختبار ما يعتمدش على الساعة الحقيقية. */
-const CAPTURE_TIME = "09:20";
-const isoUtc = () => {
-  const day = cairoNow().toISOString().slice(0, 10);
-  return new Date(`${day}T${CAPTURE_TIME}:00+02:00`).toISOString().replace(/\.\d+Z$/, "Z");
-};
+const isoUtc = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
 
 let caseSeq = 0;
 
@@ -61,8 +56,7 @@ let caseSeq = 0;
  * كل موظف في مكان مختلف عشان الموقع الأقرب يبقى موقعه هو. */
 async function makeWorker(suffix, options = {}) {
   const headers = await ops();
-  // الوردية تبدأ ٠٩:٠٠ ثابتة، والبصمة ٠٩:٢٠ ⇒ تأخير ٢٠ دقيقة في أي وقت من اليوم.
-  const start = "09:00";
+  const start = hhmm(new Date(cairoNow().getTime() - 20 * 60 * 1000));
   const shift = await (await post("/v1/shifts", {
     name_ar: `وردية بصمة ${suffix}`, start_time: start, duration_min: 480,
   }, headers)).json();

@@ -185,6 +185,7 @@ const FAULT_NAMES: &[&str] = &[
     "push_before_claim",
     "backup_pause",
     "backup_verify_pause",
+    "backup_final_pass_pause",
 ];
 
 /// طول كلمة المرور الأدنى: من الإعدادات بس. القيمة الناقصة أو الخارجة عن حدودها

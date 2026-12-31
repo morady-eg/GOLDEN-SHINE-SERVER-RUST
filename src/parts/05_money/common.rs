@@ -258,7 +258,7 @@ pub fn conflict_guard(action: &str, entity_type: &str) -> (&'static str, Vec<was
 }
 
 /// بيتأكد إن الجملة الحرجة أثّرت على صف واحد على الأقل؛ غير كده 409 صريح.
-pub fn ensure_applied(changed: &[u32], message: &str) -> Result<(), ApiError> {
+pub fn ensure_applied(changed: &[u32], message: &'static str) -> Result<(), ApiError> {
     if changed.first().copied().unwrap_or(0) == 0 {
         return Err(ApiError::Conflict(message));
     }

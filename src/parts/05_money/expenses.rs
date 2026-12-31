@@ -401,6 +401,11 @@ pub async fn approve(req: Request, env: &Env, id: &str) -> Result<Response, ApiE
     // وفشل الإدخال بيرجّع الاعتماد كله — يعني مفيش اعتماد من غير مهمة تذكير مسجلة.
     let reminder_hours =
         crate::parts::attendance::settings::int_setting_checked(env, "jobs.receipt_reminder_hours").await?;
+    // نقطة وقفة للاختبار (بناء حقن الأعطال بس): بين قراءة الصف وجملة الاعتماد، عشان
+    // اختبار بند ٢٣ يغيّر المبلغ في النص ويثبت إن الاعتماد ما بيمشيش على مبلغ قديم.
+    #[cfg(feature = "fault-injection")]
+    super::common::cap_barrier(&req, env, &db).await?;
+
     // بند ٢٣: المبلغ اللي اتقرا قبل المعاملة بيتثبت في شرط التحديث (compare-and-set)،
     // فلو الموظف عدّل المصروف بين قراءة ops وتنفيذ الاعتماد، الجملة ما بتطابقش صف
     // والحارس اللي بعدها بيرجّع المعاملة كلها (٤٠٩) بدل ما تعتمد مبلغ قديم بسقف قديم.

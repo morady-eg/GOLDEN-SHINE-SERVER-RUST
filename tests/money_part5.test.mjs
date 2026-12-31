@@ -922,3 +922,42 @@ test("بند ١٠: حركة مالية ما بتتسجلش لو الشهر ات�
 
   sql(`DELETE FROM payroll_months WHERE month = '${month}'`);
 });
+
+test("بند ٢٣: اعتماد المصروف ما بيمشيش على مبلغ اتغيّر بعد القراءة", async () => {
+  await opsSession();
+  const worker = await makeEmployee(292);
+  await setSalary(worker.employee.id, 900000);
+  const emp = { authorization: `Bearer ${worker.token}` };
+  const headers = await ops();
+  const expense = await (await post("/v1/expenses", { amount_piasters: 30000 }, emp)).json();
+  assert.ok(expense.id, `المصروف ما اتخلقش: ${JSON.stringify(expense)}`);
+
+  sql("CREATE TABLE IF NOT EXISTS _test_barrier (key TEXT NOT NULL, tag TEXT PRIMARY KEY, at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))");
+  const barrier = `m23-${RUN}-${Date.now()}`;
+  // الاعتماد بيقف بعد قراءة الصف وقبل جملة التحديث.
+  const pending = post(`/v1/expenses/${expense.id}/approve`, {}, {
+    ...headers,
+    "x-fault": "cap_pause",
+    "x-barrier": barrier,
+    "x-barrier-tag": `m23-${barrier}`,
+    "x-barrier-count": "1",
+    "x-barrier-go": "1",
+  });
+  let paused = 0;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    paused = Number((sql(`SELECT count(*) AS c FROM _test_barrier WHERE key = '${barrier}'`).match(/"c":\s*(\d+)/) || [])[1] ?? 0);
+    if (paused > 0) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.equal(paused, 1, "الاعتماد وقف عند الحاجز قبل التحديث (الحاجز مش شغال؟)");
+
+  // الموظف عدّل المبلغ بعد ما ops قراه.
+  sql(`UPDATE expenses SET amount_piasters = 90000 WHERE id = '${expense.id}'`);
+  sql(`INSERT OR IGNORE INTO _test_barrier (key, tag) VALUES ('${barrier}', 'go:${barrier}')`);
+
+  const response = await pending;
+  assert.equal(response.status, 409, `اعتماد بمبلغ قديم لازم ٤٠٩: ${response.status} ${await response.clone().text()}`);
+  const row = sql(`SELECT status, amount_piasters FROM expenses WHERE id = '${expense.id}'`);
+  assert.match(row, /"status":\s*"pending"/, `المصروف لازم يفضل معلّق: ${row}`);
+  assert.match(row, /"amount_piasters":\s*90000/, `المبلغ الجديد زي ما هو: ${row}`);
+});

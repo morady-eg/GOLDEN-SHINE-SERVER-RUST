@@ -76,4 +76,5 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: "0068_notification_send_lease", sql: include_str!("../migrations/0068_notification_send_lease.sql") },
     Migration { version: "0069_settings_defaults", sql: include_str!("../migrations/0069_settings_defaults.sql") },
     Migration { version: "0070_monitoring", sql: include_str!("../migrations/0070_monitoring.sql") },
+    Migration { version: "0071_push_tokens_device", sql: include_str!("../migrations/0071_push_tokens_device.sql") },
 ];

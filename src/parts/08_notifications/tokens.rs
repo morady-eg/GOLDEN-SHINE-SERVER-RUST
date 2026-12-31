@@ -41,6 +41,23 @@ pub async fn register(mut req: Request, env: &Env) -> Result<Response, ApiError>
     let db = env
         .d1("DB")
         .map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
+    // جهاز الجلسة الحالية: التوكن بيتقيد بيه عشان حظر الجهاز يوقف إشعاراته.
+    #[derive(Deserialize)]
+    struct DeviceRow {
+        device_id: Option<String>,
+    }
+    let device = bound(
+        &db,
+        "SELECT device_id FROM sessions WHERE token_hash = ?1 AND revoked_at IS NULL",
+        &[wasm_bindgen::JsValue::from_str(
+            &crate::parts::security::session::sha256_hex(&token),
+        )],
+    )?
+    .first::<DeviceRow>(None)
+    .await
+    .map_err(|_| ApiError::Internal("failed to read the session device"))?;
+    let device_id = device.and_then(|row| row.device_id);
+
     #[derive(Deserialize)]
     struct OwnerRow {
         user_id: String,
@@ -62,7 +79,7 @@ pub async fn register(mut req: Request, env: &Env) -> Result<Response, ApiError>
             &db,
             vec![(
                 "UPDATE push_tokens
-                    SET active = 1, app_version = ?2, platform = ?3,
+                    SET active = 1, app_version = ?2, platform = ?3, device_id = COALESCE(?4, device_id),
                         last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
                   WHERE token = ?1",
                 vec![
@@ -72,6 +89,10 @@ pub async fn register(mut req: Request, env: &Env) -> Result<Response, ApiError>
                         None => wasm_bindgen::JsValue::NULL,
                     },
                     wasm_bindgen::JsValue::from_str(&platform),
+                    match device_id.as_deref() {
+                        Some(id) => wasm_bindgen::JsValue::from_str(id),
+                        None => wasm_bindgen::JsValue::NULL,
+                    },
                 ],
             )],
         )
@@ -81,14 +102,18 @@ pub async fn register(mut req: Request, env: &Env) -> Result<Response, ApiError>
         run_batch_n(
             &db,
             vec![(
-                "INSERT INTO push_tokens (id, user_id, token, platform, app_version)
-                 VALUES (lower(hex(randomblob(16))), ?1, ?2, ?3, ?4)",
+                "INSERT INTO push_tokens (id, user_id, token, platform, app_version, device_id)
+                 VALUES (lower(hex(randomblob(16))), ?1, ?2, ?3, ?4, ?5)",
                 vec![
                     wasm_bindgen::JsValue::from_str(&actor.id),
                     wasm_bindgen::JsValue::from_str(&value),
                     wasm_bindgen::JsValue::from_str(&platform),
                     match body.app_version.as_deref() {
                         Some(version) => wasm_bindgen::JsValue::from_str(version),
+                        None => wasm_bindgen::JsValue::NULL,
+                    },
+                    match device_id.as_deref() {
+                        Some(id) => wasm_bindgen::JsValue::from_str(id),
                         None => wasm_bindgen::JsValue::NULL,
                     },
                 ],

@@ -105,9 +105,24 @@ pub async fn deliver(
     if let Some(request) = req {
         crate::parts::security::routes::barrier(request, env, db, "push_after_claim").await?;
     }
+    // الفلترة وقت الإرسال (مراجعة شاملة، بند ١٣): الحساب لازم يكون نشط، والتوكن
+    // المقيد بجهاز ما بيتبعتش لو الجهاز محظور أو مش معتمد. التوكنات القديمة
+    // (`device_id` فاضي) بتفضل شغالة لو الحساب نشط وفيه جهاز معتمد واحد على الأقل —
+    // مفيش تعطيل جماعي للإشعارات، والمحظور بيتوقف.
     let tokens = bound(
         db,
-        "SELECT token FROM push_tokens WHERE user_id = ?1 AND active = 1",
+        "SELECT t.token FROM push_tokens t
+          WHERE t.user_id = ?1 AND t.active = 1
+            AND EXISTS (SELECT 1 FROM users u WHERE u.id = ?1 AND u.status = 'active')
+            AND (
+                  (t.device_id IS NOT NULL AND EXISTS (
+                      SELECT 1 FROM devices d
+                       WHERE d.id = t.device_id AND d.approved = 1 AND d.blocked = 0
+                         AND d.status = 'approved'))
+               OR (t.device_id IS NULL AND EXISTS (
+                      SELECT 1 FROM devices d2
+                       WHERE d2.user_id = ?1 AND d2.approved = 1 AND d2.blocked = 0))
+            )",
         &[wasm_bindgen::JsValue::from_str(&item.user_id)],
     )?
     .all()

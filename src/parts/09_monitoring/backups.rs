@@ -327,7 +327,7 @@ async fn count_rows(database: &worker::D1Database, table: &str) -> Result<i64, A
         .unwrap_or(0))
 }
 
-#[derive(Default, Clone)]
+#[derive(Default, Clone, PartialEq)]
 struct ChunkInfo {
     key: String,
     rows: i64,
@@ -422,11 +422,14 @@ async fn push_chunk(
     chunk_index: usize,
     body: String,
     rows: i64,
+    dry_run: bool,
     stats: &mut TableStats,
 ) -> Result<(), ApiError> {
     let bytes = body.into_bytes();
     let key = format!("{prefix}/{table}/{chunk_index:03}.jsonl");
-    storage.put(env, &key, bytes.clone()).await?;
+    if !dry_run {
+        storage.put(env, &key, bytes.clone()).await?;
+    }
     stats.rows += rows;
     stats.chunks.push(ChunkInfo {
         key,
@@ -444,22 +447,27 @@ async fn export_table(
     database: &worker::D1Database,
     prefix: &str,
     table: &str,
+    dry_run: bool,
 ) -> Result<TableStats, ApiError> {
     let shape = table_shape(database, table).await?;
     if shape.without_rowid {
-        return export_by_key(env, storage, database, prefix, table, &shape.primary_key).await;
+        return export_by_key(env, storage, database, prefix, table, &shape.primary_key, &shape.columns, dry_run)
+            .await;
     }
     match rowid_name(&shape.columns) {
-        Some(rid) => export_by_rowid(env, storage, database, prefix, table, &shape, rid).await,
+        Some(rid) => export_by_rowid(env, storage, database, prefix, table, &shape, rid, dry_run).await,
         // كل أسماء الـrowid محجوبة بأعمدة حقيقية: مفيش وصول للـrowid الداخلي بالاسم.
         // الـkeyset آمن بس لو المفتاح الأساسي كله `NOT NULL`، وإلا (مفتاح بيقبل NULL)
         // التصفح ممكن يقف عند NULL — فبنستخدم LIMIT/OFFSET.
         None if shape.primary_key_not_null && !shape.primary_key.is_empty() => {
-            export_by_key(env, storage, database, prefix, table, &shape.primary_key).await
+            export_by_key(env, storage, database, prefix, table, &shape.primary_key, &shape.columns, dry_run)
+            .await
         }
         None => {
-            export_by_offset(env, storage, database, prefix, table, &shape.primary_key, chunk_rows(env))
-                .await
+            export_by_offset(
+                env, storage, database, prefix, table, &shape.columns, chunk_rows(env), dry_run,
+            )
+            .await
         }
     }
 }
@@ -490,6 +498,7 @@ async fn export_by_rowid(
     table: &str,
     shape: &TableShape,
     rid: &str,
+    dry_run: bool,
 ) -> Result<TableStats, ApiError> {
     let mut stats = TableStats { name: table.to_string(), ..Default::default() };
     let per_chunk = chunk_rows(env);
@@ -552,7 +561,7 @@ async fn export_by_rowid(
             break;
         }
 
-        push_chunk(env, storage, prefix, table, chunk_index, body, count, &mut stats).await?;
+        push_chunk(env, storage, prefix, table, chunk_index, body, count, dry_run, &mut stats).await?;
         chunk_index += 1;
 
         if !byte_limited && (count as usize) < per_chunk {
@@ -612,6 +621,8 @@ async fn export_by_key(
     prefix: &str,
     table: &str,
     primary_key: &[String],
+    columns: &[String],
+    dry_run: bool,
 ) -> Result<TableStats, ApiError> {
     let mut stats = TableStats { name: table.to_string(), ..Default::default() };
     let per_chunk = chunk_rows(env);
@@ -620,7 +631,8 @@ async fn export_by_key(
     if primary_key.is_empty() {
         // مش ممكن نظريًا (`WITHOUT ROWID` لازم يكون له PRIMARY KEY)، بس بنسقط على
         // LIMIT/OFFSET بدل ما نرجّع فشل — عشان جدول غريب ما يقفلش النسخة كلها.
-        return export_by_offset(env, storage, database, prefix, table, primary_key, per_chunk).await;
+        return export_by_offset(env, storage, database, prefix, table, columns, per_chunk, dry_run)
+            .await;
     }
 
     let quoted: Vec<String> = primary_key
@@ -687,7 +699,7 @@ async fn export_by_key(
             break;
         }
 
-        push_chunk(env, storage, prefix, table, chunk_index, body, count, &mut stats).await?;
+        push_chunk(env, storage, prefix, table, chunk_index, body, count, dry_run, &mut stats).await?;
         chunk_index += 1;
 
         if !byte_limited && (count as usize) < per_chunk {
@@ -709,24 +721,22 @@ async fn export_by_offset(
     database: &worker::D1Database,
     prefix: &str,
     table: &str,
-    primary_key: &[String],
+    order_columns: &[String],
     per_chunk: usize,
+    dry_run: bool,
 ) -> Result<TableStats, ApiError> {
     let mut stats = TableStats { name: table.to_string(), ..Default::default() };
-    // ترتيب ثابت على أعمدة المفتاح (لو موجودة) عشان الصفحات ما تتداخلش. من غير ترتيب
-    // ثابت، LIMIT/OFFSET ممكن يكرر صف أو يتخطاه؛ والتحقق بعد التصدير بيمسك أي نقص.
-    let order = if primary_key.is_empty() {
-        String::new()
-    } else {
-        format!(
-            " ORDER BY {}",
-            primary_key
-                .iter()
-                .map(|name| format!("\"{}\"", name.replace('"', "")))
-                .collect::<Vec<_>>()
-                .join(", ")
-        )
-    };
+    // ترتيب **كلي حتمي** على كل أعمدة الجدول — مش على أعمدة المفتاح بس. المفتاح
+    // ممكن يكون فيه NULLs متكررة (أو مفيش مفتاح أصلًا)، وساعتها الترتيب على المفتاح
+    // مش حتمي: LIMIT/OFFSET ممكن يكرر صف أو يتخطاه، والنسخة تطلع ناقصة وهي "ناجحة".
+    let order = format!(
+        " ORDER BY {}",
+        order_columns
+            .iter()
+            .map(|name| format!("\"{}\"", name.replace('"', "")))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
     let sql = format!(
         "SELECT * FROM \"{}\"{} LIMIT ?1 OFFSET ?2",
         table.replace('"', ""),
@@ -761,7 +771,7 @@ async fn export_by_offset(
             count += 1;
         }
         offset += count;
-        push_chunk(env, storage, prefix, table, chunk_index, body, count, &mut stats).await?;
+        push_chunk(env, storage, prefix, table, chunk_index, body, count, dry_run, &mut stats).await?;
         chunk_index += 1;
         if (count as usize) < per_chunk {
             break;
@@ -933,7 +943,7 @@ pub async fn run(
     };
     let mut stats: Vec<TableStats> = Vec::new();
     for name in &names {
-        match export_table(env, &storage, &database, &prefix, name).await {
+        match export_table(env, &storage, &database, &prefix, name, false).await {
             Ok(table_stats) => stats.push(table_stats),
             Err(error) => {
                 let note = format!("فشل تصدير {}: {}", name, error.log_message());
@@ -1000,6 +1010,47 @@ pub async fn run(
             .map(|table| (table.name.clone(), table.rows))
             .collect::<std::collections::BTreeMap<_, _>>()
     );
+    // اتساق اللقطة: قراءة تانية لكل جدول بنفس التصفح، ومقارنة بصمات الـchunks.
+    // أي صف اتغير (حتى لو العدد زي ما هو) بيغيّر البصمة ⇒ النسخة `done` مش `verified`.
+    let mut changed_table: Option<String> = None;
+    for table in &stats {
+        match export_table(env, &storage, &database, &prefix, &table.name, true).await {
+            Ok(again) => {
+                if again.chunks != table.chunks || again.rows != table.rows {
+                    changed_table = Some(table.name.clone());
+                    break;
+                }
+            }
+            Err(error) => {
+                let note = format!("فشل إعادة قراءة {} للتحقق من الاتساق: {}", table.name, error.log_message());
+                finish(&database, &id, &id, "failed", None, 0, None, Some(&note)).await?;
+                return Err(error);
+            }
+        }
+    }
+    if let Some(name) = changed_table {
+        let note = format!("البيانات اتغيرت أثناء التصدير ({name}) — النسخة مش لقطة متسقة");
+        finish(
+            &database,
+            &id,
+            &id,
+            "done",
+            Some(&manifest_key),
+            total_bytes,
+            Some(&row_counts.to_string()),
+            Some(&note),
+        )
+        .await?;
+        return Ok(Outcome {
+            status: "done",
+            day,
+            tables: stats.len() as i64,
+            rows: total_rows,
+            bytes: total_bytes,
+            verified: false,
+        });
+    }
+
     finish(
         &database,
         &id,

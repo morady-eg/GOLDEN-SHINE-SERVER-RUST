@@ -117,3 +117,44 @@ test("في الإنتاج: الجهاز الجديد محتاج موافقة م�
     note.title === "دخول من جهاز جديد" && String(note.data).includes(body.error.device_id));
   assert.ok(arrived, "بعد الاعتماد لازم يوصل إشعار أول دخول ناجح للجهاز ده");
 });
+
+test("مراجعة P1-٢: أول جهاز للحساب بيتحسم ذريًا — جهاز واحد بس بياخد الاعتماد", async () => {
+  // حساب جديد بلا أي جهاز، وبعدين طلبَي دخول **متزامنين** بجهازين مختلفين.
+  // القراءة المسبقة لوحدها كانت بتخلي الاتنين يشوفوا «مفيش أجهزة» ويتعمدوا.
+  const opsLogin = await post("/v1/auth/login", {
+    mobile: "01000000201", password: PASSWORD, device_fingerprint: "device-prod-0000000001",
+  });
+  assert.equal(opsLogin.status, 200);
+  const opsToken = (await opsLogin.json()).token;
+  const headers = { authorization: `Bearer ${opsToken}` };
+
+  const mobile = "01000000203";
+  const created = await post("/v1/users", {
+    mobile, role_code: "employee", password: "Employee-Pass-1",
+  }, headers);
+  assert.ok([201, 409].includes(created.status), `إنشاء الحساب: ${created.status}`);
+
+  for (let round = 0; round < 5; round += 1) {
+    const attempt = (fingerprint) =>
+      post("/v1/auth/login", {
+        mobile, password: "Employee-Pass-1", device_fingerprint: fingerprint,
+      });
+    const results = await Promise.all([
+      attempt(`device-race-${round}-a-0001`),
+      attempt(`device-race-${round}-b-0001`),
+    ]);
+    const statuses = results.map((response) => response.status).sort();
+    assert.deepEqual(
+      statuses,
+      [200, 403],
+      `جولة ${round}: لازم جهاز واحد يدخل والتاني يطلب اعتماد — كانت ${statuses}`,
+    );
+    const rejected = results.find((response) => response.status === 403);
+    const body = await rejected.json();
+    assert.equal(body.error.code, "device_needs_approval", `سبب الرفض في الجولة ${round}`);
+
+    // نعتمد الجهاز المعلّق عشان الجولة اللي بعدها تبدأ من حالة نظيفة.
+    const approved = await post(`/v1/devices/${body.error.device_id}/approve`, {}, headers);
+    assert.ok([200, 409].includes(approved.status), `اعتماد الجهاز: ${approved.status}`);
+  }
+});

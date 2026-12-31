@@ -552,3 +552,76 @@ test("عامل إرسال قديم بعد إعادة الحجز ما بيغيّ�
   assert.equal(afterOld.status, "sent", `العامل القديم غيّر الحالة: ${JSON.stringify(afterOld)}`);
   assert.equal(afterOld.sending_lease, afterNew.sending_lease, `العامل القديم غيّر ملكية الحجز: ${JSON.stringify(afterOld)}`);
 });
+
+test("مراجعة P1-١٣: توكن الجهاز المحظور ما بيستقبلش، والحساب المعطّل ما بيتبعتش له", async () => {
+  const headers = await opsSession();
+  const employee = await makeEmployee(headers, 91);
+  const user = await makeEmployeeUser(headers, employee.id, "91");
+
+  // جهازين لنفس المستخدم + توكن لكل جهاز. الجلسة واحدة نشطة لكل حساب، فبناخد
+  // توكن كل جهاز في وقته: نسجل توكن الجهاز الأول، وبعدين ندخل من التاني ونسجل توكنه.
+  const tokenA = `fcm-${RUN}-a-abcdefghijklmnopqrstuvwxyz0123456`;
+  const tokenB = `fcm-${RUN}-b-abcdefghijklmnopqrstuvwxyz0123456`;
+  assert.equal((await post("/v1/me/push-tokens", { token: tokenA }, { authorization: `Bearer ${user.token}` })).status, 201);
+  const second = await post("/v1/auth/login", {
+    mobile: `0100009${RUN}91`, password: PASSWORD, device_fingerprint: `device-p8-${RUN}-91-0002`,
+  });
+  assert.equal(second.status, 200, `دخول الجهاز التاني فشل: ${second.status}`);
+  const secondToken = (await second.json()).token;
+  assert.equal((await post("/v1/me/push-tokens", { token: tokenB }, { authorization: `Bearer ${secondToken}` })).status, 201);
+
+  // كل توكن اتقيد بجهازه، والجهازين مختلفين.
+  const devices = rows(sql(
+    `SELECT token, device_id FROM push_tokens WHERE token IN ('${tokenA}', '${tokenB}') ORDER BY token`,
+  ));
+  assert.equal(devices.length, 2, `توكنين: ${JSON.stringify(devices)}`);
+  assert.ok(devices[0].device_id && devices[1].device_id, `التوكن مقيد بجهاز: ${JSON.stringify(devices)}`);
+  assert.notEqual(devices[0].device_id, devices[1].device_id, "كل توكن على جهاز مختلف");
+
+  // حظر جهاز A ⇒ توكنه بيتوقف، وتوكن B بيفضل شغال.
+  const deviceA = devices[0].device_id;
+  const blocked = await post(`/v1/devices/${deviceA}/block`, {}, headers);
+  assert.ok([200, 201].includes(blocked.status), `حظر الجهاز: ${blocked.status} ${await blocked.clone().text()}`);
+  const afterBlock = rows(sql(`SELECT token, active FROM push_tokens WHERE token IN ('${tokenA}', '${tokenB}') ORDER BY token`));
+  const activeOf = (token) => Number(afterBlock.find((row) => row.token === token)?.active ?? -1);
+  assert.equal(activeOf(tokenA), 0, `توكن الجهاز المحظور: ${JSON.stringify(afterBlock)}`);
+  assert.equal(activeOf(tokenB), 1, `توكن الجهاز التاني لسه شغال: ${JSON.stringify(afterBlock)}`);
+
+  // إشعار بعد الحظر ⇒ sent (بيوصل للجهاز المعتمد).
+  const noteId = `note-${RUN}-13a`;
+  sql(`INSERT INTO notifications (id, user_id, kind, title_ar, body_ar, data_json, status, dedupe_key)
+       VALUES ('${noteId}', '${user.id}', 'checkin_reminder', 'اختبار', 'اختبار', '{}', 'queued', 'dedupe-${RUN}-13a')`);
+  await runJobs();
+  assert.equal(
+    rows(sql(`SELECT status FROM notifications WHERE id = '${noteId}'`))[0].status,
+    "sent",
+    "الإشعار بيوصل للجهاز المعتمد",
+  );
+
+  // توكن قديم بلا جهاز (من قبل الترحيل): لسه بيشتغل لو الحساب نشط وفيه جهاز معتمد.
+  const legacy = `fcm-${RUN}-legacy-abcdefghijklmnopqrstuvwxyz01`;
+  sql(`INSERT INTO push_tokens (id, user_id, token, platform, active, device_id)
+       VALUES ('legacy-${RUN}', '${user.id}', '${legacy}', 'android', 1, NULL)`);
+  const legacyNote = `note-${RUN}-13b`;
+  sql(`INSERT INTO notifications (id, user_id, kind, title_ar, body_ar, data_json, status, dedupe_key)
+       VALUES ('${legacyNote}', '${user.id}', 'checkin_reminder', 'اختبار', 'اختبار', '{}', 'queued', 'dedupe-${RUN}-13b')`);
+  await runJobs();
+  assert.equal(
+    rows(sql(`SELECT status FROM notifications WHERE id = '${legacyNote}'`))[0].status,
+    "sent",
+    "التوكن القديم لسه بيشتغل",
+  );
+
+  // الحساب معطّل ⇒ مفيش إرسال لأي توكن، مهما كان الجهاز معتمد.
+  sql(`UPDATE users SET status = 'disabled' WHERE id = '${user.id}'`);
+  const offNote = `note-${RUN}-13c`;
+  sql(`INSERT INTO notifications (id, user_id, kind, title_ar, body_ar, data_json, status, dedupe_key)
+       VALUES ('${offNote}', '${user.id}', 'checkin_reminder', 'اختبار', 'اختبار', '{}', 'queued', 'dedupe-${RUN}-13c')`);
+  await runJobs();
+  assert.equal(
+    rows(sql(`SELECT status FROM notifications WHERE id = '${offNote}'`))[0].status,
+    "no_device",
+    "الحساب المعطّل ما بيتبعتش له",
+  );
+  sql(`UPDATE users SET status = 'active' WHERE id = '${user.id}'`);
+});

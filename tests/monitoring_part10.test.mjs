@@ -571,6 +571,104 @@ test("أسماء rowid محجوبة كلها + مفتاح NULL + اقتباس ف
   }
 });
 
+test("النسخة مش لقطة متسقة: صف اتغير أثناء التصدير ⇒ done مش verified", async () => {
+  sql("CREATE TABLE IF NOT EXISTS _test_barrier (key TEXT NOT NULL, tag TEXT PRIMARY KEY, at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))");
+  const barrier = `consistency-${RUN}-${Date.now()}`;
+  const headers = {
+    "x-migrate-token": MIGRATE,
+    "x-fault": "backup_verify_pause",
+    "x-barrier": barrier,
+    "x-barrier-tag": `c-${barrier}`,
+    "x-barrier-count": "1",
+    "x-barrier-go": "1",
+  };
+  const labelBefore = JSON.parse(
+    sql(`SELECT label_ar FROM settings WHERE key = 'payroll.month_days'`),
+  )[0].results[0].label_ar;
+
+  const pending = post("/v1/admin/backup-run?force=1", {}, headers);
+  let paused = 0;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    paused = one(sql(`SELECT count(*) AS c FROM _test_barrier WHERE key = '${barrier}'`));
+    if (paused > 0) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.equal(paused, 1, "التشغيل وقف قبل التحقق");
+
+  // تعديل صف **من غير** ما عدد الصفوف يتغير: ده اللي مقارنة الأعداد لوحدها مش هتمسكه.
+  sql(`UPDATE settings SET label_ar = label_ar || '!' WHERE key = 'payroll.month_days'`);
+
+  sql(`INSERT OR IGNORE INTO _test_barrier (key, tag) VALUES ('${barrier}', 'go:${barrier}')`);
+  const response = await pending;
+  assert.equal(response.status, 200, `التشغيل رجع: ${response.status} ${await response.clone().text()}`);
+  const body = await response.json();
+  assert.equal(body.verified, false, "النسخة مش متسقة ⇒ مش verified");
+  assert.equal(body.status, "done", `الحالة: ${body.status}`);
+
+  const row = JSON.parse(
+    sql(`SELECT status, note FROM backup_runs WHERE id = (SELECT id FROM backup_runs ORDER BY at DESC, id DESC LIMIT 1)`),
+  )[0].results[0];
+  assert.equal(row.status, "done", `صف التشغيل: ${JSON.stringify(row)}`);
+  assert.match(row.note ?? "", /متسقة|اتغيرت/, `السبب مكتوب: ${JSON.stringify(row)}`);
+
+  // نرجّع القيمة زي ما كانت.
+  sql(`UPDATE settings SET label_ar = '${labelBefore.replace(/'/g, "''")}' WHERE key = 'payroll.month_days'`);
+});
+
+test("جدول بلا مفتاح وأسماء rowid محجوبة: ترتيب حتمي — مفيش صف بيتكرر ولا بيتفقد", async () => {
+  // جدول من غير PRIMARY KEY، وكل أسماء الـrowid محجوبة بأعمدة حقيقية ⇒ مسار LIMIT/OFFSET.
+  // فيه NULLs متكررة وقيم مكررة على حدود الصفحة (٣ صفوف للصفحة).
+  sql("CREATE TABLE IF NOT EXISTS hotfix_nopk (rowid TEXT, _rowid_ TEXT, oid TEXT, a TEXT, b TEXT)");
+  sql("DELETE FROM hotfix_nopk");
+  const rows = [
+    [null, null, null, "x", "1"],
+    [null, null, null, "x", "2"],
+    [null, null, null, "x", "3"],
+    [null, null, null, "x", "4"],
+    ["r", "u", "o", null, null],
+    ["r", "u", "o", null, null],
+    ["r", "u", "o", "y", "5"],
+    ["r", "u", "o", "y", "6"],
+  ];
+  for (const [r, u, o, a, b] of rows) {
+    const text = (value) => (value === null ? "NULL" : `'${value}'`);
+    sql(`INSERT INTO hotfix_nopk (rowid, _rowid_, oid, a, b) VALUES (${text(r)}, ${text(u)}, ${text(o)}, ${text(a)}, ${text(b)})`);
+  }
+  const total = one(sql("SELECT count(*) AS c FROM hotfix_nopk"));
+  assert.equal(total, 8, `صفوف الجدول: ${total}`);
+
+  const run = await post("/v1/admin/backup-run?force=1", {}, { "x-migrate-token": MIGRATE });
+  assert.equal(run.status, 200, `النسخة فشلت: ${run.status} ${await run.clone().text()}`);
+  const body = await run.json();
+  assert.equal(body.verified, true, `التحقق لازم يعدّي: ${JSON.stringify(body)}`);
+
+  const runRow = sql(`SELECT id FROM backup_runs WHERE id = (SELECT id FROM backup_runs ORDER BY at DESC, id DESC LIMIT 1)`);
+  const runId = JSON.parse(runRow)[0].results[0].id;
+  const manifest = JSON.parse(
+    JSON.parse(sql(`SELECT body FROM _test_backup_objects WHERE key = 'backup/${body.day}/run-${runId}/manifest.json'`))[0].results[0].body,
+  );
+  const table = manifest.tables.find((entry) => entry.name === "hotfix_nopk");
+  assert.ok(table, "الجدول جوه الـmanifest");
+  assert.equal(table.rows, 8, `كل الصفوف اتصدّرت: ${table.rows}`);
+  assert.ok(table.chunks.length >= 3, `الجدول اتقسم على أكتر من صفحة: ${table.chunks.length}`);
+
+  // كل صف مرة واحدة بالظبط: نجمع الصفوف من الـchunks ونقارنها بالجدول.
+  const exported = [];
+  for (const chunk of table.chunks) {
+    const text = JSON.parse(sql(`SELECT body FROM _test_backup_objects WHERE key = '${chunk.key}'`))[0].results[0].body;
+    for (const line of text.split("\n")) {
+      if (line.trim()) exported.push(JSON.parse(line));
+    }
+  }
+  assert.equal(exported.length, 8, `عدد الصفوف المستخرجة: ${exported.length}`);
+  const signature = (row) => [row.rowid, row._rowid_, row.oid, row.a, row.b].map((v) => (v === null ? "∅" : v)).join("|");
+  const expected = rows.map(([r, u, o, a, b]) => signature({ rowid: r, _rowid_: u, oid: o, a, b })).sort();
+  const actual = exported.map(signature).sort();
+  assert.deepEqual(actual, expected, `الصفوف المستخرجة مختلفة: ${JSON.stringify(actual)}`);
+
+  sql("DROP TABLE IF EXISTS hotfix_nopk");
+});
+
 test("التحقق بيكشف ملف ناقص: التشغيل يتسجل done مش verified", async () => {
   sql("CREATE TABLE IF NOT EXISTS _test_barrier (key TEXT NOT NULL, tag TEXT PRIMARY KEY, at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))");
   const barrier = `backupv-${RUN}-${Date.now()}`;

@@ -251,7 +251,69 @@ async fn reserve_attempt(
         .results::<AttemptRow>()
         .map_err(|_| ApiError::Internal("failed to read reserved attempt"))?;
     Ok(rows.into_iter().next().map(|row| row.id))
-}/// بينفّذ مجموعة statements في batch واحد (ذري).
+}/// طلب اعتماد جهاز معلّق: إشعار لمدير التشغيل + سطر تدقيق، مرة واحدة لكل جهاز.
+/// (مفتاح منع التكرار على الجهاز، فإعادة المحاولة ما بتعملش صفوف زيادة.)
+async fn notify_device_pending(
+    db: &worker::D1Database,
+    user_id: &str,
+    device_id: &str,
+    fingerprint: &str,
+    device_name: Option<&str>,
+    platform: Option<&str>,
+) -> Result<(), ApiError> {
+    let notification_id = session::uuid_like()?;
+    let now = session::now_iso();
+    let short_user = &user_id[..8.min(user_id.len())];
+    run_batch_n(
+        db,
+        vec![
+            (
+                "INSERT INTO notifications (id, user_id, kind, title_ar, body_ar, data_json, dedupe_key)
+                 SELECT ?5, u.id, 'device_new_login',
+                        'طلب اعتماد جهاز جديد',
+                        'الموظف ' || ?3 || ' بيحاول يدخل من جهاز جديد الساعة ' || ?4,
+                        ?6,
+                        'device_approval:' || ?2
+                   FROM users u JOIN roles r ON r.id = u.role_id
+                  WHERE r.code = 'ops'
+                    AND NOT EXISTS (SELECT 1 FROM notifications WHERE dedupe_key = 'device_approval:' || ?2)
+                  ORDER BY u.created_at ASC, u.id ASC
+                  LIMIT 1",
+                vec![
+                    wasm_bindgen::JsValue::from_str(user_id),
+                    wasm_bindgen::JsValue::from_str(device_id),
+                    wasm_bindgen::JsValue::from_str(short_user),
+                    wasm_bindgen::JsValue::from_str(&now),
+                    wasm_bindgen::JsValue::from_str(&notification_id),
+                    wasm_bindgen::JsValue::from_str(
+                        &serde_json::json!({
+                            "device_id": device_id,
+                            "name": device_name.unwrap_or(""),
+                            "platform": platform.unwrap_or("android"),
+                            "fingerprint_len": fingerprint.len(),
+                        })
+                        .to_string(),
+                    ),
+                ],
+            ),
+            (
+                "INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, old_value, new_value)
+                 SELECT ?1, 'device.approval_requested', 'device', ?2, 'approved:0', 'approved:0'
+                  WHERE NOT EXISTS (SELECT 1 FROM audit_log
+                                     WHERE action = 'device.approval_requested' AND entity_id = ?2)",
+                vec![
+                    wasm_bindgen::JsValue::from_str(user_id),
+                    wasm_bindgen::JsValue::from_str(device_id),
+                ],
+            ),
+        ],
+    )
+    .await
+    .map_err(|_| ApiError::Internal("device approval notification failed"))?;
+    Ok(())
+}
+
+/// بينفّذ مجموعة statements في batch واحد (ذري).
 pub(crate) async fn run_batch_n(
     db: &worker::D1Database,
     statements: Vec<(&str, Vec<wasm_bindgen::JsValue>)>,
@@ -740,13 +802,30 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
     // معاملة واحدة: إنشاء الجلسة (والتريجر بيلغي القديمة جوه نفس الجملة)، آخر
     // دخول، نجاح المحاولة، تدقيق الدخول، تدقيق دخول الجهاز، وإشعار الجهاز الجديد.
     // التوكن ما بيترجعش غير لما كل الكتابات تنجح.
+    // في الإنتاج: الاعتماد التلقائي لأول جهاز بس، والقرار جوه جملة الإدخال.
+    // بره الإنتاج: الجهاز بيتعتمد على طول (سياسة التطوير، والاختبارات بتعتمد عليها).
+    let device_insert_sql: &'static str = if cfg.environment == "production" {
+        "INSERT INTO devices (id, user_id, fingerprint, name, platform, approved, status, first_seen_at, last_seen_at)
+         SELECT ?1, ?2, ?3, ?4, ?5,
+                CASE WHEN EXISTS (SELECT 1 FROM devices WHERE user_id = ?2) THEN 0 ELSE 1 END,
+                CASE WHEN EXISTS (SELECT 1 FROM devices WHERE user_id = ?2) THEN 'pending' ELSE 'approved' END,
+                ?6, ?6
+         ON CONFLICT(user_id, fingerprint) DO UPDATE SET last_seen_at = ?6"
+    } else {
+        "INSERT INTO devices (id, user_id, fingerprint, name, platform, approved, status, first_seen_at, last_seen_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, 1, 'approved', ?6, ?6)
+         ON CONFLICT(user_id, fingerprint) DO UPDATE SET last_seen_at = ?6"
+    };
+
     let mut login_statements: Vec<(&str, Vec<wasm_bindgen::JsValue>)> = vec![
         (
             // إدخال/تحديث الجهاز جوه نفس المعاملة: لو أي كتابة بعدها فشلت، صف
             // الجهاز بيرجع معاها (مفيش جهاز يتيم من محاولة دخول فاشلة).
-            "INSERT INTO devices (id, user_id, fingerprint, name, platform, approved, status, first_seen_at, last_seen_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, 1, 'approved', ?6, ?6)
-             ON CONFLICT(user_id, fingerprint) DO UPDATE SET last_seen_at = ?6",
+            //
+            // في الإنتاج قرار «أول جهاز» بيتحسم **جوه الجملة** (CASE WHEN NOT EXISTS)
+            // مش من قراءة سابقة: طلبان متزامنان لحساب جديد ما ياخدوش اعتماد تلقائي
+            // الاتنين. والجلسة بعدها مش بتتعمل إلا لو الجهاز معتمد.
+            device_insert_sql,
             vec![
                 wasm_bindgen::JsValue::from_str(&device_id),
                 wasm_bindgen::JsValue::from_str(&user.id),
@@ -758,7 +837,8 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
         ),
         (
             "INSERT INTO sessions (id, user_id, token_hash, device_id, expires_at, ip, user_agent)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL)",
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, NULL
+              WHERE (SELECT approved FROM devices WHERE id = ?4) = 1",
             vec![
                 wasm_bindgen::JsValue::from_str(&session_id),
                 wasm_bindgen::JsValue::from_str(&user.id),
@@ -856,6 +936,30 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
     let attempt_rows = changes.get(3).copied().unwrap_or(0);
     let audit_rows = changes.get(4).copied().unwrap_or(0);
     let device_audit_rows = changes.get(5).copied().unwrap_or(0);
+    // الجلسة ما اتعملتش = الجهاز الجديد خسر سباق «أول جهاز» وبقى معلّق.
+    // مفيش توكن بيطلع، وبنبعت طلب الاعتماد لمدير التشغيل.
+    if session_rows == 0 {
+        notify_device_pending(
+            &db,
+            &user.id,
+            &device_id,
+            &body.device_fingerprint,
+            body.device_name.as_deref(),
+            body.platform.as_deref(),
+        )
+            .await?;
+        return http::json(
+            &serde_json::json!({
+                "error": {
+                    "code": "device_needs_approval",
+                    "message": "الجهاز الجديد محتاج موافقة مدير التشغيل قبل الدخول",
+                    "device_id": device_id,
+                }
+            }),
+            403,
+        );
+    }
+
     // إدخال الجلسة ممكن يرجّع أكتر من 1 لأن التريجر بيلغي الجلسة القديمة جوه نفس
     // الجملة، فالمهم إنه مس صف واحد على الأقل.
     if device_rows < 1
@@ -2107,6 +2211,18 @@ pub async fn block_device(req: Request, env: &Env, cfg: &Config, device_id: &str
                 "UPDATE sessions SET revoked_at = ?1, revoked_reason = 'device_blocked'
                  WHERE device_id = ?2 AND revoked_at IS NULL
                    AND EXISTS (SELECT 1 FROM devices WHERE id = ?2 AND blocked_op_id = ?3)",
+                vec![
+                    wasm_bindgen::JsValue::from_str(&now),
+                    wasm_bindgen::JsValue::from_str(device_id),
+                    wasm_bindgen::JsValue::from_str(&op_id),
+                ],
+            ),
+            (
+                // حظر الجهاز بيوقف توكنات إشعاراته كمان، مش جلسته بس (بند ١٣).
+                "UPDATE push_tokens SET active = 0
+                 WHERE device_id = ?2
+                   AND EXISTS (SELECT 1 FROM devices
+                                WHERE id = ?2 AND blocked = 1 AND blocked_op_id = ?3)",
                 vec![
                     wasm_bindgen::JsValue::from_str(&now),
                     wasm_bindgen::JsValue::from_str(device_id),

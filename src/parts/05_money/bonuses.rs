@@ -93,9 +93,12 @@ pub async fn create(mut req: Request, env: &Env) -> Result<Response, ApiError> {
     let reference = reference("BON")?;
     let mut statements: Vec<Statement> = vec![
         (
+            // بند ١٠: شرط «الشهر مفتوح» جوه جملة الإدخال نفسها، مش قراءة منفصلة قبلها.
             "INSERT INTO bonuses (id, employee_id, amount_piasters, work_date, reason, status,
                                   created_by_user_id, reference)
-             VALUES (?1, ?2, ?3, ?4, ?5, 'active', ?6, ?7)",
+             SELECT ?1, ?2, ?3, ?4, ?5, 'active', ?6, ?7
+              WHERE NOT EXISTS (SELECT 1 FROM payroll_months m
+                                 WHERE m.month = substr(?4, 1, 7) AND m.status <> 'open')",
             vec![
                 text(&id),
                 text(&body.employee_id),
@@ -105,6 +108,10 @@ pub async fn create(mut req: Request, env: &Env) -> Result<Response, ApiError> {
                 text(&actor.id),
                 text(&reference),
             ],
+        ),
+        (
+            "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+            Vec::new(),
         ),
         step_statement("bonus", &id, "requested", "open", Some(&actor), None)?,
         step_statement("bonus", &id, "approved", "approved", Some(&actor), None)?,

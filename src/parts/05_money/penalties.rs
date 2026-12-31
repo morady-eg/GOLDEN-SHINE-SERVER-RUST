@@ -336,6 +336,8 @@ pub async fn sign(mut req: Request, env: &Env) -> Result<Response, ApiError> {
              SELECT ?1, ?2, ?3, ?4, ?5, ?6, 'active', ?7, ?8, ?9
               WHERE (SELECT count(*) FROM penalties
                       WHERE employee_id = ?2 AND catalog_id = ?3 AND work_date = ?5) < ?10
+                AND NOT EXISTS (SELECT 1 FROM payroll_months m
+                                 WHERE m.month = substr(?5, 1, 7) AND m.status <> 'open')
                 AND ",
             crate::cap_sql!(11)
         ),

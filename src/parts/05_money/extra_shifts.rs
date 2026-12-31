@@ -175,9 +175,11 @@ pub async fn create(mut req: Request, env: &Env) -> Result<Response, ApiError> {
     let mut statements: Vec<Statement> = vec![(
         "INSERT INTO extra_shifts (id, employee_id, site_id, work_date, price_piasters, status,
                                    created_by_user_id, reference, approved_by_user_id, approved_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
-                 CASE WHEN ?6 = 'approved' THEN ?7 END,
-                 CASE WHEN ?6 = 'approved' THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') END)",
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
+                CASE WHEN ?6 = 'approved' THEN ?7 END,
+                CASE WHEN ?6 = 'approved' THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') END
+          WHERE NOT EXISTS (SELECT 1 FROM payroll_months m
+                             WHERE m.month = substr(?4, 1, 7) AND m.status <> 'open')",
         vec![
             text(&id),
             text(&body.employee_id),
@@ -189,6 +191,10 @@ pub async fn create(mut req: Request, env: &Env) -> Result<Response, ApiError> {
             text(&reference),
         ],
     )];
+    statements.push((
+        "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+        Vec::new(),
+    ));
     statements.push(step_statement("extra_shift", &id, "requested", "open", Some(&actor), None)?);
     if final_now {
         statements.push(step_statement("extra_shift", &id, "approved", "approved", Some(&actor), None)?);

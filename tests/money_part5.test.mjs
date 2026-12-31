@@ -882,3 +882,43 @@ test("بند ٦٤: إلغاء حركة مالية بالاعتراض بسبب م
   assert.match(audit.new_value, /"status":"cancelled"/, "القيمة بعد الإلغاء");
   assert.match(audit.old_value, /"amount_piasters":500000/, "المبلغ قبل الإلغاء");
 });
+
+test("بند ١٠: حركة مالية ما بتتسجلش لو الشهر اتقفل بين الفحص والكتابة", async () => {
+  await opsSession();
+  const worker = await makeEmployee(291);
+  await setSalary(worker.employee.id, 600000);
+  const emp = { authorization: `Bearer ${worker.token}` };
+  const day = today();
+  const month = day.slice(0, 7);
+  sql("CREATE TABLE IF NOT EXISTS _test_barrier (key TEXT NOT NULL, tag TEXT PRIMARY KEY, at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))");
+  const barrier = `m10-${RUN}-${Date.now()}`;
+
+  // الطلب بيقف عند الحاجز **بعد** الفحص المسبق (ensure_month_open) و**قبل** جملة الكتابة.
+  const pending = post("/v1/expenses", { amount_piasters: 5000 }, {
+    ...emp,
+    "x-fault": "cap_pause",
+    "x-barrier": barrier,
+    "x-barrier-tag": `m10-${barrier}`,
+    "x-barrier-count": "1",
+    "x-barrier-go": "1",
+  });
+  let paused = 0;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    paused = Number((sql(`SELECT count(*) AS c FROM _test_barrier WHERE key = '${barrier}'`).match(/"c":\s*(\d+)/) || [])[1] ?? 0);
+    if (paused > 0) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.equal(paused, 1, "الطلب وقف عند الحاجز قبل الكتابة (الحاجز مش شغال؟)");
+
+  // نقفل الشهر بعد الفحص وقبل الكتابة، وبعدين نسمح للطلب يكمل.
+  sql(`INSERT OR REPLACE INTO payroll_months (month, status) VALUES ('${month}', 'locked')`);
+  sql(`INSERT OR IGNORE INTO _test_barrier (key, tag) VALUES ('${barrier}', 'go:${barrier}')`);
+
+  const response = await pending;
+  const body = await response.json();
+  assert.equal(response.status, 409, `حركة في شهر مقفول لازم ٤٠٩: ${response.status} ${JSON.stringify(body)}`);
+  const rows = sql(`SELECT count(*) AS c FROM expenses WHERE employee_id = '${worker.employee.id}'`);
+  assert.match(rows, /"c":\s*0/, `مفيش صف اتسجل في الشهر المقفول: ${rows}`);
+
+  sql(`DELETE FROM payroll_months WHERE month = '${month}'`);
+});

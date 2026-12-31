@@ -145,6 +145,8 @@ pub async fn create(mut req: Request, env: &Env) -> Result<Response, ApiError> {
               WHERE (SELECT count(*) FROM expenses
                       WHERE employee_id = ?2 AND work_date = ?4
                         AND status IN ('pending','first_approved','approved')) < ?7
+                AND NOT EXISTS (SELECT 1 FROM payroll_months m
+                                 WHERE m.month = substr(?4, 1, 7) AND m.status <> 'open')
                 AND ",
             crate::cap_sql!(8)
         ),

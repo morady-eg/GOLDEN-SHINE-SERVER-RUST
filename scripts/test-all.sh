@@ -639,13 +639,15 @@ wait_health "$PROD_PORT" 60 /tmp/server-prod.log || { note "سيرفر الإن�
 assert_empty_db "$PROD_PORT" wrangler.prod.toml || { note "قاعدة الإنتاج مش فاضية — وقفت"; exit 1; }
 PROD_BASE_URL="http://127.0.0.1:$PROD_PORT" run_suite "إنتاج" tests/fault_production.test.mjs || true
 
-# جهاز pending واحد اتعمد مرتين في نفس اللحظة: لازم سطر تدقيق واحد بس لصاحب الاختبار
-# (اختبارات تانية في نفس المرحلة بتعتمد أجهزة لحساباتها، فالفيلتر على حساب الاختبار الأصلي).
+# جهاز pending واحد اتعمد مرتين في نفس اللحظة: لازم سطر تدقيق واحد بس.
+# المجموع في المرحلة = 1 (اختبار «الجهاز الجديد محتاج موافقة») + 5 (جولات اختبار
+# سباق أول جهاز، كل جولة على حساب جديد بتعتمد جهاز واحد). الرقم ثابت لأن القاعدة
+# بتتمسح قبل المرحلة. الموبايل مش قابل للفلترة (مشفّر)، فبنعدّ الكل.
 prodapproved=$(npx wrangler d1 execute golden-shine-hr-production --local -c wrangler.prod.toml --json \
-  --command "SELECT count(*) AS c FROM audit_log a JOIN devices d ON d.id = a.entity_id JOIN users u ON u.id = d.user_id WHERE a.action = 'device.approved' AND u.mobile = '01000000202'" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
-note "سطور تدقيق الاعتماد في قاعدة الإنتاج: ${prodapproved:-?} (المطلوب 1)"
-[ "${prodapproved:-0}" = "1" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
-- عدد سطور تدقيق الاعتماد في الإنتاج مش 1"; }
+  --command "SELECT count(*) AS c FROM audit_log WHERE action = 'device.approved'" 2>/dev/null | grep -oE '"c": ?[0-9]+' | grep -oE '[0-9]+' | head -1)
+note "سطور تدقيق الاعتماد في قاعدة الإنتاج: ${prodapproved:-?} (المطلوب 6 = 1 + 5 جولات)"
+[ "${prodapproved:-0}" = "6" ] || { FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- عدد سطور تدقيق الاعتماد في الإنتاج مش 6"; }
 kill_all; wait_gone || true
 
 say "٧) التحقق قبل كتابة التقرير: شجرة نضيفة و main مطابق للريموت"

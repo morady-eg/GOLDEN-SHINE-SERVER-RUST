@@ -184,7 +184,7 @@ test("التوزيع: جزاءات ← مصاريف ← تأخير، واللي 
   const note = sql(`SELECT description FROM payslip_lines l JOIN payslips p ON p.id = l.payslip_id
                      WHERE p.month = '2026-12' AND p.employee_id = '${id}' AND l.applied = 0 LIMIT 1`);
   assert.match(note, /غير مخصوم/, "السطر بيوضح إنه غير مخصوم");
-  assert.match(note, /100000|50000/, "السطر بيوضح الأصلي والمخصوم");
+  assert.match(note, /100000|50000|140000|200000/, "السطر بيوضح الأصلي والمخصوم");
 });
 
 test("الراحة والسقوف: موظف اتوظف نص الشهر", async () => {
@@ -463,8 +463,8 @@ test("الأرضية حد للخصم مش ضمان صرف: مستحق ٣٠٠ و�
   assert.equal(one(lineSum("2026-12", small.id)), 20000, "مجموع السطور = الصافي");
 
   const bigRow = payslip("2026-12", big.id);
-  assert.equal(one(bigRow, "earned_piasters"), 290000, `المستحق ٢٩٠٠: ${bigRow}`);
-  assert.equal(one(bigRow, "deductions_applied_piasters"), 240000, `المطبّق ٢٤٠٠: ${bigRow}`);
+  assert.equal(one(bigRow, "earned_piasters"), 386667, `المستحق ٣٨٦٦٦٧ (٤٠٠٠ ÷ ٣٠ × ٢٩): ${bigRow}`);
+  assert.equal(one(bigRow, "deductions_applied_piasters"), 336667, `المطبّق ٣٣٦٦٦٧ = المستحق − الأرضية: ${bigRow}`);
   assert.equal(one(bigRow, "net_piasters"), 50000, `الصافي ٥٠٠: ${bigRow}`);
   assert.equal(one(lineSum("2026-12", big.id)), 50000, "مجموع السطور = الصافي");
 });

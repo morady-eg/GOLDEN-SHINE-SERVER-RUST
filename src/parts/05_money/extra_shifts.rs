@@ -528,8 +528,11 @@ pub async fn set_price(mut req: Request, env: &Env, id: &str) -> Result<Response
             vec![number(body.price_piasters), text(&actor.id), text(id), text(&row.work_date)],
         ),
         (
-            "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
-            Vec::new(),
+            // حارس التعارض: audit_log.action وentity_type مش بيقبلوا NULL، فالسطر لازم
+            // يحمل قيمهم — غير كده الصف اللي بيتكتب عند 0 تغيير بيرمي 500 بدل 409.
+            "INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id)
+             SELECT NULL, 'extra_shift.price_conflict', 'extra_shift', ?1 WHERE changes() = 0",
+            vec![text(id)],
         ),
         audit(
             &actor,
@@ -540,9 +543,13 @@ pub async fn set_price(mut req: Request, env: &Env, id: &str) -> Result<Response
             &format!("price:{}", body.price_piasters),
         ),
     ];
-    run_batch_n(&db, statements)
+    let changed = run_batch_n(&db, statements)
         .await
         .map_err(|_| ApiError::Internal("failed to update price"))?;
+    // 0 صف متأثر معناها الشهر اتقفل بعد الفحص المسبق ⇒ 409، مش نجاح كاذب.
+    if changed.first().copied().unwrap_or(0) == 0 {
+        return Err(ApiError::Conflict("الشهر مقفول — تعديل السعر ممنوع"));
+    }
 
     http::json(
         &serde_json::json!({ "id": id, "price_piasters": body.price_piasters, "status": row.status }),

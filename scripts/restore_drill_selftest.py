@@ -17,6 +17,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__))))
+import restore_drill  # noqa: E402
 from restore_drill import normalize_sql, structure  # noqa: E402
 
 WORK = "/tmp/drill/selftest"
@@ -141,20 +142,57 @@ def run_case(label, migrations, expect, totals=None, flagged=(), clean=()):
 
 
 
+def weak_normalize(text):
+    """نسخة **بدون** حماية `[..]` — بتعرف `'` و`"` وbacktick بس.
+
+    دي نسخة قديمة من نفس الدالة، موجودة هنا عشان نثبت إن اختبار الأقواس المربعة بيفشل من غير
+    الإصلاح. الأصل في `restore_drill.py` ما بيتلمسش.
+    """
+    out = []
+    quote = None
+    pending_space = False
+    for character in text:
+        if quote:
+            out.append(character)
+            if character == quote:
+                quote = None
+            continue
+        if character in ("'", '"', "`"):
+            if pending_space and out:
+                out.append(" ")
+            pending_space = False
+            quote = character
+            out.append(character)
+            continue
+        if character.isspace():
+            pending_space = True
+            continue
+        if pending_space and out:
+            out.append(" ")
+        pending_space = False
+        out.append(character.lower())
+    return "".join(out).strip()
+
+
 def bracket_case():
     """`[...]` مقتبس أسماء في SQLite، والمسافة جوّاه جزء من الاسم.
 
-    مفيش ترحيل في الريبو بيستخدم الأقواس المربعة، فالحالة نظرية — بس لازم تتقفل: التطبيع مايصغّرش
-    المسافات جوّه `[...]`، ودالة المقارنة الحقيقية (`structure`) تفرّق بين الفهرسـين.
+    مفيش ترحيل في الريبو بيستخدم الأقواس المربعة، فالحالة نظرية — بس لازم تتقفل.
 
-    الحالة بتتبني على قاعدتين مؤقتتين بنفس الجدول ونفس اسم الفهرس، والفرق الوحيد مسافة جوّه `[..]`،
-    وبتنادي `structure()` نفسها اللي التدريب بيقارن بيها.
+    الفرق محطوط في **شرط WHERE** مش في عمود الفهرس: الفهرس على نفس العمود `id`، فالـ
+    `PRAGMA index_xinfo` متطابق في الحالتين، والفرق الوحيد في نص `sqlite_master.sql`. كده
+    المقارنة مش بتنجح من `xinfo` لوحدها، والحكم بيبقى للتطبيع فعلًا.
+
+    وفيه إثبات عكسي: بنركّب نسخة بدون حماية `[..]` (`weak_normalize`) مكان الدالة الأصلية
+    مؤقتًا، ونتأكد إن الفرق بيختفي — يعني الاختبار بيفشل من غير الإصلاح.
     """
     ok = True
+    # الجدول فيه العمودين، والفهرس على `id` في الحالتين.
+    table = "CREATE TABLE t (id INTEGER PRIMARY KEY, [a  b] INTEGER, [a b] INTEGER);"
+    left = "CREATE INDEX idx_bracket ON t(id) WHERE [a  b] > 0"
+    right = "CREATE INDEX idx_bracket ON t(id) WHERE [a b] > 0"
+    spaced = "CREATE  INDEX  idx_bracket  ON  t(id)  WHERE  [a  b]  >  0"
 
-    left = "CREATE INDEX idx_bracket ON t([a  b]) WHERE id > 0"
-    right = "CREATE INDEX idx_bracket ON t([a b]) WHERE id > 0"
-    spaced = "CREATE  INDEX  idx_bracket  ON  t([a  b])  WHERE  id  >  0"
     differs = normalize_sql(left) != normalize_sql(right)
     same_outside = normalize_sql(left) == normalize_sql(spaced)
     print("%-42s %s" % ("تطبيع: مسافة جوّه [..] بتفرّق", "✅" if differs else "❌"))
@@ -163,17 +201,42 @@ def bracket_case():
 
     def build(index_sql):
         connection = sqlite3.connect(":memory:")
-        connection.executescript(
-            'CREATE TABLE t (id INTEGER PRIMARY KEY, [a  b] TEXT, [a b] TEXT);' + index_sql + ";"
-        )
+        connection.executescript(table + index_sql + ";")
         return connection
 
-    left_db, right_db = build(left), build(right)
-    structural_diff = structure(left_db, "t") != structure(right_db, "t")
-    left_db.close()
-    right_db.close()
-    print("%-42s %s" % ("بنية: فهرسان باختلاف مسافة جوّه [..]", "✅" if structural_diff else "❌"))
-    return ok and structural_diff
+    def compared():
+        left_db, right_db = build(left), build(right)
+        try:
+            same = structure(left_db, "t") == structure(right_db, "t")
+            # شرط أساسي: الـxinfo نفسه في الحالتين، فالفرق مصدره نص الـSQL بس.
+            xinfo = [
+                tuple(row)
+                for row in left_db.execute("PRAGMA index_xinfo('idx_bracket')")
+            ] == [
+                tuple(row)
+                for row in right_db.execute("PRAGMA index_xinfo('idx_bracket')")
+            ]
+            return same, xinfo
+        finally:
+            left_db.close()
+            right_db.close()
+
+    same_with_real, xinfo_identical = compared()
+    structural_diff = not same_with_real
+    print("%-42s %s" % ("xinfo متطابق (الفرق في نص SQL بس)", "✅" if xinfo_identical else "❌"))
+    print("%-42s %s" % ("بنية: مسافة جوّه [..] في WHERE بتفرّق", "✅" if structural_diff else "❌"))
+    ok = ok and xinfo_identical and structural_diff
+
+    # إثبات عكسي: من غير حماية `[..]` الفرق بيختفي ⇒ الاختبار كان هيفشل.
+    original = restore_drill.normalize_sql
+    try:
+        restore_drill.normalize_sql = weak_normalize
+        same_without_protection, _ = compared()
+    finally:
+        restore_drill.normalize_sql = original
+    reverse_ok = same_without_protection
+    print("%-42s %s" % ("عكسي: بدون حماية [..] الاختبار بيفشل", "✅" if reverse_ok else "❌"))
+    return ok and reverse_ok
 
 
 def main():

@@ -819,3 +819,46 @@ test("التحقق بيرفض manifest فيه مفتاح chunk مكرر", async 
   assert.equal(result.verified, false, "التحقق فشل: مفتاح مكرر");
   assert.equal(result.status, "done", `الحالة done: ${result.status}`);
 });
+
+test("بند ٦٦ (حكم المراجع): تغيير صف بعد ما مروره خلص في المرور الأول ⇒ done مش verified", async () => {
+  sql("CREATE TABLE IF NOT EXISTS _test_barrier (key TEXT NOT NULL, tag TEXT PRIMARY KEY, at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))");
+  const barrier = `finalpass-${RUN}-${Date.now()}`;
+  // الحاجز ده بعد ما **كل** الجداول اتمرت مرة، وقبل المرور النهائي.
+  const headers = {
+    "x-migrate-token": MIGRATE,
+    "x-fault": "backup_final_pass_pause",
+    "x-barrier": barrier,
+    "x-barrier-tag": `f-${barrier}`,
+    "x-barrier-count": "1",
+    "x-barrier-go": "1",
+  };
+  const labelBefore = JSON.parse(
+    sql(`SELECT label_ar FROM settings WHERE key = 'payroll.paid_days_cap'`),
+  )[0].results[0].label_ar;
+
+  const pending = post("/v1/admin/backup-run?force=1", {}, headers);
+  let paused = 0;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    paused = one(sql(`SELECT count(*) AS c FROM _test_barrier WHERE key = '${barrier}'`));
+    if (paused > 0) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.equal(paused, 1, "التشغيل وقف بعد المرور الأول وقبل المرور النهائي");
+
+  // تعديل صف من غير تغيير عدد الصفوف، بعد ما مرّ الجدول في المرور الأول.
+  sql(`UPDATE settings SET label_ar = label_ar || '~' WHERE key = 'payroll.paid_days_cap'`);
+  sql(`INSERT OR IGNORE INTO _test_barrier (key, tag) VALUES ('${barrier}', 'go:${barrier}')`);
+
+  const response = await pending;
+  assert.equal(response.status, 200, `التشغيل رجع: ${response.status} ${await response.clone().text()}`);
+  const body = await response.json();
+  assert.equal(body.verified, false, "المرور النهائي لازم يمسك التغيير ⇒ مش verified");
+  assert.equal(body.status, "done", `الحالة: ${body.status}`);
+  const row = JSON.parse(
+    sql(`SELECT status, note FROM backup_runs WHERE id = (SELECT id FROM backup_runs ORDER BY at DESC, id DESC LIMIT 1)`),
+  )[0].results[0];
+  assert.equal(row.status, "done", `صف التشغيل: ${JSON.stringify(row)}`);
+  assert.match(row.note ?? "", /متسقة|اتغيرت/, `السبب مكتوب: ${JSON.stringify(row)}`);
+
+  sql(`UPDATE settings SET label_ar = '${labelBefore.replace(/'/g, "''")}' WHERE key = 'payroll.paid_days_cap'`);
+});

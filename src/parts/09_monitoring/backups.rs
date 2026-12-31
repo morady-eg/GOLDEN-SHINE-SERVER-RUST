@@ -441,6 +441,26 @@ async fn push_chunk(
 }
 
 /// تصدير جدول: مسار `rowid` للجداول العادية، ومسار المفتاح الأساسي لـ`WITHOUT ROWID`.
+/// مرور اتساق كامل: بيعيد تصدير كل جدول (dry run) ويقارن بصمات الـchunks والأعداد
+/// باللي اتسجل في اللقطة. بيرجّع اسم أول جدول اتغيّر، أو `None` لو كل حاجة زي ما هي.
+/// بيتنادى مرتين متتاليتين قبل `verified` (بند ٦٦): المرور التاني بيكشف جدول اتغير
+/// بعد ما مروره في المرور الأول خلص، فالضمان مش على مستوى الجدول لوحده.
+async fn consistency_mismatch(
+    env: &Env,
+    storage: &Storage,
+    database: &worker::D1Database,
+    prefix: &str,
+    stats: &[TableStats],
+) -> Result<Option<String>, ApiError> {
+    for table in stats {
+        let again = export_table(env, storage, database, prefix, &table.name, true).await?;
+        if again.chunks != table.chunks || again.rows != table.rows {
+            return Ok(Some(table.name.clone()));
+        }
+    }
+    Ok(None)
+}
+
 async fn export_table(
     env: &Env,
     storage: &Storage,
@@ -1012,22 +1032,39 @@ pub async fn run(
     );
     // اتساق اللقطة: قراءة تانية لكل جدول بنفس التصفح، ومقارنة بصمات الـchunks.
     // أي صف اتغير (حتى لو العدد زي ما هو) بيغيّر البصمة ⇒ النسخة `done` مش `verified`.
-    let mut changed_table: Option<String> = None;
-    for table in &stats {
-        match export_table(env, &storage, &database, &prefix, &table.name, true).await {
-            Ok(again) => {
-                if again.chunks != table.chunks || again.rows != table.rows {
-                    changed_table = Some(table.name.clone());
-                    break;
-                }
-            }
+    let changed_table = match consistency_mismatch(env, &storage, &database, &prefix, &stats).await {
+        Ok(mismatch) => mismatch,
+        Err(error) => {
+            let note = format!("فشل إعادة قراءة الجداول للتحقق من الاتساق: {}", error.log_message());
+            finish(&database, &id, &id, "failed", None, 0, None, Some(&note)).await?;
+            return Err(error);
+        }
+    };
+    // حاجز اختبار بين المرورين: بيسمح للاختبار يغيّر صف (من غير تغيير العدد) بعد ما كل
+    // الجداول اتمرت مرة، ويتأكد إن المرور النهائي بيمسكه.
+    #[cfg(feature = "fault-injection")]
+    if let Some(request) = req {
+        let _ = crate::parts::security::routes::barrier(
+            request,
+            env,
+            &database,
+            "backup_final_pass_pause",
+        )
+        .await;
+    }
+    // مرور نهائي على **كل** الجداول بعد ما كلها اتمرت مرة: بيمسك الجدول اللي اتغير بعد
+    // ما دوره في المرور الأول خلص (بند ٦٦). أي فرق هنا ⇒ `done` مش `verified`.
+    let changed_table = match changed_table {
+        Some(name) => Some(name),
+        None => match consistency_mismatch(env, &storage, &database, &prefix, &stats).await {
+            Ok(mismatch) => mismatch,
             Err(error) => {
-                let note = format!("فشل إعادة قراءة {} للتحقق من الاتساق: {}", table.name, error.log_message());
+                let note = format!("فشل المرور النهائي للاتساق: {}", error.log_message());
                 finish(&database, &id, &id, "failed", None, 0, None, Some(&note)).await?;
                 return Err(error);
             }
-        }
-    }
+        },
+    };
     if let Some(name) = changed_table {
         let note = format!("البيانات اتغيرت أثناء التصدير ({name}) — النسخة مش لقطة متسقة");
         finish(

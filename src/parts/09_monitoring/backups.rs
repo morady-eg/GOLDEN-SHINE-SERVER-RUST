@@ -423,10 +423,23 @@ async fn export_table(
 ) -> Result<TableStats, ApiError> {
     let shape = table_shape(database, table).await?;
     if shape.without_rowid {
-        export_by_key(env, storage, database, prefix, table, &shape.primary_key).await
-    } else {
-        export_by_rowid(env, storage, database, prefix, table, &shape.columns).await
+        return export_by_key(env, storage, database, prefix, table, &shape.primary_key).await;
     }
+    match rowid_name(&shape.columns) {
+        Some(rid) => export_by_rowid(env, storage, database, prefix, table, &shape, rid).await,
+        // كل أسماء الـrowid محجوبة بأعمدة حقيقية: مفيش وصول للـrowid الداخلي بالاسم،
+        // فبنروح لمسار المفتاح الأساسي (وهو بيسقط على LIMIT/OFFSET لو مفيش مفتاح).
+        None => export_by_key(env, storage, database, prefix, table, &shape.primary_key).await,
+    }
+}
+
+/// اسم الوصول للـ`rowid` الداخلي: أي عمود حقيقي اسمه `rowid` أو `_rowid_` أو `oid`
+/// بيحجب الاسم المقابل، فبناخد أول اسم **مش محجوب**. لو التلاتة محجوبين مفيش وصول
+/// للـ`rowid` بالاسم، وبنرجع `None` عشان نروح لمسار المفتاح الأساسي.
+fn rowid_name(columns: &[String]) -> Option<&'static str> {
+    ["rowid", "_rowid_", "oid"]
+        .into_iter()
+        .find(|name| !columns.iter().any(|column| column.eq_ignore_ascii_case(name)))
 }
 
 /// اسم مؤشر `rowid` مش متعارض مع أي عمود حقيقي في الجدول.
@@ -444,36 +457,34 @@ async fn export_by_rowid(
     database: &worker::D1Database,
     prefix: &str,
     table: &str,
-    columns: &[String],
+    shape: &TableShape,
+    rid: &str,
 ) -> Result<TableStats, ApiError> {
     let mut stats = TableStats { name: table.to_string(), ..Default::default() };
     let per_chunk = chunk_rows(env);
-    let mut last_rowid: f64 = 0.0;
-    let mut previous_rowid: f64 = 0.0;
+    let safe_table = table.replace('"', "");
+    // اسم المؤشر في النتيجة: مش متعارض مع أي عمود حقيقي، وبيتشال من الصف قبل الكتابة.
+    let alias = cursor_alias(&shape.columns);
+    // المؤشر **عدد صحيح 64-bit** مش f64: الـrowid في SQLite عدد صحيح، وf64 بيفقد الدقة
+    // فوق 2^53 (وبيسقط صفوف). بنقراه كنص (`CAST … AS TEXT`) ونرجّعه عدد في الـSQL.
+    let mut cursor: Option<i64> = None;
     let mut chunk_index = 0;
-    // اسم مؤشر `rowid` لازم مايتعارضش مع أي عمود حقيقي في الجدول: لو الجدول فيه عمود
-    // اسمه `__cursor` بناخد `___cursor` … إلخ. والاسم ده **مش** جزء من بيانات الصف:
-    // بيتشال قبل الكتابة، عشان مايمسحش قيمة عمود حقيقي.
-    let alias = cursor_alias(columns);
     loop {
-        let sql = format!(
-            "SELECT rowid AS \"{}\", * FROM \"{}\" WHERE rowid > ?1 ORDER BY rowid LIMIT ?2",
-            alias,
-            table.replace('"', "")
-        );
-        let rows = bound(
-            database,
-            &sql,
-            &[
-                wasm_bindgen::JsValue::from_f64(last_rowid),
-                wasm_bindgen::JsValue::from_f64(per_chunk as f64),
-            ],
-        )?
-        .all()
-        .await
-        .map_err(|_| ApiError::Internal("failed to read table rows"))?
-        .results::<serde_json::Value>()
-        .map_err(|_| ApiError::Internal("failed to read table rows"))?;
+        let sql = match cursor {
+            // الصفحة الأولى **بلا شرط**: `rowid > 0` كان بيتخطى الصفوف السالبة والصفر.
+            None => format!(
+                "SELECT CAST({rid} AS TEXT) AS \"{alias}\", * FROM \"{safe_table}\" ORDER BY {rid} LIMIT {per_chunk}"
+            ),
+            Some(value) => format!(
+                "SELECT CAST({rid} AS TEXT) AS \"{alias}\", * FROM \"{safe_table}\" WHERE {rid} > {value} ORDER BY {rid} LIMIT {per_chunk}"
+            ),
+        };
+        let rows = bound(database, &sql, &[])?
+            .all()
+            .await
+            .map_err(|_| ApiError::Internal("failed to read table rows"))?
+            .results::<serde_json::Value>()
+            .map_err(|_| ApiError::Internal("failed to read table rows"))?;
 
         if rows.is_empty() {
             break;
@@ -481,16 +492,17 @@ async fn export_by_rowid(
 
         let mut body = String::new();
         let mut count = 0i64;
-        // الفرق مهم: وقفنا بسبب حجم الـchunk ولا لأن الصفحة خلصت؟ لو الحجم، الجدول
-        // بيكمل في chunk جديد؛ لو خلصت، الجدول خلص. الخلط بينهم كان بيقطع التصدير.
+        // الفرق مهم: وقفنا بسبب حجم الـchunk ولا لأن الصفحة خلصت؟
         let mut byte_limited = false;
+        let mut page_cursor: Option<i64> = None;
         for row in &rows {
             let mut row = row.clone();
-            if let Some(rid) = row
+            if let Some(value) = row
                 .get(&alias)
-                .and_then(serde_json::Value::as_f64)
+                .and_then(serde_json::Value::as_str)
+                .and_then(|text| text.parse::<i64>().ok())
             {
-                last_rowid = rid;
+                page_cursor = Some(value);
             }
             if let Some(object) = row.as_object_mut() {
                 object.remove(&alias);
@@ -515,6 +527,11 @@ async fn export_by_rowid(
         if !byte_limited && (count as usize) < per_chunk {
             break;
         }
+        // حارس: المؤشر لازم يتقدّم كل صفحة، وإلا الصفحة دي بترجع نفسها للأبد.
+        if page_cursor.is_none() || page_cursor == cursor {
+            return Err(ApiError::Internal("rowid cursor did not advance"));
+        }
+        cursor = page_cursor;
     }
     Ok(stats)
 }

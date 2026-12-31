@@ -410,6 +410,77 @@ test("عمود __rid الحقيقي بيتحفظ، ومفتاح أساسي اس�
   sql("DROP TABLE IF EXISTS hotfix_rid_rowid");
 });
 
+test("rowid: صفوف سالبة وصفر، عمود rowid محجوب، وقيمة فوق 2^53", async () => {
+  // ١) rowid سالب وصفر: `rowid > 0` كان بيتخطاهم.
+  sql("CREATE TABLE IF NOT EXISTS hotfix_neg (id TEXT PRIMARY KEY, v TEXT)");
+  sql("DELETE FROM hotfix_neg");
+  sql("INSERT INTO hotfix_neg (rowid, id, v) VALUES (-5,'n1','neg'),(0,'z1','zero'),(4,'p1','pos')");
+
+  // ٢) عمود حقيقي اسمه `rowid` بقيم مكررة: بيحجب الـrowid الداخلي، فلازم نستخدم `_rowid_`.
+  sql("CREATE TABLE IF NOT EXISTS hotfix_shadow (rowid TEXT, v TEXT)");
+  sql("DELETE FROM hotfix_shadow");
+  sql("INSERT INTO hotfix_shadow (rowid, v) VALUES ('dup','a'),('dup','b'),('dup','c')");
+
+  // ٣) rowid أكبر من دقة f64 (2^53 = 9007199254740992).
+  sql("CREATE TABLE IF NOT EXISTS hotfix_huge (id TEXT PRIMARY KEY, v TEXT)");
+  sql("DELETE FROM hotfix_huge");
+  sql("INSERT INTO hotfix_huge (rowid, id, v) VALUES (9007199254740993,'h1','x'),(9007199254740994,'h2','y')");
+
+  // ٤) مفتاح BLOB في جدول WITHOUT ROWID.
+  sql("CREATE TABLE IF NOT EXISTS hotfix_blob (k BLOB PRIMARY KEY, v TEXT) WITHOUT ROWID");
+  sql("DELETE FROM hotfix_blob");
+  sql("INSERT INTO hotfix_blob (k, v) VALUES (x'0102','a'),(x'0103','b'),(x'0104','c'),(x'0105','d')");
+
+  const run = await post("/v1/admin/backup-run?force=1", {}, { "x-migrate-token": MIGRATE });
+  assert.equal(run.status, 200, `النسخة فشلت: ${run.status} ${await run.clone().text()}`);
+  const body = await run.json();
+  assert.equal(body.verified, true, `التحقق لازم يعدّي: ${JSON.stringify(body)}`);
+
+  const runRow = sql(`SELECT id FROM backup_runs WHERE id = (SELECT id FROM backup_runs ORDER BY at DESC, id DESC LIMIT 1)`);
+  const runId = JSON.parse(runRow)[0].results[0].id;
+  const manifestRow = sql(`SELECT body FROM _test_backup_objects WHERE key = 'backup/${body.day}/run-${runId}/manifest.json'`);
+  const manifest = JSON.parse(JSON.parse(manifestRow)[0].results[0].body);
+  const rowsOf = (name) => {
+    const table = manifest.tables.find((entry) => entry.name === name);
+    assert.ok(table, `الجدول ${name} جوه الـmanifest`);
+    const rows = [];
+    for (const chunk of table.chunks) {
+      const stored = sql(`SELECT body FROM _test_backup_objects WHERE key = '${chunk.key}'`);
+      const text = JSON.parse(stored)[0].results[0].body;
+      for (const line of text.split("\n")) {
+        if (line.trim()) {
+          rows.push(JSON.parse(line));
+        }
+      }
+    }
+    return { table, rows };
+  };
+
+  const neg = rowsOf("hotfix_neg");
+  assert.equal(neg.table.rows, 3, `صفوف hotfix_neg (سالـب وصفر وموجب): ${neg.table.rows}`);
+  assert.deepEqual(neg.rows.map((row) => row.id).sort(), ["n1", "p1", "z1"], `الصفوف: ${JSON.stringify(neg.rows)}`);
+
+  const shadow = rowsOf("hotfix_shadow");
+  assert.equal(shadow.table.rows, 3, `صفوف hotfix_shadow (قيم rowid مكررة): ${shadow.table.rows}`);
+  assert.deepEqual(shadow.rows.map((row) => row.v).sort(), ["a", "b", "c"], `الصفوف: ${JSON.stringify(shadow.rows)}`);
+  assert.ok(
+    shadow.rows.every((row) => row.rowid === "dup"),
+    `العمود الحقيقي rowid بيتحفظ بقيمته: ${JSON.stringify(shadow.rows)}`,
+  );
+
+  const huge = rowsOf("hotfix_huge");
+  assert.equal(huge.table.rows, 2, `صفوف hotfix_huge (فوق 2^53): ${huge.table.rows}`);
+  assert.deepEqual(huge.rows.map((row) => row.id).sort(), ["h1", "h2"], `الصفوف: ${JSON.stringify(huge.rows)}`);
+
+  const blob = rowsOf("hotfix_blob");
+  assert.equal(blob.table.rows, 4, `صفوف hotfix_blob (مفتاح BLOB): ${blob.table.rows}`);
+  assert.ok(blob.table.chunks.length >= 2, `تصفح مفتاح BLOB كمل: ${blob.table.chunks.length}`);
+
+  for (const name of ["hotfix_neg", "hotfix_shadow", "hotfix_huge", "hotfix_blob"]) {
+    sql(`DROP TABLE IF EXISTS ${name}`);
+  }
+});
+
 test("التحقق بيكشف ملف ناقص: التشغيل يتسجل done مش verified", async () => {
   sql("CREATE TABLE IF NOT EXISTS _test_barrier (key TEXT NOT NULL, tag TEXT PRIMARY KEY, at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))");
   const barrier = `backupv-${RUN}-${Date.now()}`;

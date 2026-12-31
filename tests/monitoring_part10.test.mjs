@@ -876,7 +876,7 @@ test("بند ٦٦ (حكم المراجع): تغيير صف بعد بصمة ال�
     "x-barrier-go": "1",
   };
   const labelBefore = JSON.parse(
-    sql(`SELECT label_ar FROM settings WHERE key = 'payroll.floor_piasters'`),
+    sql(`SELECT label_ar FROM settings WHERE key = 'payroll.month_days'`),
   )[0].results[0].label_ar;
 
   const pending = post("/v1/admin/backup-run?force=1", {}, headers);
@@ -889,7 +889,7 @@ test("بند ٦٦ (حكم المراجع): تغيير صف بعد بصمة ال�
   assert.equal(paused, 1, "التشغيل وقف قبل التصدير");
   // تغيير صف قبل ما الجدول يتصدّر: اللقطة هتشيل القيمة الجديدة، لكن حالة الجدول في الآخر
   // مختلفة عن بصمة البداية ⇒ النسخة `done` مش `verified`.
-  sql(`UPDATE settings SET label_ar = label_ar || '#' WHERE key = 'payroll.floor_piasters'`);
+  sql(`UPDATE settings SET label_ar = label_ar || '#' WHERE key = 'payroll.month_days'`);
   sql(`INSERT OR IGNORE INTO _test_barrier (key, tag) VALUES ('${barrier}', 'go:${barrier}')`);
 
   const response = await pending;
@@ -898,5 +898,5 @@ test("بند ٦٦ (حكم المراجع): تغيير صف بعد بصمة ال�
   assert.equal(body.verified, false, "التغيير جوّه نافذة التشغيل ⇒ مش verified");
   assert.equal(body.status, "done", `الحالة: ${body.status}`);
 
-  sql(`UPDATE settings SET label_ar = '${labelBefore.replace(/'/g, "''")}' WHERE key = 'payroll.floor_piasters'`);
+  sql(`UPDATE settings SET label_ar = '${labelBefore.replace(/'/g, "''")}' WHERE key = 'payroll.month_days'`);
 });

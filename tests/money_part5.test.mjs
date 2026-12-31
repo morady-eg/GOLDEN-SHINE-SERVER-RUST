@@ -1146,6 +1146,8 @@ test("بند ١٠ (حكم المراجع): إلغاء الجزاء ما بيمش
   await setSalary(worker.employee.id, 600000, 20000);
   const headers = await ops();
   const item = await makeCatalogItem(`جزاء إلغاء ${RUN}298`, 1);
+  // إنشاء الجزاء محتاج صلاحية penalties.create لحساب ops.
+  sql("INSERT OR IGNORE INTO role_permissions (role_id, permission_key) VALUES ('role-ops', 'penalties.create')");
   const created = await (await post("/v1/penalties",
     { employee_id: worker.employee.id, catalog_id: item.id, reason: "جزاء" }, headers)).json();
   assert.ok(created.id, `الجزاء ما اتخلقش: ${JSON.stringify(created)}`);
@@ -1161,6 +1163,7 @@ test("بند ١٠ (حكم المراجع): إلغاء الجزاء ما بيمش
   const row = sql(`SELECT status FROM penalties WHERE id = '${created.id}'`);
   assert.match(row, /"status":\s*"active"/, `الجزاء لازم يفضل نشط: ${row}`);
   sql(`DELETE FROM payroll_months WHERE month = '${month}'`);
+  sql("DELETE FROM role_permissions WHERE role_id = 'role-ops' AND permission_key = 'penalties.create'");
 });
 
 test("بند ١٠ (حكم المراجع): إلغاء المكافأة ما بيمشيش لو الشهر اتقفل في النص", async () => {

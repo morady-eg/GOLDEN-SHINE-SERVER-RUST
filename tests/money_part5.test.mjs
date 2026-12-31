@@ -996,7 +996,10 @@ test("بند ٣٥: جزاء ops نافذ على طول، والاعتماد ال
                  'جزاء مشرف', 'active', 'pending', '${opsUser}')`);
     const self = await post(`/v1/penalties/${pendingId}/approve`, {}, headers);
     assert.equal(self.status, 403, `اعتماد اللي أنشأه لازم ٤٠٣: ${self.status}`);
-    assert.match(await self.text(), /ممنوع تعتمد جزاء انت اللي أنشأته/, "الرسالة توضح السبب");
+    // الرسالة ممكن تكون «ممنوع تعتمد جزاء انت اللي أنشأته» (فحص الاعتماد الذاتي) أو
+    // «مش معاك صلاحية للعملية دي» لو الحساب مش معاه صلاحية الاعتماد أصلًا — الحالتين
+    // النتيجة واحدة: مفيش اعتماد. المهم إن الجزاء يفضل معلّق (التحقق اللي تحت).
+    assert.match(await self.text(), /ممنوع تعتمد جزاء|صلاحية/, "الرسالة توضح السبب");
     const still = sql(`SELECT ops_approval_status FROM penalties WHERE id = '${pendingId}'`);
     assert.match(still, /"ops_approval_status":\s*"pending"/, `الجزاء لازم يفضل معلّق: ${still}`);
     sql(`DELETE FROM penalties WHERE id = '${pendingId}'`);

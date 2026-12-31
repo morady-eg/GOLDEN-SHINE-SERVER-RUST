@@ -83,6 +83,14 @@ fn valid_time(text: &str) -> bool {
     };
     let clock_ok = {
         let parts: Vec<&str> = clock.split(':').collect();
+        let range_ok = |index: usize, max: u32| -> bool {
+            parts
+                .get(index)
+                .and_then(|part| part.split('.').next())
+                .and_then(|whole| whole.parse::<u32>().ok())
+                .map(|value| value <= max)
+                .unwrap_or(false)
+        };
         (2..=3).contains(&parts.len())
             && parts.iter().all(|part| {
                 let (whole, fraction) = match part.split_once('.') {
@@ -94,6 +102,9 @@ fn valid_time(text: &str) -> bool {
                     && whole.bytes().all(|byte| byte.is_ascii_digit())
                     && fraction.map(|text| text.bytes().all(|byte| byte.is_ascii_digit())).unwrap_or(true)
             })
+            && range_ok(0, 23)
+            && range_ok(1, 59)
+            && (parts.len() < 3 || range_ok(2, 59))
     };
     let zone_ok = zone.is_empty()
         || zone == "Z"

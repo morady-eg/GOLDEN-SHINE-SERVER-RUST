@@ -159,6 +159,16 @@ test("تقرير الأخطاء: فلترة بالفترة ورفض التاري
 
   const bad = await get("/v1/admin/error-report?from=امبارح", headers);
   assert.equal(bad.status, 422, `تاريخ مش مفهوم = ٤٢٢: ${bad.status}`);
+  // الشكل الصح مش كفاية: التاريخ لازم يكون موجود فعلًا.
+  for (const value of ["2026-99-99", "2026-13-01", "2026-00-10", "2026-12-32", "2026-12-31T99:99:00Z", "2026-12-31T10:00:00+9"]) {
+    const invalid = await get(`/v1/admin/error-report?from=${encodeURIComponent(value)}`, headers);
+    assert.equal(invalid.status, 422, `تاريخ غير موجود = ٤٢٢ (${value}): ${invalid.status}`);
+  }
+  const valid = await get(
+    `/v1/admin/error-report?from=${encodeURIComponent("2026-12-01T00:00:00+02:00")}&to=2026-12-31T23:59:59Z`,
+    headers,
+  );
+  assert.equal(valid.status, 200, `ISO بصيغة كاملة مقبول: ${valid.status}`);
   const badLimit = await get("/v1/admin/error-report?limit=abc", headers);
   assert.equal(badLimit.status, 422, `limit مش رقم = ٤٢٢: ${badLimit.status}`);
 

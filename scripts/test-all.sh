@@ -125,6 +125,10 @@ run_suite() { # $1=label, بقية المعاملات: ملفات الاختبا
   out=$(node --test --test-concurrency=1 "$@" 2>&1)
   rc=$?
   echo "$out" | grep -E '^(not ok|# (tests|pass|fail))' | sed 's/^/   /'
+  # تفاصيل الفشل: أول سطور الخطأ لكل اختبار فاشل، عشان السبب يبان في اللوج من غير تشغيل تاني.
+  if [ "$rc" -ne 0 ]; then
+    echo "$out" | awk '/^ *not ok/{seen=1} seen' | grep -E 'error:|expected:|actual:|!==|code:' | head -20 | sed 's/^/   ✗ /'
+  fi
   local p f
   p=$(echo "$out" | awk '/^# pass/{print $3}')
   f=$(echo "$out" | awk '/^# fail/{print $3}')

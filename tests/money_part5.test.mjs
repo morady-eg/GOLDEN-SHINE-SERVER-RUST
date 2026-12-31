@@ -1152,6 +1152,8 @@ test("بند ١٠ (حكم المراجع): إلغاء الجزاء ما بيمش
     { employee_id: worker.employee.id, catalog_id: item.id, reason: "جزاء" }, headers)).json();
   assert.ok(created.id, `الجزاء ما اتخلقش: ${JSON.stringify(created)}`);
   const month = today().slice(0, 7);
+  // الإلغاء المباشر محتاج صلاحية penalties.cancel؛ من غيرها المسار بيروح لطلب إلغاء.
+  sql("INSERT OR IGNORE INTO role_permissions (role_id, permission_key) VALUES ('role-ops', 'penalties.cancel')");
   const barrier = `m10pcan-${RUN}-${Date.now()}`;
   const pending = post(`/v1/penalties/${created.id}/cancel`, { reason: "اتسجل بالغلط" }, {
     ...headers, "x-fault": "cap_pause", "x-barrier": barrier, "x-barrier-tag": `p-${barrier}`,

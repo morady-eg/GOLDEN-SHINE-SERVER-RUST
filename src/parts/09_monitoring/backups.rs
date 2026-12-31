@@ -952,23 +952,7 @@ pub async fn run(
         return Ok(Outcome { status: "skipped", day, tables: 0, rows: 0, bytes: 0, verified: true });
     }
 
-    // حاجز تزامن للاختبار الحتمي (بناء الاختبار بس): الطلب بيقف بعد الحجز وقبل التصدير.
-    #[cfg(feature = "fault-injection")]
-    if let Some(request) = req {
-        if let Err(error) =
-            crate::parts::security::routes::barrier(request, env, &database, "backup_pause").await
-        {
-            let _ = finish(&database, &id, &id, "failed", None, 0, None, Some("فشل حاجز الاختبار")).await;
-            return Err(error);
-        }
-    }
-    #[cfg(not(feature = "fault-injection"))]
-    let _ = req;
-
-    // كل تشغيل له مساره المستقل — حتى اليومي. تشغيلان (قديم انتهى حجزه وواحد جديد)
-    // ما بيكتبوش في نفس الملفات، والـmanifest بيتحدد من صف التشغيل نفسه.
     let prefix = format!("backup/{day}/run-{id}");
-
     let names = match tables(&database).await {
         Ok(names) => names,
         Err(error) => {
@@ -987,6 +971,23 @@ pub async fn run(
             return Err(error);
         }
     };
+    // حاجز تزامن للاختبار الحتمي (بناء الاختبار بس): الطلب بيقف بعد الحجز وقبل التصدير.
+    #[cfg(feature = "fault-injection")]
+    if let Some(request) = req {
+        if let Err(error) =
+            crate::parts::security::routes::barrier(request, env, &database, "backup_pause").await
+        {
+            let _ = finish(&database, &id, &id, "failed", None, 0, None, Some("فشل حاجز الاختبار")).await;
+            return Err(error);
+        }
+    }
+    #[cfg(not(feature = "fault-injection"))]
+    let _ = req;
+
+    // كل تشغيل له مساره المستقل — حتى اليومي. تشغيلان (قديم انتهى حجزه وواحد جديد)
+    // ما بيكتبوش في نفس الملفات، والـmanifest بيتحدد من صف التشغيل نفسه.
+    let prefix = format!("backup/{day}/run-{id}");
+
     let mut stats: Vec<TableStats> = Vec::new();
     for name in &names {
         match export_table(env, &storage, &database, &prefix, name, false).await {

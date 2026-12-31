@@ -10,7 +10,7 @@
 | `settings` | كل رقم/قاعدة بتتعدل من الأدمن | `key`, `value` (JSON), `value_type`, `section`, `editable_by`, `min_value`, `max_value`, `default_value` (الافتراضي المسجّل، `0069`)، `deprecated` (`0069`) |
 | `audit_log` | سجل التدقيق | `at`, `actor_user_id`, `action`, `entity_type`, `entity_id`, `before_json`, `after_json` |
 | `jobs` | طابور المهام | `kind`, `payload_json`, `dedupe_key`, `status`, `attempts`, `run_after` |
-| `error_log` | الأخطاء | `at`, `path`, `message`, `stack` |
+| `error_log` | الأخطاء | `at`, `environment`, `path`, `method`, `message`, `stack`, `request_id` — الجزء ١٠ بدأ يكتب فيه فعلاً (كل ٥٠٠) |
 
 ## الجزء ١ — الأمان
 
@@ -101,7 +101,7 @@
 
 | الجدول | الغرض |
 |---|---|
-| `backup_runs` | `at`, `env`, `file_key`, `bytes`, `verified_at`, `restore_tested_at` |
+| `backup_runs` | `id`, `at`, `env`, `file_key`, `bytes`, `row_counts_json`, `verified_at`, `restore_tested_at`, `status` (`pending`/`done`/`failed`/`verified`), `note` — ترحيل `0070` |
 
 
 ## الجزء ٢ (إضافة) — بطاقة الرقم القومي

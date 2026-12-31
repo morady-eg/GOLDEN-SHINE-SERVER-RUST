@@ -9,6 +9,7 @@
 python3 scripts/restore_drill_selftest.py
 """
 import glob
+import json
 import os
 import re
 import sqlite3
@@ -172,6 +173,40 @@ def weak_normalize(text):
         pending_space = False
         out.append(character.lower())
     return "".join(out).strip()
+
+
+def rid_column_case():
+    """الاستعادة بتحافظ على عمود حقيقي اسمه `__rid`، وبتشيل `__rid` الاصطناعي القديم."""
+    ok = True
+    objects = os.path.join(WORK, "rid_objects")
+    os.makedirs(objects, exist_ok=True)
+    chunk_path = os.path.join(objects, "backup__t__000.jsonl")
+    with open(chunk_path, "w") as handle:
+        handle.write(json.dumps({"id": "a", "__rid": "keep-a"}) + "\n")
+        handle.write(json.dumps({"id": "b", "__rid": "keep-b"}) + "\n")
+
+    # ١) الجدول فيه عمود حقيقي `__rid` ⇒ القيم بتتحفظ.
+    with_rid = sqlite3.connect(":memory:")
+    with_rid.executescript('CREATE TABLE t (id TEXT PRIMARY KEY, __rid TEXT);')
+    rows = restore_drill.restore_table(with_rid, "t", objects, [{"key": "backup/t/000.jsonl"}])
+    values = [row[0] for row in with_rid.execute("SELECT __rid FROM t ORDER BY id")]
+    with_rid.close()
+    real_ok = rows == 2 and values == ["keep-a", "keep-b"]
+    print("%-42s %s" % ("استعادة: عمود __rid حقيقي بيتحفظ", "✅" if real_ok else "❌"))
+    ok = ok and real_ok
+
+    # ٢) جدول من غير العمود ده ⇒ `__rid` الاصطناعي في النسخة القديمة بيتشال.
+    legacy_path = os.path.join(objects, "backup__t2__000.jsonl")
+    with open(legacy_path, "w") as handle:
+        handle.write(json.dumps({"id": "c", "v": "1", "__rid": 7}) + "\n")
+    legacy = sqlite3.connect(":memory:")
+    legacy.executescript("CREATE TABLE t2 (id TEXT PRIMARY KEY, v TEXT);")
+    rows = restore_drill.restore_table(legacy, "t2", objects, [{"key": "backup/t2/000.jsonl"}])
+    values = [row[0] for row in legacy.execute("SELECT v FROM t2")]
+    legacy.close()
+    legacy_ok = rows == 1 and values == ["1"]
+    print("%-42s %s" % ("استعادة: __rid الاصطناعي بيتشال", "✅" if legacy_ok else "❌"))
+    return ok and legacy_ok
 
 
 def bracket_case():
@@ -368,7 +403,10 @@ def main():
                 flagged=("settings",),
             )
         )
-        # ١١) الأقواس المربعة `[...]`: المسافة جوّاها جزء من الاسم، فلازم تتفرّق.
+        # ١١) عمود `__rid` الحقيقي في الاستعادة.
+        results.append(rid_column_case())
+
+        # ١٢) الأقواس المربعة `[...]`: المسافة جوّاها جزء من الاسم، فلازم تتفرّق.
         results.append(bracket_case())
     finally:
         drop_source_indexes()

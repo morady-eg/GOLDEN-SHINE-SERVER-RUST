@@ -336,6 +336,7 @@ struct TableStats {
 struct TableShape {
     without_rowid: bool,
     primary_key: Vec<String>,
+    columns: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -377,14 +378,15 @@ async fn table_shape(database: &worker::D1Database, table: &str) -> Result<Table
     .results::<PragmaColumn>()
     .map_err(|_| ApiError::Internal("failed to read the table columns"))?;
     let mut primary_key: Vec<(i64, String)> = columns
-        .into_iter()
+        .iter()
         .filter(|column| column.pk > 0)
-        .map(|column| (column.pk, column.name))
+        .map(|column| (column.pk, column.name.clone()))
         .collect();
     primary_key.sort_by_key(|(order, _)| *order);
     Ok(TableShape {
         without_rowid,
         primary_key: primary_key.into_iter().map(|(_, name)| name).collect(),
+        columns: columns.into_iter().map(|column| column.name).collect(),
     })
 }
 
@@ -423,8 +425,17 @@ async fn export_table(
     if shape.without_rowid {
         export_by_key(env, storage, database, prefix, table, &shape.primary_key).await
     } else {
-        export_by_rowid(env, storage, database, prefix, table).await
+        export_by_rowid(env, storage, database, prefix, table, &shape.columns).await
     }
+}
+
+/// اسم مؤشر `rowid` مش متعارض مع أي عمود حقيقي في الجدول.
+fn cursor_alias(columns: &[String]) -> String {
+    let mut alias = "__cursor".to_string();
+    while columns.iter().any(|column| column == &alias) {
+        alias = format!("_{alias}");
+    }
+    alias
 }
 
 async fn export_by_rowid(
@@ -433,14 +444,21 @@ async fn export_by_rowid(
     database: &worker::D1Database,
     prefix: &str,
     table: &str,
+    columns: &[String],
 ) -> Result<TableStats, ApiError> {
     let mut stats = TableStats { name: table.to_string(), ..Default::default() };
     let per_chunk = chunk_rows(env);
     let mut last_rowid: f64 = 0.0;
+    let mut previous_rowid: f64 = 0.0;
     let mut chunk_index = 0;
+    // اسم مؤشر `rowid` لازم مايتعارضش مع أي عمود حقيقي في الجدول: لو الجدول فيه عمود
+    // اسمه `__cursor` بناخد `___cursor` … إلخ. والاسم ده **مش** جزء من بيانات الصف:
+    // بيتشال قبل الكتابة، عشان مايمسحش قيمة عمود حقيقي.
+    let alias = cursor_alias(columns);
     loop {
         let sql = format!(
-            "SELECT rowid AS __rid, * FROM \"{}\" WHERE rowid > ?1 ORDER BY rowid LIMIT ?2",
+            "SELECT rowid AS \"{}\", * FROM \"{}\" WHERE rowid > ?1 ORDER BY rowid LIMIT ?2",
+            alias,
             table.replace('"', "")
         );
         let rows = bound(
@@ -467,14 +485,21 @@ async fn export_by_rowid(
         // بيكمل في chunk جديد؛ لو خلصت، الجدول خلص. الخلط بينهم كان بيقطع التصدير.
         let mut byte_limited = false;
         for row in &rows {
-            let text = serde_json::to_string(row)
+            let mut row = row.clone();
+            if let Some(rid) = row
+                .get(&alias)
+                .and_then(serde_json::Value::as_f64)
+            {
+                last_rowid = rid;
+            }
+            if let Some(object) = row.as_object_mut() {
+                object.remove(&alias);
+            }
+            let text = serde_json::to_string(&row)
                 .map_err(|_| ApiError::Internal("failed to serialize row"))?;
             body.push_str(&text);
             body.push('\n');
             count += 1;
-            if let Some(rid) = row.get("__rid").and_then(serde_json::Value::as_f64) {
-                last_rowid = rid;
-            }
             if body.len() >= MAX_BYTES_PER_CHUNK {
                 byte_limited = true;
                 break;
@@ -494,14 +519,40 @@ async fn export_by_rowid(
     Ok(stats)
 }
 
-fn bind_value(value: &serde_json::Value) -> wasm_bindgen::JsValue {
+/// قيمة SQL حرفية دقيقة لمؤشر التصفح.
+///
+/// بنكتب القيمة في الـSQL بدل ما نربطها بـ`bind` لأن الربط في D1 بيمرّر الأرقام
+/// كـf64 (الأعداد الكبيرة بتفقد دقتها) ومابيعرفش يربط BLOB من JSON. القيم دي جاية
+/// **من القاعدة نفسها** مش من طلب، والنص بيتقفل بـ`'` مع مضاعفة أي `'` جوّاه،
+/// فالبناء آمن، والأعداد بتتكتب بقيمتها الكاملة.
+fn sql_literal(value: &serde_json::Value) -> String {
     match value {
-        serde_json::Value::String(text) => wasm_bindgen::JsValue::from_str(text),
-        serde_json::Value::Number(number) => {
-            wasm_bindgen::JsValue::from_f64(number.as_f64().unwrap_or(0.0))
+        serde_json::Value::Null => "NULL".to_string(),
+        serde_json::Value::Bool(flag) => {
+            if *flag {
+                "1".to_string()
+            } else {
+                "0".to_string()
+            }
         }
-        serde_json::Value::Bool(flag) => wasm_bindgen::JsValue::from_bool(*flag),
-        _ => wasm_bindgen::JsValue::NULL,
+        serde_json::Value::Number(number) => match number.as_i64() {
+            Some(integer) => integer.to_string(),
+            None => format!("{}", number.as_f64().unwrap_or(0.0)),
+        },
+        serde_json::Value::String(text) => format!("'{}'", text.replace('\'', "''")),
+        // BLOB بيرجع من D1 كـمصفوفة بايتات؛ بنكتبه كـ`x'…'` بدل ما يضيع.
+        serde_json::Value::Array(items) => {
+            let bytes: Vec<u8> = items
+                .iter()
+                .map(|item| item.as_u64().unwrap_or(0).min(255) as u8)
+                .collect();
+            let mut hex = String::with_capacity(bytes.len() * 2);
+            for byte in bytes {
+                hex.push_str(&format!("{byte:02x}"));
+            }
+            format!("x'{hex}'")
+        }
+        serde_json::Value::Object(_) => "NULL".to_string(),
     }
 }
 
@@ -524,42 +575,36 @@ async fn export_by_key(
         return export_by_offset(env, storage, database, prefix, table, per_chunk).await;
     }
 
-    let columns: Vec<String> = primary_key
+    let quoted: Vec<String> = primary_key
         .iter()
         .map(|name| format!("\"{}\"", name.replace('"', "")))
         .collect();
-    let tuple = columns.join(", ");
-    let placeholders: Vec<String> = (1..=primary_key.len()).map(|index| format!("?{index}")).collect();
-    let limit_placeholder = format!("?{}", primary_key.len() + 1);
-    // الصفحة الأولى مالهاش شرط، فمكان الـLIMIT فيها `?1` (لو حطينا `?2` الربط بيختل).
+    let tuple = quoted.join(", ");
     let first_page_sql = format!(
-        "SELECT * FROM \"{}\" ORDER BY {} LIMIT ?1",
-        safe_table, tuple
-    );
-    let next_page_sql = format!(
-        "SELECT * FROM \"{}\" WHERE ({}) > ({}) ORDER BY {} LIMIT {}",
-        safe_table,
-        tuple,
-        placeholders.join(", "),
-        tuple,
-        limit_placeholder
+        "SELECT * FROM \"{}\" ORDER BY {} LIMIT {}",
+        safe_table, tuple, per_chunk
     );
 
     let mut cursor: Vec<serde_json::Value> =
         primary_key.iter().map(|_| serde_json::Value::Null).collect();
     let mut first_page = true;
     let mut chunk_index = 0;
-    let mut ordinal = 0i64;
+    let mut previous_cursor: Vec<serde_json::Value> = Vec::new();
     loop {
-        let mut params: Vec<wasm_bindgen::JsValue> = Vec::new();
-        if !first_page {
-            for value in &cursor {
-                params.push(bind_value(value));
-            }
-        }
-        params.push(wasm_bindgen::JsValue::from_f64(per_chunk as f64));
-        let sql = if first_page { &first_page_sql } else { &next_page_sql };
-        let rows = bound(database, sql, &params)?
+        let sql = if first_page {
+            first_page_sql.clone()
+        } else {
+            let literals: Vec<String> = cursor.iter().map(sql_literal).collect();
+            format!(
+                "SELECT * FROM \"{}\" WHERE ({}) > ({}) ORDER BY {} LIMIT {}",
+                safe_table,
+                tuple,
+                literals.join(", "),
+                tuple,
+                per_chunk
+            )
+        };
+        let rows = bound(database, &sql, &[])?
             .all()
             .await
             .map_err(|_| ApiError::Internal("failed to read table rows"))?
@@ -575,15 +620,12 @@ async fn export_by_key(
         let mut count = 0i64;
         let mut byte_limited = false;
         for row in &rows {
-            let mut row = row.clone();
-            if let Some(object) = row.as_object_mut() {
-                ordinal += 1;
-                object.insert("__rid".to_string(), serde_json::json!(ordinal));
-            }
+            // المؤشر بيتقرا من الصف **قبل** أي معالجة، والصف بيتكتب زي ما هو —
+            // مفيش أي عمود مضاف، فعمود حقيقي اسمه `__rid` أو `__cursor` بيتحفظ بقيمته.
             for (index, column) in primary_key.iter().enumerate() {
                 cursor[index] = row.get(column).cloned().unwrap_or(serde_json::Value::Null);
             }
-            let text = serde_json::to_string(&row)
+            let text = serde_json::to_string(row)
                 .map_err(|_| ApiError::Internal("failed to serialize row"))?;
             body.push_str(&text);
             body.push('\n');
@@ -603,6 +645,11 @@ async fn export_by_key(
         if !byte_limited && (count as usize) < per_chunk {
             break;
         }
+        // حارس: المؤشر لازم يتقدّم، وإلا الصفحة دي بترجع نفسها للأبد (بتحرق CPU).
+        if cursor == previous_cursor {
+            return Err(ApiError::Internal("primary key cursor did not advance"));
+        }
+        previous_cursor = cursor.clone();
     }
     Ok(stats)
 }

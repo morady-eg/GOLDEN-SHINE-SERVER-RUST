@@ -133,6 +133,39 @@ def structure(connection, name):
     }
 
 
+def table_columns(connection, name):
+    return {row[1] for row in connection.execute('PRAGMA table_info("%s")' % name)}
+
+
+def restore_table(connection, name, objects_dir, chunks):
+    """إرجاع صفوف جدول من الـchunks، وبيرجّع عدد الصفوف.
+
+    `__rid` اللي في النسخ القديمة عمود اصطناعي بيتشال — **إلا** لو الجدول فيه عمود
+    حقيقي بالاسم ده، ساعتها القيمة الأصلية بتتحفظ زي ما هي. (المصدّر الجديد مابيحطش
+    `__rid` في الصف خالص؛ المؤشر بقى في متغير برّه بيانات الصف.)
+    """
+    real_columns = table_columns(connection, name)
+    rows = 0
+    for chunk in chunks:
+        file_name = chunk["key"].replace("/", "__")
+        with open(os.path.join(objects_dir, file_name)) as handle:
+            for line in handle:
+                if not line.strip():
+                    continue
+                row = json.loads(line)
+                if "__rid" not in real_columns:
+                    row.pop("__rid", None)
+                columns = list(row.keys())
+                statement = 'INSERT OR REPLACE INTO "%s" (%s) VALUES (%s)' % (
+                    name,
+                    ",".join('"' + column + '"' for column in columns),
+                    ",".join("?" for _ in columns),
+                )
+                connection.execute(statement, [row[column] for column in columns])
+                rows += 1
+    return rows
+
+
 def main():
     options = arguments()
     manifests = sorted(glob.glob(os.path.join(options["objects"], "backup__*__manifest.json")))
@@ -161,25 +194,9 @@ def main():
     # ٢) إرجاع الصفوف من ملفات JSONL
     restored = {}
     for table in manifest["tables"]:
-        name = table["name"]
-        rows = 0
-        for chunk in table["chunks"]:
-            file_name = chunk["key"].replace("/", "__")
-            with open(os.path.join(options["objects"], file_name)) as handle:
-                for line in handle:
-                    if not line.strip():
-                        continue
-                    row = json.loads(line)
-                    row.pop("__rid", None)
-                    columns = list(row.keys())
-                    statement = 'INSERT OR REPLACE INTO "%s" (%s) VALUES (%s)' % (
-                        name,
-                        ",".join('"' + column + '"' for column in columns),
-                        ",".join("?" for _ in columns),
-                    )
-                    dst.execute(statement, [row[column] for column in columns])
-                    rows += 1
-        restored[name] = rows
+        restored[table["name"]] = restore_table(
+            dst, table["name"], options["objects"], table["chunks"]
+        )
     dst.commit()
 
     # ٣) مطابقة تلاتية + فحص بنية + مطابقة مجموعات الجداول

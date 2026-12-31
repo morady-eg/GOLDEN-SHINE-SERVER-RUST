@@ -338,6 +338,78 @@ test("حد حجم الـchunk بيفتح chunk جديد بدل ما يقطع ا�
   sql("DROP TABLE IF EXISTS hotfix_big");
 });
 
+test("عمود __rid الحقيقي بيتحفظ، ومفتاح أساسي اسمه __rid بيتصفح كامل", async () => {
+  // العمود `__rid` كان اسم المؤشر الداخلي في المصدّر، فكان بيتمسح أو بيتستبدل برقم.
+  sql("CREATE TABLE IF NOT EXISTS hotfix_rid_col (id TEXT PRIMARY KEY, __rid TEXT) WITHOUT ROWID");
+  sql("DELETE FROM hotfix_rid_col");
+  sql("INSERT INTO hotfix_rid_col (id, __rid) VALUES ('a','keep-a'),('b','keep-b')");
+  // مفتاح أساسي اسمه `__rid`: التصفح لازم يمشي على قيمه الحقيقية ويكمّل كل الصفوف.
+  sql("CREATE TABLE IF NOT EXISTS hotfix_rid_key (__rid TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID");
+  sql("DELETE FROM hotfix_rid_key");
+  sql("INSERT INTO hotfix_rid_key (__rid, v) VALUES ('k1','1'),('k2','2'),('k3','3'),('k4','4'),('k5','5'),('k6','6'),('k7','7')");
+  // ونفس الحالة على جدول عادي (مسار rowid).
+  sql("CREATE TABLE IF NOT EXISTS hotfix_rid_rowid (id TEXT PRIMARY KEY, __rid TEXT)");
+  sql("DELETE FROM hotfix_rid_rowid");
+  sql("INSERT INTO hotfix_rid_rowid (id, __rid) VALUES ('a','row-a'),('b','row-b')");
+
+  const run = await post("/v1/admin/backup-run?force=1", {}, { "x-migrate-token": MIGRATE });
+  assert.equal(run.status, 200, `النسخة فشلت: ${run.status} ${await run.clone().text()}`);
+  const body = await run.json();
+  assert.equal(body.verified, true, `التحقق لازم يعدّي: ${JSON.stringify(body)}`);
+
+  const runRow = sql(`SELECT id FROM backup_runs WHERE id = (SELECT id FROM backup_runs ORDER BY at DESC, id DESC LIMIT 1)`);
+  const runId = JSON.parse(runRow)[0].results[0].id;
+  const manifestRow = sql(`SELECT body FROM _test_backup_objects WHERE key = 'backup/${body.day}/run-${runId}/manifest.json'`);
+  const manifest = JSON.parse(JSON.parse(manifestRow)[0].results[0].body);
+  const rowsOf = (name) => {
+    const table = manifest.tables.find((entry) => entry.name === name);
+    assert.ok(table, `الجدول ${name} جوه الـmanifest`);
+    const rows = [];
+    for (const chunk of table.chunks) {
+      const stored = sql(`SELECT body FROM _test_backup_objects WHERE key = '${chunk.key}'`);
+      const text = JSON.parse(stored)[0].results[0].body;
+      for (const line of text.split("\n")) {
+        if (line.trim()) {
+          rows.push(JSON.parse(line));
+        }
+      }
+    }
+    return { table, rows };
+  };
+
+  // ١) عمود `__rid` حقيقي في جدول WITHOUT ROWID: القيم الأصلية موجودة زي ما هي.
+  const ridCol = rowsOf("hotfix_rid_col");
+  assert.equal(ridCol.table.rows, 2, `صفوف hotfix_rid_col: ${ridCol.table.rows}`);
+  assert.deepEqual(
+    ridCol.rows.map((row) => row.__rid).sort(),
+    ["keep-a", "keep-b"],
+    `قيم __rid الحقيقية: ${JSON.stringify(ridCol.rows)}`,
+  );
+
+  // ٢) مفتاح أساسي اسمه `__rid`: كل الصفوف السبعة، والمفاتيح أصلية مش أرقام اصطناعية.
+  const ridKey = rowsOf("hotfix_rid_key");
+  assert.equal(ridKey.table.rows, 7, `صفوف hotfix_rid_key: ${ridKey.table.rows}`);
+  assert.deepEqual(
+    ridKey.rows.map((row) => row.__rid).sort(),
+    ["k1", "k2", "k3", "k4", "k5", "k6", "k7"],
+    `مفاتيح __rid: ${JSON.stringify(ridKey.rows)}`,
+  );
+  assert.ok(ridKey.table.chunks.length >= 2, `التصفح كمل على أكتر من صفحة: ${ridKey.table.chunks.length}`);
+
+  // ٣) نفس الحالة على مسار rowid.
+  const ridRowid = rowsOf("hotfix_rid_rowid");
+  assert.equal(ridRowid.table.rows, 2, `صفوف hotfix_rid_rowid: ${ridRowid.table.rows}`);
+  assert.deepEqual(
+    ridRowid.rows.map((row) => row.__rid).sort(),
+    ["row-a", "row-b"],
+    `قيم __rid في مسار rowid: ${JSON.stringify(ridRowid.rows)}`,
+  );
+
+  sql("DROP TABLE IF EXISTS hotfix_rid_col");
+  sql("DROP TABLE IF EXISTS hotfix_rid_key");
+  sql("DROP TABLE IF EXISTS hotfix_rid_rowid");
+});
+
 test("التحقق بيكشف ملف ناقص: التشغيل يتسجل done مش verified", async () => {
   sql("CREATE TABLE IF NOT EXISTS _test_barrier (key TEXT NOT NULL, tag TEXT PRIMARY KEY, at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))");
   const barrier = `backupv-${RUN}-${Date.now()}`;

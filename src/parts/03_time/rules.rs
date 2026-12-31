@@ -67,6 +67,24 @@ pub async fn rule_limits(db: &worker::D1Database, field: &str) -> Result<Option<
     Ok(row.map(|value| (value.min_value, value.max_value)))
 }
 
+/// القيمة الافتراضية لكل حقل من **القاعدة** (`rule_limits.default_value`، ترحيل `0069`).
+/// الافتراضي الناقص = ٥٠٠ في مسار الإعادة، مش رقم مخبّي في الكود.
+pub async fn rule_default(db: &worker::D1Database, field: &str) -> Result<Option<i64>, ApiError> {
+    #[derive(Deserialize)]
+    struct DefaultRow {
+        default_value: Option<i64>,
+    }
+    let row = bound(
+        db,
+        "SELECT default_value FROM rule_limits WHERE field = ?1",
+        &[wasm_bindgen::JsValue::from_str(field)],
+    )?
+    .first::<DefaultRow>(None)
+    .await
+    .map_err(|_| ApiError::Internal("failed to read rule defaults"))?;
+    Ok(row.and_then(|value| value.default_value))
+}
+
 /// نفس الحدود، بس لكل الحقول مرة واحدة (للقراءة في مسار الحساب).
 pub async fn load_rule_limits(db: &worker::D1Database) -> Result<Vec<String>, ApiError> {
     #[derive(Deserialize)]

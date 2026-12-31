@@ -45,6 +45,8 @@ struct SettingRow {
     editable_by: String,
     min_value: Option<String>,
     max_value: Option<String>,
+    default_value: Option<String>,
+    deprecated: i64,
     updated_at: String,
 }
 
@@ -71,13 +73,20 @@ fn setting_view(row: &SettingRow, source: &str) -> serde_json::Value {
         "editable_by": row.editable_by,
         "min": row.min_value.as_deref().and_then(|text| text.parse::<i64>().ok()),
         "max": row.max_value.as_deref().and_then(|text| text.parse::<i64>().ok()),
+        // الافتراضي من القاعدة (`0069`): مسار الإعادة بيرجّع له، والشاشة بتعرضه.
+        "default": row
+            .default_value
+            .as_deref()
+            .map(|text| typed_value(text, &row.value_type))
+            .unwrap_or(serde_json::Value::Null),
+        "deprecated": row.deprecated == 1,
         "source": source,
         "updated_at": row.updated_at,
     })
 }
 
 const SETTING_COLUMNS: &str =
-    "key, value, value_type, section, label_ar, editable_by, min_value, max_value, updated_at";
+    "key, value, value_type, section, label_ar, editable_by, min_value, max_value, default_value, deprecated, updated_at";
 
 /// قواعد الحضور (اللي ليها استثناءات لكل موقع) بمفاتيح `attendance.*`.
 pub const ATTENDANCE_RULE_KEYS: [&str; 7] = [
@@ -163,13 +172,16 @@ pub async fn list_settings(req: &Request, env: &Env) -> Result<Response, ApiErro
         };
         let (value, value_type) = rules_view(&rules, field);
         // شرائح الخصم مش رقم، فمالهاش حدود رقمية؛ أي حقل رقمي لازم يكون له حد في القاعدة.
-        let (min, max) = if field == "late_deduction_tiers_json" {
-            (serde_json::Value::Null, serde_json::Value::Null)
+        let (min, max, default) = if field == "late_deduction_tiers_json" {
+            (serde_json::Value::Null, serde_json::Value::Null, serde_json::Value::Null)
         } else {
             let (min, max) = crate::parts::time::rules::rule_limits(&db, field)
                 .await?
                 .ok_or(ApiError::Internal("rule limits are missing for this field"))?;
-            (serde_json::json!(min), serde_json::json!(max))
+            let default = crate::parts::time::rules::rule_default(&db, field)
+                .await?
+                .ok_or(ApiError::Internal("rule default is missing for this field"))?;
+            (serde_json::json!(min), serde_json::json!(max), serde_json::json!(default))
         };
         out.push(serde_json::json!({
             "key": key,
@@ -180,6 +192,8 @@ pub async fn list_settings(req: &Request, env: &Env) -> Result<Response, ApiErro
             "editable_by": "ops",
             "min": min,
             "max": max,
+            "default": default,
+            "deprecated": false,
             "source": "attendance_rules",
             "updated_at": serde_json::Value::Null,
         }));
@@ -242,6 +256,12 @@ pub async fn update_setting(mut req: Request, env: &Env, key: &str) -> Result<Re
 
     let min = row.min_value.as_deref().and_then(|text| text.parse::<i64>().ok());
     let max = row.max_value.as_deref().and_then(|text| text.parse::<i64>().ok());
+    // إعداد ملغي: الصف موجود للتوافق بس مابيتحكمش في أي حاجة، فتعديله إيهام بتحكم مش موجود.
+    if row.deprecated == 1 {
+        return Err(ApiError::Validation(
+            "الإعداد ده ملغي ومابيتحكمش في أي حاجة — مش بيتعدل",
+        ));
+    }
     let stored = match row.value_type.as_str() {
         "int" => {
             let number = body
@@ -363,26 +383,7 @@ async fn update_rule_field(
     run_batch_n(
         db,
         vec![
-            (
-                "UPDATE attendance_rules SET grace_minutes = ?1, window_open_minutes = ?2,
-                        window_close_minutes = ?3, late_deduction_enabled = ?4, rest_days_per_month = ?5,
-                        late_minute_rate_piasters = ?6, late_deduction_tiers_json = ?7,
-                        updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'), updated_by_user_id = ?8
-                  WHERE id = 'global'",
-                vec![
-                    wasm_bindgen::JsValue::from_f64(next.grace_minutes as f64),
-                    wasm_bindgen::JsValue::from_f64(next.window_open_minutes as f64),
-                    wasm_bindgen::JsValue::from_f64(next.window_close_minutes as f64),
-                    wasm_bindgen::JsValue::from_f64(next.late_deduction_enabled as f64),
-                    wasm_bindgen::JsValue::from_f64(next.rest_days_per_month as f64),
-                    wasm_bindgen::JsValue::from_f64(next.late_minute_rate_piasters as f64),
-                    match next.late_deduction_tiers_json.as_deref() {
-                        Some(text) => wasm_bindgen::JsValue::from_str(text),
-                        None => wasm_bindgen::JsValue::NULL,
-                    },
-                    wasm_bindgen::JsValue::from_str(&actor.id),
-                ],
-            ),
+            rules_update_statement(&next, actor),
             audit_statement(actor, "settings.updated", "attendance_rules", "global", old_json, new_json),
         ],
     )
@@ -395,6 +396,170 @@ async fn update_rule_field(
             "value": value,
             "value_type": value_type,
             "source": "attendance_rules",
+        }),
+        200,
+    )
+}
+
+/// كتابة صف القواعد العامة (`attendance_rules.id='global'`) من كائن `Rules` كامل.
+fn rules_update_statement(
+    next: &Rules,
+    actor: &UserRow,
+) -> (&'static str, Vec<wasm_bindgen::JsValue>) {
+    (
+        "UPDATE attendance_rules SET grace_minutes = ?1, window_open_minutes = ?2,
+                window_close_minutes = ?3, late_deduction_enabled = ?4, rest_days_per_month = ?5,
+                late_minute_rate_piasters = ?6, late_deduction_tiers_json = ?7,
+                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'), updated_by_user_id = ?8
+          WHERE id = 'global'",
+        vec![
+            wasm_bindgen::JsValue::from_f64(next.grace_minutes as f64),
+            wasm_bindgen::JsValue::from_f64(next.window_open_minutes as f64),
+            wasm_bindgen::JsValue::from_f64(next.window_close_minutes as f64),
+            wasm_bindgen::JsValue::from_f64(next.late_deduction_enabled as f64),
+            wasm_bindgen::JsValue::from_f64(next.rest_days_per_month as f64),
+            wasm_bindgen::JsValue::from_f64(next.late_minute_rate_piasters as f64),
+            match next.late_deduction_tiers_json.as_deref() {
+                Some(text) => wasm_bindgen::JsValue::from_str(text),
+                None => wasm_bindgen::JsValue::NULL,
+            },
+            wasm_bindgen::JsValue::from_str(&actor.id),
+        ],
+    )
+}
+
+// ============ إعادة التعيين للقيمة الافتراضية (الجزء ٩) ============
+//
+// الافتراضي بيتقرا من القاعدة (`settings.default_value` و`rule_limits.default_value`،
+// ترحيل `0069`)، مش من الكود: نفس قاعدة الكتالوج ٧. افتراضي غير مسجّل = ٥٠٠.
+
+/// `POST /v1/settings/:key/reset` — إرجاع إعداد لقيمته الافتراضية (مدير التشغيل بس).
+pub async fn reset_setting(req: &Request, env: &Env, key: &str) -> Result<Response, ApiError> {
+    let actor = require_ops_settings(req, env).await?;
+    let db = db(env)?;
+
+    // قواعد الحضور: الافتراضي في `rule_limits`، والكتابة في `attendance_rules`.
+    if let Some(field) = rules_field(key) {
+        return reset_rule_field(&db, &actor, key, field).await;
+    }
+
+    let row = bound(
+        &db,
+        &format!("SELECT {SETTING_COLUMNS} FROM settings WHERE key = ?1"),
+        &[wasm_bindgen::JsValue::from_str(key)],
+    )?
+    .first::<SettingRow>(None)
+    .await
+    .map_err(|_| ApiError::Internal("failed to read setting"))?
+    .ok_or(ApiError::NotFound)?;
+
+    if row.deprecated == 1 {
+        return Err(ApiError::Validation(
+            "الإعداد ده ملغي ومابيتحكمش في أي حاجة — مش بيتعاد تعيينه",
+        ));
+    }
+    let default = row
+        .default_value
+        .as_deref()
+        .ok_or(ApiError::Internal("setting has no recorded default"))?;
+    if row.value == default {
+        return Err(ApiError::Validation(
+            "الإعداد على قيمته الافتراضية — مفيش تعديل",
+        ));
+    }
+
+    let before = typed_value(&row.value, &row.value_type).to_string();
+    let after = typed_value(default, &row.value_type).to_string();
+    run_batch_n(
+        &db,
+        vec![
+            (
+                "UPDATE settings SET value = ?1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+                        updated_by = ?2
+                  WHERE key = ?3",
+                vec![
+                    wasm_bindgen::JsValue::from_str(default),
+                    wasm_bindgen::JsValue::from_str(&actor.id),
+                    wasm_bindgen::JsValue::from_str(key),
+                ],
+            ),
+            audit_statement(&actor, "settings.reset", "setting", key, before, after),
+        ],
+    )
+    .await?;
+
+    http::json(
+        &serde_json::json!({
+            "key": key,
+            "value": typed_value(default, &row.value_type),
+            "old_value": typed_value(&row.value, &row.value_type),
+            "default": typed_value(default, &row.value_type),
+            "source": "settings",
+            "reset": true,
+        }),
+        200,
+    )
+}
+
+/// إعادة حقل من قواعد الحضور لافتراضيها المسجّل في `rule_limits`.
+async fn reset_rule_field(
+    db: &worker::D1Database,
+    actor: &UserRow,
+    key: &str,
+    field: &str,
+) -> Result<Response, ApiError> {
+    let before = load_global_rules(db).await?;
+    let mut next = before.clone();
+
+    if field == "late_deduction_tiers_json" {
+        // افتراضي الشرائح NULL (مفيش شرائح)، والقيمة دي مش رقم فمالهاش صف في `rule_limits`.
+        if before.late_deduction_tiers_json.is_none() {
+            return Err(ApiError::Validation(
+                "الإعداد على قيمته الافتراضية — مفيش تعديل",
+            ));
+        }
+        next.late_deduction_tiers_json = None;
+    } else {
+        let (min, max) = crate::parts::time::rules::rule_limits(db, field)
+            .await?
+            .ok_or(ApiError::Internal("rule limits are missing for this field"))?;
+        let default = crate::parts::time::rules::rule_default(db, field)
+            .await?
+            .ok_or(ApiError::Internal("rule default is missing for this field"))?;
+        // افتراضي بره حدوده = بيانات القاعدة غلط، مش قيمة تتجاهل.
+        if default < min || default > max {
+            return Err(ApiError::Internal("rule default is outside its limits"));
+        }
+        if before.get(field) == Some(default) {
+            return Err(ApiError::Validation(
+                "الإعداد على قيمته الافتراضية — مفيش تعديل",
+            ));
+        }
+        next.set(field, default);
+    }
+
+    let (old_json, new_json) = {
+        let (old_value, _) = rules_view(&before, field);
+        let (new_value, _) = rules_view(&next, field);
+        (old_value.to_string(), new_value.to_string())
+    };
+    run_batch_n(
+        db,
+        vec![
+            rules_update_statement(&next, actor),
+            audit_statement(actor, "settings.reset", "attendance_rules", "global", old_json, new_json),
+        ],
+    )
+    .await?;
+
+    let (value, value_type) = rules_view(&next, field);
+    http::json(
+        &serde_json::json!({
+            "key": key,
+            "value": value,
+            "value_type": value_type,
+            "source": "attendance_rules",
+            "reset": true,
         }),
         200,
     )

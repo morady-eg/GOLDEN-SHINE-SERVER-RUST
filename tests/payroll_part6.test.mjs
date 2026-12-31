@@ -662,3 +662,131 @@ test("تأخير في يوم إيقاف: صفر خصم وصفر سطر تأخي�
                           WHERE p.month = '2026-12' AND p.employee_id = '${id}' AND l.kind = 'late'`);
   assert.equal(one(lateLines), 0, `مفيش سطر تأخير: ${lateLines}`);
 });
+
+// ============ الجزء ٩ — الأرقام اللي بتحرك فلوس: تعديلها من الأدمن بيغيّر المرتب ============
+// كل رقم من الـ١٣ رقم ليه اختبار هنا أو في `settings_reset_part9.test.mjs`.
+// الاختبار بيرجّع الإعداد لقيمته الأصلية في الآخر، لأن ترتيب تشغيل الملفات مش مضمون.
+
+async function settingValue(key) {
+  const list = (await (await get("/v1/settings", await ops())).json()).settings;
+  const row = list.find((item) => item.key === key);
+  assert.ok(row, `الإعداد ${key} مش موجود في GET /v1/settings`);
+  return Number(row.value);
+}
+
+async function setSetting(key, value) {
+  const res = await put(`/v1/settings/${key}`, { value }, await ops());
+  assert.equal(res.status, 200, `تعديل ${key} فشل: ${res.status} ${await res.clone().text()}`);
+}
+
+function auditCount(action, entityId) {
+  return one(sql(`SELECT count(*) AS c FROM audit_log WHERE action = '${action}' AND entity_id = '${entityId}'`));
+}
+
+test("الجزء ٩: تعديل payroll.month_days بيغيّر المستحق، والتدقيق بيتسجل", async () => {
+  await opsSession();
+  const headers = await ops();
+  const original = await settingValue("payroll.month_days");
+  const other = original === 30 ? 28 : 30;
+  const worker = await makeEmployee(121, 420000); // ٤٢٠٠ جنيه
+  const id = worker.id;
+  sql(`UPDATE employees SET hired_at = '2026-11-01' WHERE id = '${id}'`);
+  sql(`UPDATE employee_salaries SET effective_from = '2026-11-01' WHERE employee_id = '${id}'`);
+  seedAttendance(id, "2026-11", 14);
+  const earned = async () => {
+    const res = await post("/v1/payroll/months/2026-11/compute", {}, headers);
+    assert.equal(res.status, 200, `الحساب فشل: ${res.status} ${await res.clone().text()}`);
+    return one(payslip("2026-11", id), "earned_piasters");
+  };
+  // ٤٢٠٠ جنيه ÷ ٣٠ × ١٤ = ١٩٦٠٠٠ بالظبط، و÷ ٢٨ × ١٤ = ٢١٠٠٠٠ بالظبط.
+  const expected = (monthDays) => (monthDays === 30 ? 196000 : 210000);
+  const auditsBefore = auditCount("settings.updated", "payroll.month_days");
+  try {
+    assert.equal(await earned(), expected(original), `القيمة الحالية ${original}`);
+    await setSetting("payroll.month_days", other);
+    assert.equal(await earned(), expected(other), `بعد التعديل لـ${other}`);
+  } finally {
+    await put("/v1/settings/payroll.month_days", { value: original }, headers);
+  }
+  assert.equal(await earned(), expected(original), "رجع للأصل بعد الإرجاع");
+  assert.ok(
+    auditCount("settings.updated", "payroll.month_days") > auditsBefore,
+    "تعديل الإعداد لازم يتسجل في audit_log",
+  );
+});
+
+test("الجزء ٩: تعديل payroll.paid_days_cap بيغيّر الأيام المدفوعة والمستحق", async () => {
+  await opsSession();
+  const headers = await ops();
+  const original = await settingValue("payroll.paid_days_cap");
+  const other = 20;
+  const worker = await makeEmployee(122, 300000); // ٣٠٠٠ جنيه
+  const id = worker.id;
+  sql(`UPDATE employees SET hired_at = '2026-10-01' WHERE id = '${id}'`);
+  sql(`UPDATE employee_salaries SET effective_from = '2026-10-01' WHERE employee_id = '${id}'`);
+  seedAttendance(id, "2026-10", 30);
+  const read = async () => {
+    const res = await post("/v1/payroll/months/2026-10/compute", {}, headers);
+    assert.equal(res.status, 200, `الحساب فشل: ${res.status} ${await res.clone().text()}`);
+    const row = payslip("2026-10", id);
+    return { paid: one(row, "paid_days"), earned: one(row, "earned_piasters") };
+  };
+  const auditsBefore = auditCount("settings.updated", "payroll.paid_days_cap");
+  try {
+    const full = await read();
+    assert.equal(full.paid, 30, `٣٠ يوم مدفوعة بسقف ${original}`);
+    assert.equal(full.earned, 300000, "المستحق = الأساسي");
+    await setSetting("payroll.paid_days_cap", other);
+    const capped = await read();
+    assert.equal(capped.paid, other, `الأيام المدفوعة اتنزلت لـ${other}`);
+    assert.equal(capped.earned, 200000, "٣٠٠٠ ÷ ٣٠ × ٢٠ = ٢٠٠٠ جنيه");
+  } finally {
+    await put("/v1/settings/payroll.paid_days_cap", { value: original }, headers);
+  }
+  assert.ok(
+    auditCount("settings.updated", "payroll.paid_days_cap") > auditsBefore,
+    "تعديل الإعداد لازم يتسجل في audit_log",
+  );
+});
+
+test("الجزء ٩: تعديل payroll.rest_cap_per_month بيغيّر أيام الراحة المدفوعة", async () => {
+  await opsSession();
+  const headers = await ops();
+  const original = await settingValue("payroll.rest_cap_per_month");
+  const other = 2;
+  const worker = await makeEmployee(123, 300000);
+  const id = worker.id;
+  sql(`UPDATE employees SET hired_at = '2026-09-01' WHERE id = '${id}'`);
+  sql(`UPDATE employee_salaries SET effective_from = '2026-09-01' WHERE employee_id = '${id}'`);
+  seedAttendance(id, "2026-09", 26);
+  // ٤ أيام راحة معتمدة في آخر الشهر: بالسقف الافتراضي كلها مدفوعة، وبسقف ٢ اتنين بس.
+  sql(`INSERT INTO rest_days (id, employee_id, work_date, status, source) VALUES
+        ('rd9-${RUN}-a1', '${id}', '2026-09-27', 'approved', 'ops'),
+        ('rd9-${RUN}-a2', '${id}', '2026-09-28', 'approved', 'ops'),
+        ('rd9-${RUN}-a3', '${id}', '2026-09-29', 'approved', 'ops'),
+        ('rd9-${RUN}-a4', '${id}', '2026-09-30', 'approved', 'ops')`);
+  const read = async () => {
+    const res = await post("/v1/payroll/months/2026-09/compute", {}, headers);
+    assert.equal(res.status, 200, `الحساب فشل: ${res.status} ${await res.clone().text()}`);
+    const row = payslip("2026-09", id);
+    return { rest: one(row, "rest_days"), paid: one(row, "paid_days"), earned: one(row, "earned_piasters") };
+  };
+  const auditsBefore = auditCount("settings.updated", "payroll.rest_cap_per_month");
+  try {
+    const full = await read();
+    assert.equal(full.rest, 4, `٤ أيام راحة بسقف ${original}`);
+    assert.equal(full.paid, 30, "٢٦ حضور + ٤ راحة = ٣٠");
+    assert.equal(full.earned, 300000, "المستحق = الأساسي");
+    await setSetting("payroll.rest_cap_per_month", other);
+    const capped = await read();
+    assert.equal(capped.rest, other, `أيام الراحة اتنزلت لـ${other}`);
+    assert.equal(capped.paid, 28, "٢٦ + ٢ = ٢٨");
+    assert.equal(capped.earned, 280000, "٣٠٠٠ ÷ ٣٠ × ٢٨ = ٢٨٠٠ جنيه");
+  } finally {
+    await put("/v1/settings/payroll.rest_cap_per_month", { value: original }, headers);
+  }
+  assert.ok(
+    auditCount("settings.updated", "payroll.rest_cap_per_month") > auditsBefore,
+    "تعديل الإعداد لازم يتسجل في audit_log",
+  );
+});

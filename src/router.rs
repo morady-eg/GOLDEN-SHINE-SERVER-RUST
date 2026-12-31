@@ -217,6 +217,16 @@ fn setting_key(path: &str) -> Option<String> {
     Some(rest.to_string())
 }
 
+/// `/v1/settings/<key>/reset` — إعادة الإعداد لقيمته الافتراضية.
+fn setting_reset_key(path: &str) -> Option<String> {
+    let rest = path.strip_prefix("/v1/settings/")?;
+    let key = rest.strip_suffix("/reset")?;
+    if key.is_empty() || key.contains('/') {
+        return None;
+    }
+    Some(key.to_string())
+}
+
 /// `/v1/approvals/<id>/<action>`.
 fn approval_action(path: &str) -> Option<(&'static str, String)> {
     let rest = path.strip_prefix("/v1/approvals/")?;
@@ -365,6 +375,7 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         _ if leave_id(&path).is_some() => &["PATCH"],
         _ if leave_action(&path).is_some() => &["POST"],
         _ if rest_day_cancel(&path).is_some() => &["POST"],
+        _ if setting_reset_key(&path).is_some() => &["POST"],
         _ if setting_key(&path).is_some() => &["PUT"],
         _ if approval_action(&path).is_some() => &["POST"],
         _ if role_permissions_code(&path).is_some() => &["PUT"],
@@ -581,6 +592,10 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
         _ if rest_day_cancel(&path).is_some() => {
             let id = rest_day_cancel(&path).unwrap_or_default();
             crate::parts::attendance::leaves::cancel_rest_day(req, env, &id).await
+        }
+        _ if setting_reset_key(&path).is_some() => {
+            let key = setting_reset_key(&path).unwrap_or_default();
+            crate::parts::attendance::settings::reset_setting(&req, env, &key).await
         }
         _ if setting_key(&path).is_some() => {
             let key = setting_key(&path).unwrap_or_default();

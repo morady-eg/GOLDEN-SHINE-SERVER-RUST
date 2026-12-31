@@ -618,6 +618,7 @@ wait_health "$PORT" 60 /tmp/server-notifications.log || { note "السيرفر �
 curl -s -m 60 -o /dev/null -X POST -H "x-migrate-token: $MIGRATE_TOKEN" \
   -H 'content-type: application/json' -d '{}' "http://127.0.0.1:$PORT/v1/admin/migrate"
 run_suite "الإشعارات والمهام (الجزء ٨)" tests/notifications_part8.test.mjs || true
+run_suite "الإعدادات وإعادة التعيين (الجزء ٩)" tests/settings_reset_part9.test.mjs || true
 kill_all; wait_gone || true
 
 say "٥) بناء الإنتاج (بدون ميزة حقن الأعطال) وإثبات إن الهيدر مش موجود في الملف"

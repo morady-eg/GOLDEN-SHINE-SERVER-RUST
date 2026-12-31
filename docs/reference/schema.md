@@ -7,7 +7,7 @@
 | الجدول | الغرض | أهم الأعمدة |
 |---|---|---|
 | `schema_migrations` | سجل الترحيلات | `version`, `applied_at`, `checksum` |
-| `settings` | كل رقم/قاعدة بتتعدل من الأدمن | `key`, `value` (JSON), `value_type`, `section`, `editable_by` |
+| `settings` | كل رقم/قاعدة بتتعدل من الأدمن | `key`, `value` (JSON), `value_type`, `section`, `editable_by`, `min_value`, `max_value`, `default_value` (الافتراضي المسجّل، `0069`)، `deprecated` (`0069`) |
 | `audit_log` | سجل التدقيق | `at`, `actor_user_id`, `action`, `entity_type`, `entity_id`, `before_json`, `after_json` |
 | `jobs` | طابور المهام | `kind`, `payload_json`, `dedupe_key`, `status`, `attempts`, `run_after` |
 | `error_log` | الأخطاء | `at`, `path`, `message`, `stack` |

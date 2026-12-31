@@ -47,8 +47,9 @@
 
 | المسار | الميثود | الصلاحية | ملاحظات |
 |---|---|---|---|
-| `/v1/settings` | GET | `settings.edit` + دور `ops` | كل الإعدادات الفعالة: `key`, `value`, `value_type`, `section`, `label_ar`, `min`, `max`, `source`, `updated_at`. قواعد الحضور بتيجي بمفاتيح `attendance.*` ومصدرها `attendance_rules` |
+| `/v1/settings` | GET | `settings.edit` + دور `ops` | كل الإعدادات الفعالة: `key`, `value`, `value_type`, `section`, `label_ar`, `min`, `max`, `default`, `deprecated`, `source`, `updated_at`. قواعد الحضور بتيجي بمفاتيح `attendance.*` ومصدرها `attendance_rules` |
 | `/v1/settings/:key` | PUT | نفس السابق | `{value}`؛ بيتحقق من النوع ومن `min_value`/`max_value` في القاعدة. مفتاح مش موجود = 404، قيمة بره الحدود أو بنوع غلط أو زي ما هي = 422، وكل تعديل بيتسجل في `audit_log` (`settings.updated`) بالقيمة القديمة والجديدة |
+| `/v1/settings/:key/reset` | POST | نفس السابق | مفيش جسم. بيرجّع الإعداد لافتراضيها من القاعدة (`settings.default_value` / `rule_limits.default_value`، ترحيل `0069`)؛ الرد: `{key, value, old_value, default, source, reset}`. القيمة أصلاً على الافتراضي = 422، مفتاح مش موجود = 404، افتراضي غير مسجّل أو بره حدوده = 500، إعداد ملغي = 422. كل إعادة بتتسجل في `audit_log` (`settings.reset`) |
 
 **قيمة واحدة، مكان واحد:** القيم اللي ليها استثناء لكل موقع أو مجموعة (السماحية، نافذة البصمة،
 سويتش الخصم وشرائحه، أيام الراحة في الشهر) مكانها `attendance_rules` + `rule_overrides`، وبتتقرا

@@ -970,6 +970,9 @@ test("بند ٣٥: جزاء ops نافذ على طول، والاعتماد ال
   const item = await makeCatalogItem(`جزاء اعتماد ذاتي ${RUN}293`, 1);
   // ندي ops صلاحية إنشاء الجزاء عشان نقدر نجرّب الحالة.
   sql("INSERT OR IGNORE INTO role_permissions (role_id, permission_key) VALUES ('role-ops', 'penalties.create')");
+  // مسار الاعتماد بيتطلب صلاحية الإلغاء كمان؛ من غيرها الرد 403 «مش معاك صلاحية» ومش بنوصل
+  // لفحص الاعتماد الذاتي اللي بنختبره.
+  sql("INSERT OR IGNORE INTO role_permissions (role_id, permission_key) VALUES ('role-ops', 'penalties.cancel')");
   try {
     // (١) قاعدة محمد: الجزاء اللي بيعمله ops نافذ على طول، مفيش اعتماد مطلوب.
     const created = await post("/v1/penalties",
@@ -998,6 +1001,7 @@ test("بند ٣٥: جزاء ops نافذ على طول، والاعتماد ال
     sql(`DELETE FROM penalties WHERE id = '${pendingId}'`);
   } finally {
     sql("DELETE FROM role_permissions WHERE role_id = 'role-ops' AND permission_key = 'penalties.create'");
+    sql("DELETE FROM role_permissions WHERE role_id = 'role-ops' AND permission_key = 'penalties.cancel'");
   }
 });
 

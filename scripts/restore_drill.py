@@ -53,6 +53,39 @@ def table_names(connection):
     }
 
 
+def normalize_sql(text):
+    """تطبيع SQL مع **الحفاظ على النصوص الحرفية**.
+
+    المسافات بتتوحّد والحالة بتتوطّى للكلمات المفتاحية بس — أي حاجة جوّه `'...'` أو `"..."` أو
+    backtick بتفضل زي ما هي. من غير كده فهرسان جزئيان بشرطين `'ACTIVE'` و`'active'` بيتطبعوا
+    لنفس النص والفحص يقول تطابق رغم اختلاف الشرط.
+    """
+    out = []
+    quote = None
+    pending_space = False
+    for character in text:
+        if quote:
+            out.append(character)
+            if character == quote:
+                quote = None
+            continue
+        if character in ("'", '"', "`"):
+            if pending_space and out:
+                out.append(" ")
+            pending_space = False
+            quote = character
+            out.append(character)
+            continue
+        if character.isspace():
+            pending_space = True
+            continue
+        if pending_space and out:
+            out.append(" ")
+        pending_space = False
+        out.append(character.lower())
+    return "".join(out).strip()
+
+
 def structure(connection, name):
     """بنية الجدول كاملة.
 
@@ -79,7 +112,7 @@ def structure(connection, name):
         # التعريف النصي بيتطابق بعد التطبيع: D1 وSQLite المباشر بيكتبوا نفس الـSQL
         # بمسافات/حالة أحرف مختلفة، والمقارنة الخام بتطلع فروق مش حقيقية.
         raw = (definition[0] if definition and definition[0] else "") or ""
-        normalized = " ".join(raw.lower().split())
+        normalized = normalize_sql(raw)
         normalized = normalized.replace("if not exists ", "")
         indexes.append((index_name, unique, origin, partial, tuple(members), normalized))
     foreign = sorted(

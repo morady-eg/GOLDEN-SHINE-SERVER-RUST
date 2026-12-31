@@ -1,40 +1,107 @@
-"""اختبارات سلبية لتدريب الاستعادة: كل تشويه لازم يخلّي `restore_drill.py` يرجّع ١.
+"""اختبارات سلبية لتدريب الاستعادة: كل تشويه لازم يخلّي `restore_drill.py` يرجّع ١ **ولسبب صح**.
 
-بيشتغل على نسخة من ملفات الترحيل في `/tmp` (مفيش أي تعديل على الريبو)، وبيسيب قواعد
-المقارنة في `/tmp/drill/selftest/`. الاستخدام: python3 scripts/restore_drill_selftest.py
+مش كفاية إن الـexit code يبقى ١ — ممكن يكون كراش أو فشل ترحيل مش اكتشاف. عشان كده كل حالة
+بتتأكد كمان من: (١) إن سطر الإجمالي فيه عدد فروق البنية المتوقع، (٢) إن الجدول المقصود
+متعَلّم `بنية-مختلفة` (أو سليم في الحالة اللي لازم تنجح).
+
+بيشتغل على نسخة من ملفات الترحيل في `/tmp` (مفيش أي تعديل على الريبو)، وبيضيف فهارس مؤقتة على
+القاعدة المصدر عشان الحالات تبقى حقيقية، وبيمسحها في الآخر. الاستخدام:
+python3 scripts/restore_drill_selftest.py
 """
+import glob
 import os
 import re
+import sqlite3
 import shutil
 import subprocess
 import sys
 
 WORK = "/tmp/drill/selftest"
 MIGRATIONS = "migrations"
+# فهارس بيضيفها الاختبار على القاعدة المصدر، وبتتشال في الآخر عشان القاعدة تفضل زي ما هي.
+TEMP_INDEXES = (
+    "idx_drill_unique",
+    "idx_drill_two",
+    "idx_drill_partial",
+    "idx_drill_order",
+    "idx_drill_coll",
+)
+ADDED = []
 
 
-def prepare_migrations(mutate=None, drop_table=None):
-    """نسخة من ملفات الترحيل، مع تعديل واحد اختياري أو حذف جدول."""
+def source_database():
+    files = [
+        path
+        for path in glob.glob(".wrangler/state/v3/d1/miniflare-D1DatabaseObject/*.sqlite")
+        if "metadata" not in path
+    ]
+    if not files:
+        print("مفيش قاعدة مصدر محلية")
+        sys.exit(1)
+    return files[0]
+
+
+def ensure_source_index(statement):
+    """بيضيف فهرس على القاعدة المصدر، ويسجّله عشان الحالات اللي لازم تنجح تعيده."""
+    connection = sqlite3.connect(source_database())
+    connection.execute(statement)
+    connection.commit()
+    connection.close()
+    ADDED.append(statement.rstrip(";") + ";")
+
+
+def drop_source_indexes():
+    connection = sqlite3.connect(source_database())
+    for name in TEMP_INDEXES:
+        connection.execute('DROP INDEX IF EXISTS "%s"' % name)
+    connection.commit()
+    connection.close()
+
+
+def prepare_migrations(mutate=None, file_mutate=None):
+    """نسخة من ملفات الترحيل.
+
+    - `mutate`: بيتطبّق على آخر ملف بس (بعد ما كل الجداول تكون اتعملت).
+    - `file_mutate`: (جزء من اسم الملف، دالة) للتعديل جوّه ملف ترحيل معيّن.
+    """
     target = os.path.join(WORK, "migrations")
     if os.path.exists(target):
         shutil.rmtree(target)
     os.makedirs(target)
-    for name in sorted(os.listdir(MIGRATIONS)):
-        if not name.endswith(".sql"):
-            continue
+    names = [name for name in sorted(os.listdir(MIGRATIONS)) if name.endswith(".sql")]
+    last = names[-1] if names else None
+    for name in names:
         text = open(os.path.join(MIGRATIONS, name)).read()
-        if drop_table and re.search(r"CREATE TABLE IF NOT EXISTS %s\b" % drop_table, text):
-            # نقلل الجدول من الترحيلات: بنشيل الجملة بس، والصفوف هتفضل في الملفات.
-            text = re.sub(
-                r"CREATE TABLE IF NOT EXISTS %s\b.*?\);" % drop_table, "", text, flags=re.S
-            )
-        if mutate:
+        if mutate and name == last:
             text = mutate(text)
+        if file_mutate and file_mutate[0] in name:
+            text = file_mutate[1](text)
         open(os.path.join(target, name), "w").write(text)
     return target
 
 
-def run_case(label, migrations, expect_fail=True):
+def append_sql(statement):
+    def mutate(text):
+        return text + "\n" + statement + "\n"
+
+    return mutate
+
+
+def table_state(output, table):
+    """حالة جدول في جدول المقارنة: 'flagged' / 'clean' / None لو السطر مش موجود."""
+    for line in output.splitlines():
+        if not line.startswith(table + " "):
+            continue
+        if "بنية-مختلفة" in line:
+            return "flagged"
+        if "✅" in line:
+            return "clean"
+        return "unknown"
+    return None
+
+
+def run_case(label, migrations, expect, totals=None, flagged=(), clean=()):
+    """expect: "ok" أو "fail". totals: نص لازم يظهر في سطر الإجمالي. flagged/clean: جداول."""
     restored = os.path.join(WORK, "restored.sqlite")
     command = [
         sys.executable,
@@ -48,53 +115,163 @@ def run_case(label, migrations, expect_fail=True):
     ]
     result = subprocess.run(command, capture_output=True, text=True)
     failed = result.returncode != 0
-    ok = failed if expect_fail else not failed
-    print("%-40s %s (exit %d)" % (label, "✅" if ok else "❌", result.returncode))
+    ok = failed if expect == "fail" else not failed
+    problems = []
+    if totals and totals not in result.stdout:
+        ok = False
+        problems.append("سطر الإجمالي مش فيه: %s" % totals)
+    for table in flagged:
+        if table_state(result.stdout, table) != "flagged":
+            ok = False
+            problems.append("الجدول %s المفروض يتعلّم بنية-مختلفة" % table)
+    for table in clean:
+        if table_state(result.stdout, table) != "clean":
+            ok = False
+            problems.append("الجدول %s المفروض يبقى سليم" % table)
+    print("%-42s %s (exit %d)" % (label, "✅" if ok else "❌", result.returncode))
+    for problem in problems:
+        print("   ", problem)
     if not ok:
-        print(result.stdout[-1500:])
-        print(result.stderr[-800:])
+        print(result.stdout[-1200:])
+        print(result.stderr[-600:])
     return ok
 
 
 def main():
-    if not os.path.isdir("/tmp/drill/objects"):
-        print("شغّل scripts/restore-drill.sh الأول (مفيش كائنات في /tmp/drill/objects)")
-        return 1
-    os.makedirs(WORK, exist_ok=True)
+    if os.path.exists(WORK):
+        shutil.rmtree(WORK)
+    os.makedirs(WORK)
     results = []
-
-    # ١) الأساس: نفس الترحيلات ⇒ لازم ينجح.
-    results.append(run_case("نفس الترحيلات (لازم ينجح)", prepare_migrations(), expect_fail=False))
-
-    # ٢) فهرس بدون unique: نشيل UNIQUE من فهرس مفتاح أساسي/فريد.
-    def drop_unique(text):
-        return re.sub(r"CREATE UNIQUE INDEX", "CREATE INDEX", text)
-
-    results.append(run_case("فهرس بلا UNIQUE", prepare_migrations(drop_unique)))
-
-    # ٣) ترتيب أعمدة فهرس مركّب معكوس (idx_jobs_due على status, run_after).
-    def reorder_index(text):
-        return text.replace(
-            "idx_jobs_due ON jobs(status, run_after)",
-            "idx_jobs_due ON jobs(run_after, status)",
+    try:
+        # ١) الأساس: نفس الترحيلات لازم تنجح.
+        results.append(
+            run_case(
+                "نفس الترحيلات (لازم ينجح)",
+                prepare_migrations(),
+                "ok",
+                totals="اختلاف عدد 0 · اختلاف بنية 0 · اختلاف مجموعات 0",
+                clean=("users", "settings", "attendance"),
+            )
         )
 
-    results.append(run_case("ترتيب أعمدة الفهرس معكوس", prepare_migrations(reorder_index)))
-
-    # ٤) سلوك مفتاح أجنبي مختلف (ON DELETE).
-    def change_fk(text):
-        return text.replace("ON DELETE CASCADE", "ON DELETE SET NULL").replace(
-            "ON DELETE RESTRICT", "ON DELETE CASCADE"
+        # ٢) نفس الفهرس بس من غير UNIQUE (المصدر UNIQUE).
+        ensure_source_index("CREATE UNIQUE INDEX IF NOT EXISTS idx_drill_unique ON users(employee_id)")
+        results.append(
+            run_case(
+                "فهرس بلا UNIQUE",
+                prepare_migrations(append_sql("CREATE INDEX IF NOT EXISTS idx_drill_unique ON users(employee_id);")),
+                "fail",
+                flagged=("users",),
+            )
         )
 
-    results.append(run_case("ON DELETE مختلف", prepare_migrations(change_fk)))
+        # ٣) نفس الفهرس بترتيب أعمدة معكوس.
+        ensure_source_index("CREATE INDEX IF NOT EXISTS idx_drill_two ON users(employee_id, status)")
+        results.append(
+            run_case(
+                "ترتيب أعمدة الفهرس معكوس",
+                prepare_migrations(
+                    append_sql("CREATE INDEX IF NOT EXISTS idx_drill_two ON users(status, employee_id);")
+                ),
+                "fail",
+                flagged=("users",),
+            )
+        )
 
-    # ٥) جدول ناقص في المستعاد.
-    results.append(run_case("جدول ناقص في المستعاد", prepare_migrations(drop_table="settings")))
+        # ٤) ON DELETE مختلف على جدول موجود (من غير ما نضيف جدول جديد).
+        results.append(
+            run_case(
+                "ON DELETE مختلف",
+                prepare_migrations(
+                    file_mutate=(
+                        "0013_attendance",
+                        lambda text: text.replace("ON DELETE CASCADE", "ON DELETE RESTRICT"),
+                    )
+                ),
+                "fail",
+                flagged=("attendance",),
+            )
+        )
 
-    passed = all(results)
-    print("\nالنتيجة: %d/%d" % (sum(1 for item in results if item), len(results)))
-    return 0 if passed else 1
+        # ٥) جدول زيادة في المستعاد ⇒ اختلاف مجموعات (مش كراش).
+        results.append(
+            run_case(
+                "جدول زيادة في المستعاد",
+                prepare_migrations(append_sql("CREATE TABLE IF NOT EXISTS drill_extra (id INTEGER PRIMARY KEY);")),
+                "fail",
+                totals="اختلاف مجموعات 1",
+            )
+        )
+
+        # ٦) فهرس جزئي بنفس الشرط (نفس الحالة الحرفية) ⇒ لازم ينجح.
+        ensure_source_index(
+            "CREATE INDEX IF NOT EXISTS idx_drill_partial ON settings(key) WHERE value = 'ACTIVE'"
+        )
+        results.append(
+            run_case(
+                "فهرس جزئي بنفس الشرط (لازم ينجح)",
+                prepare_migrations(
+                    append_sql(
+                        "\n".join(
+                            ADDED
+                            + ["CREATE INDEX IF NOT EXISTS idx_drill_partial ON settings(key) WHERE value = 'ACTIVE';"]
+                        )
+                    )
+                ),
+                "ok",
+                totals="اختلاف بنية 0",
+                clean=("settings",),
+            )
+        )
+
+        # ٧) نفس الفهرس الجزئي بشرط مختلف في حالة الأحرف ⇒ لازم يفشل.
+        results.append(
+            run_case(
+                "فهرس جزئي بشرط مختلف الحالة",
+                prepare_migrations(
+                    append_sql(
+                        "CREATE INDEX IF NOT EXISTS idx_drill_partial ON settings(key) WHERE value = 'active';"
+                    )
+                ),
+                "fail",
+                flagged=("settings",),
+            )
+        )
+
+        # ٨) الفهرس الجزئي غايب من المستعاد ⇒ لازم يفشل.
+        results.append(
+            run_case("فهرس جزئي غائب", prepare_migrations(), "fail", flagged=("settings",))
+        )
+
+        # ٩) اختلاف DESC.
+        ensure_source_index("CREATE INDEX IF NOT EXISTS idx_drill_order ON settings(key ASC)")
+        results.append(
+            run_case(
+                "اختلاف DESC في الفهرس",
+                prepare_migrations(
+                    append_sql("CREATE INDEX IF NOT EXISTS idx_drill_order ON settings(key DESC);")
+                ),
+                "fail",
+                flagged=("settings",),
+            )
+        )
+
+        # ١٠) اختلاف COLLATION.
+        ensure_source_index("CREATE INDEX IF NOT EXISTS idx_drill_coll ON settings(key COLLATE NOCASE)")
+        results.append(
+            run_case(
+                "اختلاف COLLATION في الفهرس",
+                prepare_migrations(append_sql("CREATE INDEX IF NOT EXISTS idx_drill_coll ON settings(key);")),
+                "fail",
+                flagged=("settings",),
+            )
+        )
+    finally:
+        drop_source_indexes()
+
+    passed = sum(1 for item in results if item)
+    print("\nالنتيجة: %d/%d" % (passed, len(results)))
+    return 0 if passed == len(results) else 1
 
 
 if __name__ == "__main__":

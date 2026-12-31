@@ -984,9 +984,11 @@ test("بند ٣٥: جزاء ops نافذ على طول، والاعتماد ال
     const opsUser = JSON.parse(sql(`SELECT id FROM users WHERE role_id = 'role-ops' LIMIT 1`))[0].results[0].id;
     const pendingId = crypto.randomUUID();
     const day = today();
+    // بند الجزاء فريد على (الموظف، البند، اليوم)، فبنستخدم بند تاني عشان ميتعارضش مع اللي فوق.
+    const item2 = await makeCatalogItem(`جزاء اعتماد ذاتي ٢ ${RUN}293`, 1);
     sql(`INSERT INTO penalties (id, employee_id, catalog_id, amount_piasters, work_date, reason,
                                 status, ops_approval_status, created_by_user_id)
-         VALUES ('${pendingId}', '${worker.employee.id}', '${item.id}', 1000, '${day}',
+         VALUES ('${pendingId}', '${worker.employee.id}', '${item2.id}', 1000, '${day}',
                  'جزاء مشرف', 'active', 'pending', '${opsUser}')`);
     const self = await post(`/v1/penalties/${pendingId}/approve`, {}, headers);
     assert.equal(self.status, 403, `اعتماد اللي أنشأه لازم ٤٠٣: ${self.status}`);

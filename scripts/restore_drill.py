@@ -1,7 +1,10 @@
-"""تدريب الاستعادة: ملفات النسخة ← قاعدة SQLite فاضية (نفس الترحيلات) ← مطابقة عدد الصفوف.
+"""تدريب الاستعادة: ملفات النسخة ← قاعدة SQLite فاضية (نفس الترحيلات) ← مطابقة تلاتية + فحص بنية.
 
-الاستخدام (بعد ما drill.sh يصدّر النسخة): python3 scripts/restore_drill.py
-بيرجع ٠ لو كل الجداول طابقت، و١ لو فيه اختلاف. مفيش أي اتصال بالإنتاج ولا بالشبكة.
+الاستخدام:
+    python3 scripts/restore_drill.py [--objects DIR] [--restored PATH] [--migrations DIR]
+
+بيرجع ٠ لو كل الجداول طابقت في العدد والبنية، و١ لو فيه أي اختلاف (عدد، بنية، أو مجموعة جداول).
+مفيش أي اتصال بالإنتاج ولا بالشبكة.
 """
 import glob
 import json
@@ -9,118 +12,187 @@ import os
 import sqlite3
 import sys
 
-OBJ = os.environ.get("DRILL_OBJECTS", "/tmp/drill/objects")
-DST = os.environ.get("DRILL_RESTORED", "/tmp/drill/restored.sqlite")
-SRC = [
-    p
-    for p in glob.glob(".wrangler/state/v3/d1/miniflare-D1DatabaseObject/*.sqlite")
-    if "metadata" not in p
-][0]
+DEFAULTS = {
+    "objects": os.environ.get("DRILL_OBJECTS", "/tmp/drill/objects"),
+    "restored": os.environ.get("DRILL_RESTORED", "/tmp/drill/restored.sqlite"),
+    "migrations": "migrations",
+}
 
-manifests = sorted(glob.glob(os.path.join(OBJ, "backup__*__manifest.json")))
-if not manifests:
-    print("مفيش manifest في", OBJ)
-    sys.exit(1)
-manifest_path = manifests[-1]
-day = os.path.basename(manifest_path).split("__")[1]
-manifest = json.load(open(manifest_path))
-print("النسخة:", day, "· البيئة:", manifest.get("env"), "· مسار التشغيل:", manifest.get("run_id", "-"))
 
-if os.path.exists(DST):
-    os.remove(DST)
-dst = sqlite3.connect(DST)
+def arguments():
+    options = dict(DEFAULTS)
+    argv = sys.argv[1:]
+    for index, item in enumerate(argv):
+        if item.startswith("--") and index + 1 < len(argv):
+            options[item[2:]] = argv[index + 1]
+    return options
 
-# ١) نفس الترحيلات على قاعدة فاضية
-for path in sorted(glob.glob("migrations/*.sql")):
-    try:
-        dst.executescript(open(path).read())
-    except sqlite3.Error as error:
-        print("migration failed:", path, error)
+
+def source_path():
+    files = [
+        path
+        for path in glob.glob(".wrangler/state/v3/d1/miniflare-D1DatabaseObject/*.sqlite")
+        if "metadata" not in path
+    ]
+    if not files:
+        print("مفيش قاعدة مصدر محلية")
         sys.exit(1)
-dst.commit()
+    return files[0]
 
-# ٢) إرجاع الصفوف من ملفات JSONL
-restored = {}
-for table in manifest["tables"]:
-    name = table["name"]
-    rows = 0
-    for chunk in table["chunks"]:
-        file_name = chunk["key"].replace("/", "__")
-        with open(os.path.join(OBJ, file_name)) as handle:
-            for line in handle:
-                if not line.strip():
-                    continue
-                row = json.loads(line)
-                row.pop("__rid", None)
-                columns = list(row.keys())
-                statement = 'INSERT OR REPLACE INTO "%s" (%s) VALUES (%s)' % (
-                    name,
-                    ",".join('"' + column + '"' for column in columns),
-                    ",".join("?" for _ in columns),
-                )
-                dst.execute(statement, [row[column] for column in columns])
-                rows += 1
-    restored[name] = rows
-dst.commit()
 
-# ٣) المطابقة التلاتية: المصدر ↔ الـmanifest ↔ المستعاد + فحص بنية الجداول
-src = sqlite3.connect(SRC)
+def table_names(connection):
+    return {
+        row[0]
+        for row in connection.execute(
+            # نفس استثناءات التصدير: جداول SQLite الداخلية، جداول الاختبار، وسجل الترحيلات
+            # (الأخير بيتولد من الترحيلات نفسها فمش جزء من النسخة).
+            "SELECT name FROM sqlite_master WHERE type = 'table' "
+            "AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '\\_test%' ESCAPE '\\' "
+            "AND name <> 'schema_migrations'"
+        )
+    }
 
 
 def structure(connection, name):
-    """بنية الجدول كاملة: أعمدة بترتيبها ونوعها وNOT NULL والافتراضي والمفتاح،
-    الفهارس بأعمدتها وترتيبها وunique، والمفاتيح الأجنبية بسلوك ON UPDATE/ON DELETE."""
+    """بنية الجدول كاملة.
+
+    - الأعمدة: `cid` (الترتيب الأصلي) ونوعها وNOT NULL والافتراضي والمفتاح.
+    - الفهارس: unique وorigin وpartial، وأعمدتها وترتيبها، وcollation وترتيب الفرز من
+      `index_xinfo`، وتعريف الفهرس من `sqlite_master.sql`.
+    - المفاتيح الأجنبية: الجدول والعمود والمرجع وON UPDATE وON DELETE وMATCH.
+    """
     columns = [
         (row[0], row[1], row[2] or "", row[3], row[4], row[5])
         for row in connection.execute('PRAGMA table_info("%s")' % name)
     ]
     indexes = []
     for row in connection.execute('PRAGMA index_list("%s")' % name):
-        index_name = row[1]
+        index_name, unique, origin, partial = row[1], row[2], row[3], row[4]
         members = [
-            (member[0], member[2])
-            for member in connection.execute('PRAGMA index_info("%s")' % index_name)
+            (member[0], member[2], member[3], member[4])  # seqno, column, desc, collation
+            for member in connection.execute('PRAGMA index_xinfo("%s")' % index_name)
+            if member[2] is not None
         ]
-        indexes.append((index_name, row[2], row[3], tuple(members)))
+        definition = connection.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?", (index_name,)
+        ).fetchone()
+        # التعريف النصي بيتطابق بعد التطبيع: D1 وSQLite المباشر بيكتبوا نفس الـSQL
+        # بمسافات/حالة أحرف مختلفة، والمقارنة الخام بتطلع فروق مش حقيقية.
+        raw = (definition[0] if definition and definition[0] else "") or ""
+        normalized = " ".join(raw.lower().split())
+        normalized = normalized.replace("if not exists ", "")
+        indexes.append((index_name, unique, origin, partial, tuple(members), normalized))
     foreign = sorted(
-        (row[2], row[3], row[4], row[5], row[6])
+        (row[2], row[3], row[4], row[5], row[6], row[7])  # table, from, to, on_update, on_delete, match
         for row in connection.execute('PRAGMA foreign_key_list("%s")' % name)
     )
     return {
+        # الترتيب هنا **بالـcid** (الترتيب الأصلي للأعمدة) مش أبجدي.
         "columns": sorted(columns, key=lambda item: item[0]),
         "indexes": sorted(indexes, key=lambda item: item[0]),
         "foreign": foreign,
     }
 
 
-print("%-32s %8s %9s %9s %s" % ("table", "source", "manifest", "restored", "structure"))
-count_mismatch = 0
-structure_mismatch = 0
-for table in manifest["tables"]:
-    name = table["name"]
-    source_count = src.execute('SELECT count(*) FROM "%s"' % name).fetchone()[0]
-    restored_count = restored.get(name, 0)
-    same_structure = structure(src, name) == structure(dst, name)
-    flags = ""
-    if not (source_count == restored_count == table["rows"]):
-        flags += " عدد-مختلف"
-        count_mismatch += 1
-    if not same_structure:
-        flags += " بنية-مختلفة"
-        structure_mismatch += 1
-    print(
-        "%-32s %8d %9d %9d %s%s"
-        % (name, source_count, table["rows"], restored_count, "✅" if same_structure else "❌", flags)
-    )
+def main():
+    options = arguments()
+    manifests = sorted(glob.glob(os.path.join(options["objects"], "backup__*__manifest.json")))
+    if not manifests:
+        print("مفيش manifest في", options["objects"])
+        return 1
+    manifest_path = manifests[-1]
+    day = os.path.basename(manifest_path).split("__")[1]
+    manifest = json.load(open(manifest_path))
+    print("النسخة:", day, "· البيئة:", manifest.get("env"), "· مسار التشغيل:", manifest.get("run_id", "-"))
 
-manifest_total = sum(table["rows"] for table in manifest["tables"])
-total_restored = sum(restored.values())
-total_source = sum(
-    src.execute('SELECT count(*) FROM "%s"' % table["name"]).fetchone()[0]
-    for table in manifest["tables"]
-)
-print(
-    "\nالإجمالي: المصدر %d · الـmanifest %d · المستعاد %d · اختلاف عدد %d · اختلاف بنية %d"
-    % (total_source, manifest_total, total_restored, count_mismatch, structure_mismatch)
-)
-sys.exit(0 if count_mismatch == 0 and structure_mismatch == 0 else 1)
+    restored_path = options["restored"]
+    if os.path.exists(restored_path):
+        os.remove(restored_path)
+    dst = sqlite3.connect(restored_path)
+
+    # ١) نفس الترحيلات على قاعدة فاضية
+    for path in sorted(glob.glob(os.path.join(options["migrations"], "*.sql"))):
+        try:
+            dst.executescript(open(path).read())
+        except sqlite3.Error as error:
+            print("migration failed:", path, error)
+            return 1
+    dst.commit()
+
+    # ٢) إرجاع الصفوف من ملفات JSONL
+    restored = {}
+    for table in manifest["tables"]:
+        name = table["name"]
+        rows = 0
+        for chunk in table["chunks"]:
+            file_name = chunk["key"].replace("/", "__")
+            with open(os.path.join(options["objects"], file_name)) as handle:
+                for line in handle:
+                    if not line.strip():
+                        continue
+                    row = json.loads(line)
+                    row.pop("__rid", None)
+                    columns = list(row.keys())
+                    statement = 'INSERT OR REPLACE INTO "%s" (%s) VALUES (%s)' % (
+                        name,
+                        ",".join('"' + column + '"' for column in columns),
+                        ",".join("?" for _ in columns),
+                    )
+                    dst.execute(statement, [row[column] for column in columns])
+                    rows += 1
+        restored[name] = rows
+    dst.commit()
+
+    # ٣) مطابقة تلاتية + فحص بنية + مطابقة مجموعات الجداول
+    src = sqlite3.connect(source_path())
+    source_tables = table_names(src)
+    restored_tables = table_names(dst)
+    manifest_tables = {table["name"] for table in manifest["tables"]}
+    set_mismatch = 0
+    if not (source_tables == restored_tables == manifest_tables):
+        set_mismatch = 1
+        print("\n⚠️ مجموعات الجداول مختلفة:")
+        for label, group in (
+            ("في المصدر بس", source_tables - restored_tables - manifest_tables),
+            ("في الـmanifest بس", manifest_tables - source_tables - restored_tables),
+            ("في المستعاد بس", restored_tables - source_tables - manifest_tables),
+        ):
+            if group:
+                print("  ", label, ":", ", ".join(sorted(group)))
+
+    print("%-32s %8s %9s %9s %s" % ("table", "source", "manifest", "restored", "structure"))
+    count_mismatch = 0
+    structure_mismatch = 0
+    for table in manifest["tables"]:
+        name = table["name"]
+        source_count = src.execute('SELECT count(*) FROM "%s"' % name).fetchone()[0]
+        restored_count = restored.get(name, 0)
+        same_structure = structure(src, name) == structure(dst, name)
+        flags = ""
+        if not (source_count == restored_count == table["rows"]):
+            flags += " عدد-مختلف"
+            count_mismatch += 1
+        if not same_structure:
+            flags += " بنية-مختلفة"
+            structure_mismatch += 1
+        print(
+            "%-32s %8d %9d %9d %s%s"
+            % (name, source_count, table["rows"], restored_count, "✅" if same_structure else "❌", flags)
+        )
+
+    manifest_total = sum(table["rows"] for table in manifest["tables"])
+    total_restored = sum(restored.values())
+    total_source = sum(
+        src.execute('SELECT count(*) FROM "%s"' % table["name"]).fetchone()[0]
+        for table in manifest["tables"]
+    )
+    print(
+        "\nالإجمالي: المصدر %d · الـmanifest %d · المستعاد %d · اختلاف عدد %d · اختلاف بنية %d · اختلاف مجموعات %d"
+        % (total_source, manifest_total, total_restored, count_mismatch, structure_mismatch, set_mismatch)
+    )
+    ok = count_mismatch == 0 and structure_mismatch == 0 and set_mismatch == 0
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

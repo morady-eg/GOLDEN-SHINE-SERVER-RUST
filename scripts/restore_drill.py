@@ -182,6 +182,33 @@ def table_fingerprint(connection, name):
     return digest.hexdigest()
 
 
+def self_check():
+    """فحص ذاتي لبصمة المحتوى: نفس عدد الصفوف ومحتوى مختلف لازم يبان (بند ٢٦)."""
+    first = sqlite3.connect(":memory:")
+    second = sqlite3.connect(":memory:")
+    for connection in (first, second):
+        connection.execute("CREATE TABLE t (id TEXT, v INTEGER)")
+        connection.executemany("INSERT INTO t VALUES (?, ?)", [("a", 1), ("b", 2)])
+    second.execute("UPDATE t SET v = 3 WHERE id = 'a'")  # نفس العدد، محتوى مختلف
+    first.commit()
+    second.commit()
+    stable = table_fingerprint(first, "t") == table_fingerprint(first, "t")
+    differs = table_fingerprint(first, "t") != table_fingerprint(second, "t")
+    same_count = (
+        first.execute("SELECT count(*) FROM t").fetchone()[0]
+        == second.execute("SELECT count(*) FROM t").fetchone()[0]
+    )
+    ok = stable and differs and same_count
+    print(
+        "self-check:",
+        "ok" if ok else "failed",
+        "· ثابت:", stable,
+        "· بيمسك التغيير:", differs,
+        "· نفس العدد:", same_count,
+    )
+    return 0 if ok else 1
+
+
 def main():
     options = arguments()
     manifests = sorted(glob.glob(os.path.join(options["objects"], "backup__*__manifest.json")))
@@ -275,4 +302,6 @@ def main():
 
 
 if __name__ == "__main__":
+    if "--self-check" in sys.argv:
+        sys.exit(self_check())
     sys.exit(main())

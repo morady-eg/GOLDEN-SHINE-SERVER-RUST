@@ -6,6 +6,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { bootstrapAndRotate } from "./support.mjs";
 
 import { sql } from "./local-sql.mjs";
@@ -899,4 +900,13 @@ test("بند ٦٦ (حكم المراجع): تغيير صف بعد بصمة ال�
   assert.equal(body.status, "done", `الحالة: ${body.status}`);
 
   sql(`UPDATE settings SET label_ar = '${labelBefore.replace(/'/g, "''")}' WHERE key = 'payroll.month_days'`);
+});
+
+test("بند ٢٦: بصمة محتوى الاستعادة بتمسك تغيير صف بنفس العدد", async () => {
+  // الفحص الذاتي جوّه سكربت الاستعادة: بيبني قاعدتين بنفس عدد الصفوف، يغيّر قيمة صف،
+  // ويتأكد إن البصمة ثابتة على نفس القاعدة ومختلفة على القاعدة المتغيرة.
+  const output = execFileSync("python3", ["scripts/restore_drill.py", "--self-check"], {
+    encoding: "utf8",
+  });
+  assert.match(output, /self-check: ok/, `الفحص الذاتي فشل: ${output}`);
 });

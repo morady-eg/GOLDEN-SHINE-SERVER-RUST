@@ -346,10 +346,8 @@ pub async fn approve(req: Request, env: &Env, id: &str) -> Result<Response, ApiE
             vec![text(&actor.id), text(id)],
         ),
         (
-            // حارس التعارض: action وentity_type عندهم NOT NULL — السطر القديم كان بيرمي 500.
-            "INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id)
-             SELECT NULL, 'extra_shift.cancel_conflict', 'extra_shift', ?1 WHERE changes() = 0",
-            vec![text(id)],
+            "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+            Vec::new(),
         ),
         step_statement("extra_shift", id, "approved", "approved", Some(&actor), None)?,
         audit(&actor, "extra_shift.approved", "extra_shift", id, &row.status, "approved"),
@@ -474,8 +472,10 @@ pub async fn cancel(mut req: Request, env: &Env, id: &str) -> Result<Response, A
             vec![text(&reason), text(id), text(&row.work_date)],
         ),
         (
-            "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
-            Vec::new(),
+            // حارس التعارض: action وentity_type عندهم NOT NULL — السطر القديم كان بيرمي 500.
+            "INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id)
+             SELECT NULL, 'extra_shift.cancel_conflict', 'extra_shift', ?1 WHERE changes() = 0",
+            vec![text(id)],
         ),
         step_statement("extra_shift", id, "cancelled", "cancelled", Some(&actor), Some(&reason))?,
         audit(&actor, "extra_shift.cancelled", "extra_shift", id, &row.status, "cancelled"),

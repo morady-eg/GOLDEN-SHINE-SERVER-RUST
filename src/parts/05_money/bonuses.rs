@@ -112,8 +112,8 @@ pub async fn create(mut req: Request, env: &Env) -> Result<Response, ApiError> {
         (
             // حارس التعارض: action وentity_type عندهم NOT NULL — السطر القديم كان بيرمي 500.
             "INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id)
-             SELECT NULL, 'bonus.cancel_conflict', 'bonus', ?1 WHERE changes() = 0",
-            vec![text(id)],
+             SELECT NULL, 'bonus.create_conflict', 'bonus', ?1 WHERE changes() = 0",
+            vec![text(&id)],
         ),
         step_statement("bonus", &id, "requested", "open", Some(&actor), None)?,
         step_statement("bonus", &id, "approved", "approved", Some(&actor), None)?,
@@ -187,8 +187,10 @@ pub async fn cancel(mut req: Request, env: &Env, id: &str) -> Result<Response, A
             vec![text(&actor.id), text(&reason), text(id), text(&row.work_date)],
         ),
         (
-            "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
-            Vec::new(),
+            // حارس التعارض: action وentity_type عندهم NOT NULL — السطر القديم كان بيرمي 500.
+            "INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id)
+             SELECT NULL, 'bonus.cancel_conflict', 'bonus', ?1 WHERE changes() = 0",
+            vec![text(id)],
         ),
         step_statement("bonus", id, "cancelled", "cancelled", Some(&actor), Some(&reason))?,
         audit(&actor, "bonus.cancelled", "bonus", id, "active", "cancelled"),

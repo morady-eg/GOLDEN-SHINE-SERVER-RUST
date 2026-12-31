@@ -464,10 +464,8 @@ pub async fn approve(req: Request, env: &Env, id: &str) -> Result<Response, ApiE
             },
         ),
         (
-            // حارس التعارض: action وentity_type عندهم NOT NULL — السطر القديم كان بيرمي 500.
-            "INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id)
-             SELECT NULL, 'penalty.cancel_conflict', 'penalty', ?1 WHERE changes() = 0",
-            vec![text(id)],
+            "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+            Vec::new(),
         ),
         step_statement("penalty", id, "approved", "approved", Some(&actor), None)?,
         audit(&actor, "penalty.approved", "penalty", id, "pending", "approved"),
@@ -532,8 +530,10 @@ pub async fn cancel(mut req: Request, env: &Env, id: &str) -> Result<Response, A
                 vec![text(&actor.id), text(&reason), text(id), text(&row.work_date)],
             ),
             (
-                "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
-                Vec::new(),
+                // حارس التعارض: action وentity_type عندهم NOT NULL — السطر القديم كان بيرمي 500.
+                "INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id)
+                 SELECT NULL, 'penalty.cancel_conflict', 'penalty', ?1 WHERE changes() = 0",
+                vec![text(id)],
             ),
             step_statement("penalty", id, "cancelled", "cancelled", Some(&actor), Some(&reason))?,
             audit(&actor, "penalty.cancelled", "penalty", id, "active", "cancelled"),

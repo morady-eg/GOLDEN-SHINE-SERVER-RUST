@@ -272,7 +272,15 @@ pub async fn decide(mut req: Request, env: &Env, id: &str) -> Result<Response, A
         ));
     }
 
+    // بند ٦٤ (قرار محمد ٣١ ديسمبر ٢٠٢٦): إلغاء حركة مالية لازم يكون ليه **سبب مكتوب**
+    // حقيقي. قبل كده كان السبب اختياري والكود بيحط نص افتراضي «إلغاء بقرار في الاعتراض»،
+    // فكان ops يقدر يلغي مصروف ٥٠٠٠ جنيه من غير ما يسجّل السبب الفعلي.
     if status == "cancelled_target" {
+        let Some(cancel_reason) = reason else {
+            return Err(ApiError::Validation(
+                "إلغاء حركة مالية لازم يكون ليه سبب مكتوب — السبب مطلوب ومينفعش يكون فاضي",
+            ));
+        };
         let sql: &'static str = match row.target_type.as_str() {
             "expense" => "UPDATE expenses SET status = 'cancelled', cancelled_by_user_id = ?1,
                             cancelled_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'), cancel_reason = ?2
@@ -290,13 +298,35 @@ pub async fn decide(mut req: Request, env: &Env, id: &str) -> Result<Response, A
             sql,
             vec![
                 text(&actor.id),
-                text(reason.unwrap_or("إلغاء بقرار في الاعتراض")),
+                text(cancel_reason),
                 text(&row.target_id),
             ],
         ));
         statements.push((
             "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
             Vec::new(),
+        ));
+        // سطر تدقيق للإلغاء نفسه: مين، إمتى (وقت الصف)، السبب، والقيمة قبل وبعد.
+        statements.push((
+            "INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, old_value, new_value)
+             VALUES (?1, 'money.cancelled_by_objection', ?2, ?3, ?4, ?5)",
+            vec![
+                text(&actor.id),
+                text(&row.target_type),
+                text(&row.target_id),
+                text(&serde_json::json!({
+                    "status": target.status,
+                    "amount_piasters": target.amount_piasters,
+                })
+                .to_string()),
+                text(&serde_json::json!({
+                    "status": "cancelled",
+                    "amount_piasters": target.amount_piasters,
+                    "reason": cancel_reason,
+                    "objection_id": id,
+                })
+                .to_string()),
+            ],
         ));
     }
 

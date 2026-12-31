@@ -842,3 +842,41 @@ test("اعتماد البصمة عبر طلب موافقة المشرف: نفس 
 
   sql("UPDATE attendance_rules SET late_deduction_enabled = 0, late_minute_rate_piasters = 0 WHERE id = 'global'");
 });
+
+test("بند ٦٤: إلغاء حركة مالية بالاعتراض بسبب مكتوب إجباري + سطر تدقيق فيه السبب والقيمة قبل وبعد", async () => {
+  await opsSession();
+  const worker = await makeEmployee(131);
+  await setSalary(worker.employee.id, 600000);
+  const emp = { authorization: `Bearer ${worker.token}` };
+  const headers = await ops();
+
+  const expense = await (await post("/v1/expenses", { amount_piasters: 500000 }, emp)).json();
+  const approved = await post(`/v1/expenses/${expense.id}/approve`, {}, headers);
+  assert.equal(approved.status, 200, `اعتماد المصروف فشل: ${approved.status}`);
+  const objection = await (await post("/v1/objections",
+    { target_type: "expense", target_id: expense.id, text: "المبلغ غلط" }, emp)).json();
+  assert.ok(objection.id, `الاعتراض ما اتخلقش: ${JSON.stringify(objection)}`);
+
+  // ١) إلغاء من غير سبب حقيقي (ناقص أو مسافات) = ٤٢٢، والمصروف بيفضل معتمد.
+  for (const body of [{ decision: "cancelled_target" }, { decision: "cancelled_target", reason: "   " }]) {
+    const res = await post(`/v1/objections/${objection.id}/decide`, body, headers);
+    assert.equal(res.status, 422, `إلغاء من غير سبب لازم ٤٢٢: ${res.status} ${JSON.stringify(body)}`);
+  }
+  const stillThere = await (await get("/v1/expenses?status=approved", headers)).json();
+  assert.ok(stillThere.expenses.find((row) => row.id === expense.id), "المصروف ما اتلغاش من غير سبب");
+
+  // ٢) بسبب مكتوب: ٢٠٠ + سطر تدقيق فيه مين، السبب، والقيمة قبل وبعد.
+  const decided = await post(`/v1/objections/${objection.id}/decide`,
+    { decision: "cancelled_target", reason: "مصروف مكرر بالغلط" }, headers);
+  assert.equal(decided.status, 200, `إلغاء بسبب مكتوب فشل: ${decided.status}`);
+
+  const rows = JSON.parse(sql(`SELECT actor_user_id, old_value, new_value FROM audit_log
+                                WHERE action = 'money.cancelled_by_objection' AND entity_id = '${expense.id}'`))[0].results;
+  assert.equal(rows.length, 1, `لازم سطر تدقيق واحد للإلغاء: ${JSON.stringify(rows)}`);
+  const audit = rows[0];
+  assert.ok(audit.actor_user_id, "سطر التدقيق فيه مين لغى");
+  assert.match(audit.new_value, /مصروف مكرر بالغلط/, "السبب المكتوب في سطر التدقيق");
+  assert.match(audit.old_value, /"status":"approved"/, "القيمة قبل الإلغاء");
+  assert.match(audit.new_value, /"status":"cancelled"/, "القيمة بعد الإلغاء");
+  assert.match(audit.old_value, /"amount_piasters":500000/, "المبلغ قبل الإلغاء");
+});

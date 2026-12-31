@@ -13,9 +13,10 @@ const SITE = "22222222-2222-4222-8222-222222222222";
 const send = (method, path, body, headers = {}) =>
   fetch(`${BASE}${path}`, {
     method,
-    headers: { "content-type": "application/json", ...headers },
+    headers: { "content-type": "application/json", "cf-connecting-ip": __clientIp(), ...headers },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
+const __clientIp = () => `10.${Math.floor(Math.random() * 250) + 1}.${Math.floor(Math.random() * 250) + 1}.${Math.floor(Math.random() * 250) + 1}`;
 const post = (path, body, headers = {}) => send("POST", path, body, headers);
 const patch = (path, body, headers = {}) => send("PATCH", path, body, headers);
 

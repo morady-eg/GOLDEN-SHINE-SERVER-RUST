@@ -10,10 +10,11 @@ const BASE = process.env.BASE_URL ?? "http://127.0.0.1:8787";
 const PASSWORD = "Staging-Pass-1";
 const SHIFT = "33333333-3333-4333-8333-333333333333";
 
+const __clientIp = () => `10.${Math.floor(Math.random() * 250) + 1}.${Math.floor(Math.random() * 250) + 1}.${Math.floor(Math.random() * 250) + 1}`;
 const call = (method, path, body, headers = {}) =>
   fetch(`${BASE}${path}`, {
     method,
-    headers: { "content-type": "application/json", ...headers },
+    headers: { "content-type": "application/json", "cf-connecting-ip": __clientIp(), ...headers },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
 const post = (path, body, headers = {}) => call("POST", path, body, headers);

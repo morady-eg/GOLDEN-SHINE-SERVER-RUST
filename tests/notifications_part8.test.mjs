@@ -15,10 +15,11 @@ const PASSWORD = "Staging-Pass-1";
 const one = (out, key = "c") => Number((out.match(new RegExp(`"${key}":\\s*(-?\\d+)`)) || [])[1] ?? -1);
 const rows = (out) => JSON.parse(out)[0].results;
 
+const __clientIp = () => `10.${Math.floor(Math.random() * 250) + 1}.${Math.floor(Math.random() * 250) + 1}.${Math.floor(Math.random() * 250) + 1}`;
 const call = (method, path, body, headers = {}) =>
   fetch(`${BASE}${path}`, {
     method,
-    headers: { "content-type": "application/json", ...headers },
+    headers: { "content-type": "application/json", "cf-connecting-ip": __clientIp(), ...headers },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
 const post = (path, body, headers = {}) => call("POST", path, body, headers);

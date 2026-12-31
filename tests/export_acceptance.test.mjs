@@ -24,10 +24,11 @@ const EXPORT_USERS = [
   { mobile: "01000000904", role: "gs" },
 ];
 
+const __clientIp = () => `10.${Math.floor(Math.random() * 250) + 1}.${Math.floor(Math.random() * 250) + 1}.${Math.floor(Math.random() * 250) + 1}`;
 const post = (path, body, headers = {}) =>
   fetch(`${BASE}${path}`, {
     method: "POST",
-    headers: { "content-type": "application/json", ...headers },
+    headers: { "content-type": "application/json", "cf-connecting-ip": __clientIp(), ...headers },
     body: JSON.stringify(body),
   });
 

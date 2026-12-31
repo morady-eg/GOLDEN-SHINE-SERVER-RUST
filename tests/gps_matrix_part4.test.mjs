@@ -22,10 +22,11 @@ const JOB = "11111111-1111-4111-8111-111111111111";
 const RUN = "43";
 const METERS_PER_DEG_LAT = 111_320;
 
+const __clientIp = () => `10.${Math.floor(Math.random() * 250) + 1}.${Math.floor(Math.random() * 250) + 1}.${Math.floor(Math.random() * 250) + 1}`;
 const call = (method, path, body, headers = {}) =>
   fetch(`${BASE}${path}`, {
     method,
-    headers: { "content-type": "application/json", ...headers },
+    headers: { "content-type": "application/json", "cf-connecting-ip": __clientIp(), ...headers },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
 const post = (path, body, headers = {}) => call("POST", path, body, headers);

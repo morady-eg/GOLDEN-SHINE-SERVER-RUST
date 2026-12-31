@@ -12,10 +12,11 @@ const MIGRATE = process.env.MIGRATE_TOKEN ?? "local-dev-migrate-token";
 const BOOTSTRAP = process.env.BOOTSTRAP_TOKEN ?? "local-dev-bootstrap-token";
 const PASSWORD = "Staging-Pass-1";
 
+const __clientIp = () => `10.${Math.floor(Math.random() * 250) + 1}.${Math.floor(Math.random() * 250) + 1}.${Math.floor(Math.random() * 250) + 1}`;
 const post = (path, body, headers = {}) =>
   fetch(`${BASE}${path}`, {
     method: "POST",
-    headers: { "content-type": "application/json", ...headers },
+    headers: { "content-type": "application/json", "cf-connecting-ip": __clientIp(), ...headers },
     body: JSON.stringify(body),
   });
 

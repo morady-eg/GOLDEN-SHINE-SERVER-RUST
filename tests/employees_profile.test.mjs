@@ -10,10 +10,11 @@ const JOB = "11111111-1111-4111-8111-111111111111";
 const SHIFT = "33333333-3333-4333-8333-333333333333";
 const SITE = "22222222-2222-4222-8222-222222222222";
 
+const __clientIp = () => `10.${Math.floor(Math.random() * 250) + 1}.${Math.floor(Math.random() * 250) + 1}.${Math.floor(Math.random() * 250) + 1}`;
 const post = (path, body, headers = {}) =>
   fetch(`${BASE}${path}`, {
     method: "POST",
-    headers: { "content-type": "application/json", ...headers },
+    headers: { "content-type": "application/json", "cf-connecting-ip": __clientIp(), ...headers },
     body: JSON.stringify(body),
   });
 const get = (path, headers = {}) => fetch(`${BASE}${path}`, { headers });

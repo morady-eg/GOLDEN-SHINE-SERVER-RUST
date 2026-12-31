@@ -277,24 +277,56 @@ pub fn parse_utc(text: &str) -> Option<i64> {
     Some(super::cairo::days_from_civil(year, month, day) * 86_400 + hour * 3_600 + minute * 60 + second)
 }
 
+/// الشريحة اللي التأخير واقع فيها (لو الشرائح متسجّلة)، وإلا `None`.
+fn tier_amount(rules: &Rules, minutes: i64) -> Option<i64> {
+    let raw = rules.late_deduction_tiers_json.as_deref()?;
+    let serde_json::Value::Array(tiers) = serde_json::from_str::<serde_json::Value>(raw).ok()? else {
+        return None;
+    };
+    for tier in tiers {
+        let up_to = tier.get("up_to_minutes").and_then(|value| value.as_i64()).unwrap_or(0);
+        let amount = tier.get("amount_piasters").and_then(|value| value.as_i64()).unwrap_or(0);
+        if minutes <= up_to {
+            return Some(amount);
+        }
+    }
+    None
+}
+
 /// مبلغ خصم التأخير لدقايق محددة: الشريحة اللي التأخير واقع فيها بتغلب معدل الدقيقة،
-/// ولو مفيش شرائح بيبقى الدقايق × المعدل.
+/// ولو مفيش شرائح بيبقى الدقايق × المعدل الثابت.
 pub fn late_amount(rules: &Rules, minutes: i64) -> i64 {
     if minutes <= 0 || rules.late_deduction_enabled == 0 {
         return 0;
     }
-    if let Some(raw) = rules.late_deduction_tiers_json.as_deref() {
-        if let Ok(serde_json::Value::Array(tiers)) = serde_json::from_str::<serde_json::Value>(raw) {
-            for tier in tiers {
-                let up_to = tier.get("up_to_minutes").and_then(|value| value.as_i64()).unwrap_or(0);
-                let amount = tier.get("amount_piasters").and_then(|value| value.as_i64()).unwrap_or(0);
-                if minutes <= up_to {
-                    return amount;
-                }
-            }
-        }
+    match tier_amount(rules, minutes) {
+        Some(amount) => amount,
+        None => minutes * rules.late_minute_rate_piasters,
     }
-    minutes * rules.late_minute_rate_piasters
+}
+
+/// بند ٩ (قرار محمد ٣١ ديسمبر ٢٠٢٦): خصم الدقيقة من **يومية الموظف**:
+/// (الأساسي ÷ ٣٠) ÷ دقايق ورديته. الشرائح لو متسجّلة بتفضل زي ما هي.
+/// مفيش أي رقم مكتوب هنا: الـ٣٠ قاعدة الشهر، ودقايق الوردية بتيجي من جدول الورديات،
+/// والسماح بيتطبق قبل النداء (`rules.grace_minutes`)، ولو اتجاوزه بيتحسب كل الدقايق.
+pub fn late_amount_from_daily(
+    rules: &Rules,
+    minutes: i64,
+    basic_piasters: i64,
+    shift_minutes: i64,
+) -> i64 {
+    if minutes <= 0 || rules.late_deduction_enabled == 0 {
+        return 0;
+    }
+    if let Some(amount) = tier_amount(rules, minutes) {
+        return amount;
+    }
+    if basic_piasters <= 0 || shift_minutes <= 0 {
+        return 0;
+    }
+    let denom = 30 * shift_minutes;
+    // تقريب مرة واحدة (half up) زي باقي المرتب.
+    (minutes * basic_piasters * 2 + denom) / (2 * denom)
 }
 
 /// تطبيع شرائح التأخير: مصفوفة مرتبة تصاعديًا أو `None`.
@@ -397,6 +429,38 @@ mod tests {
         // نفس التوقيت: اللي rowid بتاعه أكبر هو اللي يغلب (آخر واحد في الترتيب).
         assert_eq!(rows.last().unwrap().scope_id, "b");
         assert_eq!(rows.last().unwrap().value_int, 4);
+    }
+
+    #[test]
+    fn خصم_التأخير_من_يومية_الموظف() {
+        // بند ٩: قيمة الدقيقة = (الأساسي ÷ ٣٠) ÷ دقايق الوردية.
+        let mut rules = Rules::default();
+        rules.late_deduction_enabled = 1;
+        rules.late_deduction_tiers_json = None;
+        // ٤٨٠ دقيقة وردية، ١٦ دقيقة تأخير.
+        // ٣٠٠٠ جنيه ⇒ يومية ١٠٠ جنيه ⇒ دقيقة ٢٠.٨٣ قرش × ١٦ = ٣٣٣ قرش.
+        assert_eq!(late_amount_from_daily(&rules, 16, 300_000, 480), 333);
+        // ٦٠٠٠ جنيه ⇒ ٦٦٧ قرش.
+        assert_eq!(late_amount_from_daily(&rules, 16, 600_000, 480), 667);
+        // ٩٠٠٠ جنيه ⇒ ١٠٠٠ قرش.
+        assert_eq!(late_amount_from_daily(&rules, 16, 900_000, 480), 1000);
+        // نفس الراتب بوردية ٢٤٠ دقيقة (٤ ساعات): الدقيقة بضعف القيمة ⇒ ٦٦٧.
+        assert_eq!(late_amount_from_daily(&rules, 16, 300_000, 240), 667);
+        // مفيش تأخير أو الخصم مقفول = صفر.
+        assert_eq!(late_amount_from_daily(&rules, 0, 300_000, 480), 0);
+        rules.late_deduction_enabled = 0;
+        assert_eq!(late_amount_from_daily(&rules, 16, 300_000, 480), 0);
+    }
+
+    #[test]
+    fn الشرائح_بتغلب_اليومية_لو_متسجلة() {
+        let mut rules = Rules::default();
+        rules.late_deduction_enabled = 1;
+        rules.late_deduction_tiers_json =
+            Some(r#"[{"up_to_minutes":10,"amount_piasters":500},{"up_to_minutes":30,"amount_piasters":1500}]"#.to_string());
+        // ١٦ دقيقة جوّه الشريحة التانية ⇒ ١٥٠٠ قرش مهما كان الراتب.
+        assert_eq!(late_amount_from_daily(&rules, 16, 900_000, 480), 1500);
+        assert_eq!(late_amount_from_daily(&rules, 16, 300_000, 480), 1500);
     }
 
     #[test]

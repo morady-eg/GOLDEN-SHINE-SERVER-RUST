@@ -113,6 +113,8 @@ struct ShiftAtSiteRow {
 struct ShiftRow {
     id: String,
     start_time: String,
+    #[serde(default)]
+    duration_min: i64,
 }
 
 async fn site_shifts(
@@ -137,7 +139,7 @@ async fn site_shifts(
 async fn shift_row(db: &worker::D1Database, id: &str) -> Result<Option<ShiftRow>, ApiError> {
     bound(
         db,
-        "SELECT id, start_time FROM shifts WHERE id = ?1",
+        "SELECT id, start_time, duration_min FROM shifts WHERE id = ?1",
         &[wasm_bindgen::JsValue::from_str(id)],
     )?
     .first::<ShiftRow>(None)
@@ -435,7 +437,15 @@ pub async fn check_in(mut req: Request, env: &Env) -> Result<Response, ApiError>
 
     // خصم التأخير بيتحسب مرة واحدة وقت تحديد التأخير وبيتخزن على الصف، والسقف بيجمعه من
     // القاعدة (مراجعة الجزء ٥ جولة ١: مفيش حساب سقف في Rust).
-    let late_deduction = crate::parts::time::rules::late_amount(&rules, late_minutes);
+    let late_deduction = late_deduction_for(
+        &db,
+        &rules,
+        &employee_id,
+        &choice.work_date,
+        choice.shift_id.as_deref(),
+        late_minutes,
+    )
+    .await?;
     let id = crate::parts::security::session::uuid_like()?;
     let mut statements: Vec<(&str, Vec<wasm_bindgen::JsValue>)> = vec![(
         "INSERT INTO attendance (id, employee_id, site_id, shift_id, work_date, check_in_at, captured_at,
@@ -843,7 +853,9 @@ pub async fn apply_review(
             // الوقت أو الوردية اتغيّروا: التأخير بيتحسب من جديد بنفس قواعد الموقع السارية.
             let late = recompute_late(db, row, shift.as_deref(), &check_in).await?;
             let (late_rules, _) = crate::parts::time::rules::resolve_rules(db, row.site_id.as_deref()).await?;
-            let late_deduction = crate::parts::time::rules::late_amount(&late_rules, late);
+            let late_deduction =
+                late_deduction_for(db, &late_rules, &row.employee_id, &row.work_date, shift.as_deref(), late)
+                    .await?;
             statements.push((
                 "UPDATE attendance
                     SET status = CASE WHEN ?7 > 0 THEN 'late' ELSE 'present' END,
@@ -881,7 +893,15 @@ pub async fn apply_review(
             // الصف اللي اتعبّى بقواعد العام (٠٠٦١) بيفضل بقيمته الغلط بعد الاعتماد، ويدخل
             // حارس السقف بقيمة ناقصة فيسمح بطلبات زيادة.
             let (late_rules, _) = crate::parts::time::rules::resolve_rules(db, row.site_id.as_deref()).await?;
-            let late_deduction = crate::parts::time::rules::late_amount(&late_rules, row.late_minutes);
+            let late_deduction = late_deduction_for(
+                db,
+                &late_rules,
+                &row.employee_id,
+                &row.work_date,
+                row.shift_id.as_deref(),
+                row.late_minutes,
+            )
+            .await?;
             statements.push((
                 "UPDATE attendance
                     SET status = CASE WHEN late_minutes > 0 THEN 'late' ELSE 'present' END,
@@ -911,6 +931,34 @@ pub async fn apply_review(
 }
 
 /// التأخير من وقت البصمة والوردية والقواعد السارية (بعد السماحية).
+/// خصم التأخير لموظف: (الأساسي ÷ ٣٠) ÷ دقايق ورديته — بند ٩.
+/// الأساسي بيتقرا في تاريخ العمل، ودقايق الوردية من جدول الورديات، والشرائح بتغلب لو متسجّلة.
+async fn late_deduction_for(
+    db: &worker::D1Database,
+    rules: &crate::parts::time::rules::Rules,
+    employee_id: &str,
+    work_date: &str,
+    shift_id: Option<&str>,
+    minutes: i64,
+) -> Result<i64, ApiError> {
+    if minutes <= 0 {
+        return Ok(0);
+    }
+    let basic = crate::parts::money::cap::basic_salary(db, employee_id, work_date)
+        .await?
+        .unwrap_or(0);
+    let shift_minutes = match shift_id {
+        Some(id) => shift_row(db, id).await?.map(|row| row.duration_min).unwrap_or(0),
+        None => 0,
+    };
+    Ok(crate::parts::time::rules::late_amount_from_daily(
+        rules,
+        minutes,
+        basic,
+        shift_minutes,
+    ))
+}
+
 async fn recompute_late(
     db: &worker::D1Database,
     row: &AttendanceRow,

@@ -259,6 +259,85 @@ test("النسخ الاحتياطي: تصدير كامل، manifest بالبصم
   assert.equal(noToken.status, 403, `من غير توكن ترحيل = ٤٠٣: ${noToken.status}`);
 });
 
+test("جداول D1 الداخلية مش في النسخة، وجدول WITHOUT ROWID بيتصدّر كامل", async () => {
+  // نفس شكل قاعدة D1 الحقيقية: جداول داخلية بأسماء `_…` و`d1_…`. `_cf_KV` نفسه ممنوع
+  // إنشاؤه محليًا (`SQLITE_AUTH`)، فالحالة دي مثبتة في اختبار وحدة Rust على `is_data_table`،
+  // وهنا بنثبت القاعدة نفسها على أرض الواقع بجدولين بنفس الشكل.
+  sql("CREATE TABLE IF NOT EXISTS _internal_fake (key TEXT PRIMARY KEY, value BLOB) WITHOUT ROWID");
+  sql("INSERT OR REPLACE INTO _internal_fake (key, value) VALUES ('k1', NULL)");
+  sql("CREATE TABLE IF NOT EXISTS d1_check_scratch (id INTEGER PRIMARY KEY, v TEXT)");
+  sql("INSERT OR REPLACE INTO d1_check_scratch (id, v) VALUES (1, 'x')");
+  sql("CREATE TABLE IF NOT EXISTS hotfix_norowid (id TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID");
+  sql("DELETE FROM hotfix_norowid");
+  sql("INSERT INTO hotfix_norowid (id, v) VALUES ('a','1'),('b','2'),('c','3'),('d','4'),('e','5'),('f','6'),('g','7')");
+
+  const run = await post("/v1/admin/backup-run?force=1", {}, { "x-migrate-token": MIGRATE });
+  assert.equal(run.status, 200, `النسخة فشلت على قاعدة فيها _cf_KV: ${run.status} ${await run.clone().text()}`);
+  const body = await run.json();
+  assert.equal(body.status, "verified", `الحالة لازم verified: ${JSON.stringify(body)}`);
+  assert.equal(body.verified, true, "التحقق عدّى");
+
+  const runRow = sql(`SELECT id FROM backup_runs WHERE id = (SELECT id FROM backup_runs ORDER BY at DESC, id DESC LIMIT 1)`);
+  const runId = JSON.parse(runRow)[0].results[0].id;
+  const prefix = `backup/${body.day}/run-${runId}`;
+  const manifestRow = sql(`SELECT body FROM _test_backup_objects WHERE key = '${prefix}/manifest.json'`);
+  const manifest = JSON.parse(JSON.parse(manifestRow)[0].results[0].body);
+  const names = manifest.tables.map((table) => table.name);
+  assert.ok(!names.includes("_internal_fake"), `_internal_fake مش بيانات عمل: ${names.join(",")}`);
+  assert.ok(!names.includes("d1_check_scratch"), `d1_check_scratch مش بيانات عمل: ${names.join(",")}`);
+
+  const norowid = manifest.tables.find((table) => table.name === "hotfix_norowid");
+  assert.ok(norowid, "جدول WITHOUT ROWID جوه الـmanifest");
+  assert.equal(norowid.rows, 7, `صفوف WITHOUT ROWID كلها: ${norowid.rows}`);
+
+  // الصفوف نفسها في الـchunks — مش عدّاد بس.
+  const seen = [];
+  for (const chunk of norowid.chunks) {
+    const stored = sql(`SELECT body FROM _test_backup_objects WHERE key = '${chunk.key}'`);
+    const text = JSON.parse(stored)[0].results[0].body;
+    for (const line of text.split("\n")) {
+      if (line.trim()) {
+        seen.push(JSON.parse(line).id);
+      }
+    }
+  }
+  assert.deepEqual(seen.sort(), ["a", "b", "c", "d", "e", "f", "g"], `الصفوف المستخرجة: ${seen.join(",")}`);
+
+  // تنظيف: الجداول المؤقتة ما تفضلش في القاعدة، عشان اختبارات التحقق بعدها تبقى على
+  // نفس شكل القاعدة الأصلي.
+  sql("DROP TABLE IF EXISTS hotfix_norowid");
+  sql("DROP TABLE IF EXISTS _internal_fake");
+  sql("DROP TABLE IF EXISTS d1_check_scratch");
+});
+
+test("حد حجم الـchunk بيفتح chunk جديد بدل ما يقطع الجدول", async () => {
+  sql("CREATE TABLE IF NOT EXISTS hotfix_big (id TEXT PRIMARY KEY, v TEXT)");
+  sql("DELETE FROM hotfix_big");
+  // ٣ صفوف × ٥٠٠ ألف حرف: الـchunk الأول بيتوقف على حد الميجا بعد صفين، والباقي
+  // لازم يكمّل في chunk تاني — قبل الإصلاح كان بيقطع الجدول ويضيّع الصف التالت.
+  sql("INSERT INTO hotfix_big (id, v) VALUES ('r1', hex(zeroblob(250000)))");
+  sql("INSERT INTO hotfix_big (id, v) VALUES ('r2', hex(zeroblob(250000)))");
+  sql("INSERT INTO hotfix_big (id, v) VALUES ('r3', hex(zeroblob(250000)))");
+
+  const run = await post("/v1/admin/backup-run?force=1", {}, { "x-migrate-token": MIGRATE });
+  assert.equal(run.status, 200, `النسخة فشلت: ${run.status} ${await run.clone().text()}`);
+  const body = await run.json();
+  assert.equal(body.verified, true, `التحقق لازم يعدّي: ${JSON.stringify(body)}`);
+
+  const runRow = sql(`SELECT id FROM backup_runs WHERE id = (SELECT id FROM backup_runs ORDER BY at DESC, id DESC LIMIT 1)`);
+  const runId = JSON.parse(runRow)[0].results[0].id;
+  const manifestRow = sql(`SELECT body FROM _test_backup_objects WHERE key = 'backup/${body.day}/run-${runId}/manifest.json'`);
+  const manifest = JSON.parse(JSON.parse(manifestRow)[0].results[0].body);
+  const big = manifest.tables.find((table) => table.name === "hotfix_big");
+  assert.ok(big, "جدول الصفوف الكبيرة جوه الـmanifest");
+  assert.equal(big.rows, 3, `كل الصفوف اتصدّرت: ${big.rows}`);
+  assert.ok(big.chunks.length >= 2, `الجدول اتقسم على أكتر من chunk: ${big.chunks.length}`);
+  const chunkRows = big.chunks.reduce((sum, chunk) => sum + chunk.rows, 0);
+  assert.equal(chunkRows, 3, `مجموع صفوف الـchunks = ٣: ${chunkRows}`);
+
+  sql("DROP TABLE IF EXISTS hotfix_big");
+});
+
 test("التحقق بيكشف ملف ناقص: التشغيل يتسجل done مش verified", async () => {
   sql("CREATE TABLE IF NOT EXISTS _test_barrier (key TEXT NOT NULL, tag TEXT PRIMARY KEY, at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))");
   const barrier = `backupv-${RUN}-${Date.now()}`;

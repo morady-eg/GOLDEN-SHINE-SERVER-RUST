@@ -273,14 +273,24 @@ struct IdRow {
     id: String,
 }
 
+/// اسم جدول بيانات عمل؟
+///
+/// D1 بيحط جدول داخلي `_cf_KV` (`WITHOUT ROWID`) في كل قاعدة إنتاج، و`db-check` بيسيب
+/// `d1_check_scratch`، والاختبارات بتستخدم `_test…`. أي اسم بيبدأ بـ`_` أو `d1_` مش
+/// بيانات عمل، وكمان `sqlite_*` و`schema_migrations`. القاعدة دي **أوسع** من استثناء
+/// `_test%` القديم، لأن `_cf_KV` عدّى منه وفشّل النسخة على الإنتاج (٣١ ديسمبر ٢٠٢٦).
+fn is_data_table(name: &str) -> bool {
+    !(name.starts_with('_')
+        || name.starts_with("d1_")
+        || name.starts_with("sqlite_")
+        || name == "schema_migrations")
+}
+
 async fn tables(database: &worker::D1Database) -> Result<Vec<String>, ApiError> {
     let rows = bound(
         database,
         "SELECT name FROM sqlite_master
-          WHERE type = 'table'
-            AND name NOT LIKE 'sqlite_%'
-            AND name NOT LIKE '\\_test%' ESCAPE '\\'
-            AND name <> 'schema_migrations'
+          WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
           ORDER BY name",
         &[],
     )?
@@ -289,7 +299,11 @@ async fn tables(database: &worker::D1Database) -> Result<Vec<String>, ApiError> 
     .map_err(|_| ApiError::Internal("failed to list tables"))?
     .results::<TableRow>()
     .map_err(|_| ApiError::Internal("failed to list tables"))?;
-    Ok(rows.into_iter().map(|row| row.name).collect())
+    Ok(rows
+        .into_iter()
+        .map(|row| row.name)
+        .filter(|name| is_data_table(name))
+        .collect())
 }
 
 async fn count_rows(database: &worker::D1Database, table: &str) -> Result<i64, ApiError> {
@@ -317,7 +331,103 @@ struct TableStats {
     chunks: Vec<ChunkInfo>,
 }
 
+/// شكل الجدول من ناحية التصدير: عنده `rowid` ولا `WITHOUT ROWID`، وإيه أعمدة مفتاحه.
+#[derive(Default)]
+struct TableShape {
+    without_rowid: bool,
+    primary_key: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct SqlRow {
+    sql: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct PragmaColumn {
+    name: String,
+    pk: i64,
+}
+
+async fn table_shape(database: &worker::D1Database, table: &str) -> Result<TableShape, ApiError> {
+    let definition = bound(
+        database,
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        &[wasm_bindgen::JsValue::from_str(table)],
+    )?
+    .first::<SqlRow>(None)
+    .await
+    .map_err(|_| ApiError::Internal("failed to read the table definition"))?
+    .and_then(|row| row.sql)
+    .unwrap_or_default();
+    // `WITHOUT ROWID` معناه مفيش عمود `rowid` خالص: `SELECT rowid …` عليه بيرجع
+    // `SQLITE_ERROR: no such column: rowid`، فمسار التصدير لازم يكون بالمفتاح الأساسي.
+    let without_rowid = definition.to_uppercase().contains("WITHOUT ROWID");
+    let columns = bound(
+        database,
+        &format!(
+            "SELECT name, pk FROM pragma_table_info('{}') ORDER BY pk, cid",
+            table.replace('\'', "")
+        ),
+        &[],
+    )?
+    .all()
+    .await
+    .map_err(|_| ApiError::Internal("failed to read the table columns"))?
+    .results::<PragmaColumn>()
+    .map_err(|_| ApiError::Internal("failed to read the table columns"))?;
+    let mut primary_key: Vec<(i64, String)> = columns
+        .into_iter()
+        .filter(|column| column.pk > 0)
+        .map(|column| (column.pk, column.name))
+        .collect();
+    primary_key.sort_by_key(|(order, _)| *order);
+    Ok(TableShape {
+        without_rowid,
+        primary_key: primary_key.into_iter().map(|(_, name)| name).collect(),
+    })
+}
+
+async fn push_chunk(
+    env: &Env,
+    storage: &Storage,
+    prefix: &str,
+    table: &str,
+    chunk_index: usize,
+    body: String,
+    rows: i64,
+    stats: &mut TableStats,
+) -> Result<(), ApiError> {
+    let bytes = body.into_bytes();
+    let key = format!("{prefix}/{table}/{chunk_index:03}.jsonl");
+    storage.put(env, &key, bytes.clone()).await?;
+    stats.rows += rows;
+    stats.chunks.push(ChunkInfo {
+        key,
+        rows,
+        bytes: bytes.len() as i64,
+        sha256: sigv4::sha256_hex(&bytes),
+    });
+    Ok(())
+}
+
+/// تصدير جدول: مسار `rowid` للجداول العادية، ومسار المفتاح الأساسي لـ`WITHOUT ROWID`.
 async fn export_table(
+    env: &Env,
+    storage: &Storage,
+    database: &worker::D1Database,
+    prefix: &str,
+    table: &str,
+) -> Result<TableStats, ApiError> {
+    let shape = table_shape(database, table).await?;
+    if shape.without_rowid {
+        export_by_key(env, storage, database, prefix, table, &shape.primary_key).await
+    } else {
+        export_by_rowid(env, storage, database, prefix, table).await
+    }
+}
+
+async fn export_by_rowid(
     env: &Env,
     storage: &Storage,
     database: &worker::D1Database,
@@ -353,6 +463,9 @@ async fn export_table(
 
         let mut body = String::new();
         let mut count = 0i64;
+        // الفرق مهم: وقفنا بسبب حجم الـchunk ولا لأن الصفحة خلصت؟ لو الحجم، الجدول
+        // بيكمل في chunk جديد؛ لو خلصت، الجدول خلص. الخلط بينهم كان بيقطع التصدير.
+        let mut byte_limited = false;
         for row in &rows {
             let text = serde_json::to_string(row)
                 .map_err(|_| ApiError::Internal("failed to serialize row"))?;
@@ -363,6 +476,7 @@ async fn export_table(
                 last_rowid = rid;
             }
             if body.len() >= MAX_BYTES_PER_CHUNK {
+                byte_limited = true;
                 break;
             }
         }
@@ -370,18 +484,171 @@ async fn export_table(
             break;
         }
 
-        let bytes = body.clone().into_bytes();
-        let key = format!("{prefix}/{table}/{chunk_index:03}.jsonl");
-        storage.put(env, &key, bytes.clone()).await?;
-        stats.rows += count;
-        stats.chunks.push(ChunkInfo {
-            key,
-            rows: count,
-            bytes: bytes.len() as i64,
-            sha256: sigv4::sha256_hex(&bytes),
-        });
+        push_chunk(env, storage, prefix, table, chunk_index, body, count, &mut stats).await?;
         chunk_index += 1;
 
+        if !byte_limited && (count as usize) < per_chunk {
+            break;
+        }
+    }
+    Ok(stats)
+}
+
+fn bind_value(value: &serde_json::Value) -> wasm_bindgen::JsValue {
+    match value {
+        serde_json::Value::String(text) => wasm_bindgen::JsValue::from_str(text),
+        serde_json::Value::Number(number) => {
+            wasm_bindgen::JsValue::from_f64(number.as_f64().unwrap_or(0.0))
+        }
+        serde_json::Value::Bool(flag) => wasm_bindgen::JsValue::from_bool(*flag),
+        _ => wasm_bindgen::JsValue::NULL,
+    }
+}
+
+/// تصدير جدول `WITHOUT ROWID` بمفاتيح أساسية (keyset) — مفيش `rowid` نستند عليه.
+async fn export_by_key(
+    env: &Env,
+    storage: &Storage,
+    database: &worker::D1Database,
+    prefix: &str,
+    table: &str,
+    primary_key: &[String],
+) -> Result<TableStats, ApiError> {
+    let mut stats = TableStats { name: table.to_string(), ..Default::default() };
+    let per_chunk = chunk_rows(env);
+    let safe_table = table.replace('"', "");
+
+    if primary_key.is_empty() {
+        // مش ممكن نظريًا (`WITHOUT ROWID` لازم يكون له PRIMARY KEY)، بس بنسقط على
+        // LIMIT/OFFSET بدل ما نرجّع فشل — عشان جدول غريب ما يقفلش النسخة كلها.
+        return export_by_offset(env, storage, database, prefix, table, per_chunk).await;
+    }
+
+    let columns: Vec<String> = primary_key
+        .iter()
+        .map(|name| format!("\"{}\"", name.replace('"', "")))
+        .collect();
+    let tuple = columns.join(", ");
+    let placeholders: Vec<String> = (1..=primary_key.len()).map(|index| format!("?{index}")).collect();
+    let limit_placeholder = format!("?{}", primary_key.len() + 1);
+    // الصفحة الأولى مالهاش شرط، فمكان الـLIMIT فيها `?1` (لو حطينا `?2` الربط بيختل).
+    let first_page_sql = format!(
+        "SELECT * FROM \"{}\" ORDER BY {} LIMIT ?1",
+        safe_table, tuple
+    );
+    let next_page_sql = format!(
+        "SELECT * FROM \"{}\" WHERE ({}) > ({}) ORDER BY {} LIMIT {}",
+        safe_table,
+        tuple,
+        placeholders.join(", "),
+        tuple,
+        limit_placeholder
+    );
+
+    let mut cursor: Vec<serde_json::Value> =
+        primary_key.iter().map(|_| serde_json::Value::Null).collect();
+    let mut first_page = true;
+    let mut chunk_index = 0;
+    let mut ordinal = 0i64;
+    loop {
+        let mut params: Vec<wasm_bindgen::JsValue> = Vec::new();
+        if !first_page {
+            for value in &cursor {
+                params.push(bind_value(value));
+            }
+        }
+        params.push(wasm_bindgen::JsValue::from_f64(per_chunk as f64));
+        let sql = if first_page { &first_page_sql } else { &next_page_sql };
+        let rows = bound(database, sql, &params)?
+            .all()
+            .await
+            .map_err(|_| ApiError::Internal("failed to read table rows"))?
+            .results::<serde_json::Value>()
+            .map_err(|_| ApiError::Internal("failed to read table rows"))?;
+
+        if rows.is_empty() {
+            break;
+        }
+        first_page = false;
+
+        let mut body = String::new();
+        let mut count = 0i64;
+        let mut byte_limited = false;
+        for row in &rows {
+            let mut row = row.clone();
+            if let Some(object) = row.as_object_mut() {
+                ordinal += 1;
+                object.insert("__rid".to_string(), serde_json::json!(ordinal));
+            }
+            for (index, column) in primary_key.iter().enumerate() {
+                cursor[index] = row.get(column).cloned().unwrap_or(serde_json::Value::Null);
+            }
+            let text = serde_json::to_string(&row)
+                .map_err(|_| ApiError::Internal("failed to serialize row"))?;
+            body.push_str(&text);
+            body.push('\n');
+            count += 1;
+            if body.len() >= MAX_BYTES_PER_CHUNK {
+                byte_limited = true;
+                break;
+            }
+        }
+        if count == 0 {
+            break;
+        }
+
+        push_chunk(env, storage, prefix, table, chunk_index, body, count, &mut stats).await?;
+        chunk_index += 1;
+
+        if !byte_limited && (count as usize) < per_chunk {
+            break;
+        }
+    }
+    Ok(stats)
+}
+
+/// آخر مسار احتياطي: جدول `WITHOUT ROWID` بلا مفتاح أساسي (حالة مش ممكنة عمليًا).
+async fn export_by_offset(
+    env: &Env,
+    storage: &Storage,
+    database: &worker::D1Database,
+    prefix: &str,
+    table: &str,
+    per_chunk: usize,
+) -> Result<TableStats, ApiError> {
+    let mut stats = TableStats { name: table.to_string(), ..Default::default() };
+    let sql = format!("SELECT * FROM \"{}\" LIMIT ?1 OFFSET ?2", table.replace('"', ""));
+    let mut offset: i64 = 0;
+    let mut chunk_index = 0;
+    loop {
+        let rows = bound(
+            database,
+            &sql,
+            &[
+                wasm_bindgen::JsValue::from_f64(per_chunk as f64),
+                wasm_bindgen::JsValue::from_f64(offset as f64),
+            ],
+        )?
+        .all()
+        .await
+        .map_err(|_| ApiError::Internal("failed to read table rows"))?
+        .results::<serde_json::Value>()
+        .map_err(|_| ApiError::Internal("failed to read table rows"))?;
+        if rows.is_empty() {
+            break;
+        }
+        let mut body = String::new();
+        let mut count = 0i64;
+        for row in &rows {
+            let text = serde_json::to_string(row)
+                .map_err(|_| ApiError::Internal("failed to serialize row"))?;
+            body.push_str(&text);
+            body.push('\n');
+            count += 1;
+        }
+        offset += count;
+        push_chunk(env, storage, prefix, table, chunk_index, body, count, &mut stats).await?;
+        chunk_index += 1;
         if (count as usize) < per_chunk {
             break;
         }
@@ -851,4 +1118,29 @@ pub async fn list_runs(req: &Request, env: &Env) -> Result<Response, ApiError> {
         }),
         200,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_data_table;
+
+    #[test]
+    fn internal_tables_are_not_data_tables() {
+        // `_cf_KV` هو جدول D1 الداخلي اللي فشّل النسخة على الإنتاج (٣١ ديسمبر ٢٠٢٦)،
+        // ومينفعش يتعمل في قاعدة محلية، فالحالة بتتثبت هنا.
+        for name in [
+            "_cf_KV",
+            "_internal_fake",
+            "_test_users",
+            "d1_check_scratch",
+            "d1_anything",
+            "sqlite_sequence",
+            "schema_migrations",
+        ] {
+            assert!(!is_data_table(name), "{name} لازم يتستثنى من النسخة");
+        }
+        for name in ["users", "backup_runs", "settings", "attendance", "employee_photos"] {
+            assert!(is_data_table(name), "{name} بيانات عمل ولازم تتصدّر");
+        }
+    }
 }

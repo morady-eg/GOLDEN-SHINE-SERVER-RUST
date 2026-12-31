@@ -44,10 +44,12 @@ def table_names(connection):
     return {
         row[0]
         for row in connection.execute(
-            # نفس استثناءات التصدير: جداول SQLite الداخلية، جداول الاختبار، وسجل الترحيلات
-            # (الأخير بيتولد من الترحيلات نفسها فمش جزء من النسخة).
+            # نفس قاعدة السيرفر: أي اسم بيبدأ بـ`_` أو `d1_` جدول داخلي مش بيانات عمل
+            # (`_cf_KV` في D1، `d1_check_scratch` من db-check، `_test…` في الاختبارات)،
+            # وكمان جداول SQLite الداخلية وسجل الترحيلات (الأخير بيتولد من الترحيلات نفسها).
             "SELECT name FROM sqlite_master WHERE type = 'table' "
-            "AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '\\_test%' ESCAPE '\\' "
+            "AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '\\_%' ESCAPE '\\' "
+            "AND name NOT LIKE 'd1\\_%' ESCAPE '\\' "
             "AND name <> 'schema_migrations'"
         )
     }

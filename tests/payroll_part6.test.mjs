@@ -729,6 +729,12 @@ test("بند ٥٧/٦١: الشهر ٣٠ يوم ثابت — الإعداد مق�
   const febRes = await post("/v1/payroll/months/2026-02/compute", {}, headers);
   assert.equal(febRes.status, 200, `حساب فبراير فشل: ${febRes.status}`);
   assert.equal(one(payslip("2026-02", febId), "earned_piasters"), 420000, "فبراير من غير غياب = الأساسي كامل");
+  // التسوية تبان في استجابة الشهر: طول فبراير الحقيقي ٢٨، والكسر الثابت ٣٠.
+  const febSummary = await (await get("/v1/payroll/months/2026-02/summary", headers)).json();
+  const febRow = febSummary.payslips.find((row) => row.employee_id === febId);
+  assert.ok(febRow, `صف فبراير في الملخص: ${JSON.stringify(febSummary).slice(0, 300)}`);
+  assert.equal(febRow.month_days_actual, 28, `طول فبراير الحقيقي في الاستجابة: ${JSON.stringify(febRow)}`);
+  assert.equal(febRow.paid_days, 30, "وفبراير بيدفع ٣٠ يوم");
 });
 
 test("الجزء ٩: تعديل payroll.paid_days_cap بيغيّر الأيام المدفوعة والمستحق", async () => {

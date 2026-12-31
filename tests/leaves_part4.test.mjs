@@ -101,11 +101,18 @@ async function makeSupervisor(suffix, employeeId) {
   return { token: (await login.json()).token, employee: supervisor };
 }
 
-/** أول يوم في الأسبوع الجاي (جوّه نافذة «الأسبوع الحالي» بتوقيت القاهرة مش دايمًا، فبناخد بكرة). */
+/** تاريخ جوّه الأسبوع الحالي: بكرة لو لسه في نفس الأسبوع، وإلا النهارده.
+ *  القاعدة بتقبل طلب الراحة للأسبوع الحالي بس، وبداية الأسبوع من الإعدادات
+ *  (`leave.week_start_day`)، فبكرة يوم الجمعة بيطلع بره الأسبوع لما الأسبوع يبدأ السبت. */
 function tomorrow() {
-  const now = new Date(Date.now() + 2 * 60 * 60 * 1000); // القاهرة +٢ شتوي
-  now.setUTCDate(now.getUTCDate() + 1);
-  return now.toISOString().slice(0, 10);
+  const rows = JSON.parse(sql("SELECT value FROM settings WHERE key = 'leave.week_start_day'"));
+  const startDay = Number(rows[0]?.results?.[0]?.value ?? 6);
+  const base = new Date(Date.now() + 2 * 60 * 60 * 1000); // القاهرة +٢ شتوي
+  const next = new Date(base);
+  next.setUTCDate(next.getUTCDate() + 1);
+  const offsetNext = (next.getUTCDay() - startDay + 7) % 7;
+  const chosen = offsetNext === 0 ? base : next;
+  return chosen.toISOString().slice(0, 10);
 }
 
 test("بند ٢: طلب الراحة — من الموظف لنفسه، والحدود من الإعدادات", async () => {

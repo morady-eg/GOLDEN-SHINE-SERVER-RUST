@@ -426,6 +426,11 @@ pub async fn approve(req: Request, env: &Env, id: &str) -> Result<Response, ApiE
     if row.ops_approval_status != "pending" {
         return Err(ApiError::Conflict("الجزاء ده مش مستني اعتماد"));
     }
+    // بند ٣٥: ممنوع اللي أنشأ الجزاء يعتمده بنفسه — نفس القاعدة المطبقة على المصاريف
+    // والورديات الإضافية. الاعتماد لازم ييجي من حساب تاني.
+    if row.created_by_user_id.as_deref() == Some(actor.id.as_str()) {
+        return Err(ApiError::Forbidden("ممنوع تعتمد جزاء انت اللي أنشأته"));
+    }
     if row.status != "active" {
         return Err(ApiError::Conflict("الجزاء ملغي"));
     }

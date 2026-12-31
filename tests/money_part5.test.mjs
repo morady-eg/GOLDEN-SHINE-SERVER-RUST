@@ -961,3 +961,26 @@ test("بند ٢٣: اعتماد المصروف ما بيمشيش على مبلغ
   assert.match(row, /"status":\s*"pending"/, `المصروف لازم يفضل معلّق: ${row}`);
   assert.match(row, /"amount_piasters":\s*90000/, `المبلغ الجديد زي ما هو: ${row}`);
 });
+
+test("بند ٣٥: اللي أنشأ الجزاء ما يعتمدوش بنفسه", async () => {
+  await opsSession();
+  const worker = await makeEmployee(293);
+  await setSalary(worker.employee.id, 900000);
+  const headers = await ops();
+  const item = await makeCatalogItem(`جزاء اعتماد ذاتي ${RUN}293`, 1);
+  // ندي ops صلاحية إنشاء الجزاء عشان نقدر نجرّب الحالة: نفس الحساب ينشئ ويعتمد.
+  sql("INSERT OR IGNORE INTO role_permissions (role_id, permission_key) VALUES ('role-ops', 'penalties.create')");
+  try {
+    const created = await post("/v1/penalties",
+      { employee_id: worker.employee.id, catalog_id: item.id, reason: "جزاء" }, headers);
+    assert.ok([200, 201].includes(created.status), `إنشاء الجزاء فشل: ${created.status} ${await created.clone().text()}`);
+    const penalty = await created.json();
+    const self = await post(`/v1/penalties/${penalty.id}/approve`, {}, headers);
+    assert.equal(self.status, 403, `اعتماد اللي أنشأه لازم ٤٠٣: ${self.status}`);
+    assert.match(await self.text(), /ممنوع تعتمد جزاء انت اللي أنشأته/, "الرسالة توضح السبب");
+    const still = sql(`SELECT ops_approval_status FROM penalties WHERE id = '${penalty.id}'`);
+    assert.match(still, /"ops_approval_status":\s*"pending"/, `الجزاء لازم يفضل معلّق: ${still}`);
+  } finally {
+    sql("DELETE FROM role_permissions WHERE role_id = 'role-ops' AND permission_key = 'penalties.create'");
+  }
+});

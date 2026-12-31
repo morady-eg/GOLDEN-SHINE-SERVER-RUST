@@ -17,7 +17,7 @@ use worker::*;
 
 use crate::error::ApiError;
 use crate::http;
-use crate::parts::money::common::{conflict_guard, ensure_applied};
+use crate::parts::money::common::ensure_applied;
 use crate::parts::attendance::settings::{bool_setting, int_setting_checked};
 use crate::parts::security::routes::{bound, require, run_batch_n, UserRow};
 use crate::parts::time::cairo;
@@ -839,7 +839,7 @@ pub async fn apply_review(
             // حارس مباشرة بعد تحديث البصمة: `changes()` = عدد الصفوف اللي الجملة اللي قبله
             // عدّلتها. صفر صفوف (قرار تاني، ولو من نفس المستخدم) = المعاملة كلها ترجع.
             statements.push((
-                conflict_guard("classify.apply_review_conflict", "attendance"),
+                "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'classify.apply_review_conflict', 'attendance' WHERE changes() = 0",
                 Vec::new(),
             ));
             statements.push(audit(actor, "attendance.rejected", &row.id, "pending".into(), "absent".into()));
@@ -885,7 +885,7 @@ pub async fn apply_review(
             // حارس مباشرة بعد تحديث البصمة: `changes()` = عدد الصفوف اللي الجملة اللي قبله
             // عدّلتها. صفر صفوف (قرار تاني، ولو من نفس المستخدم) = المعاملة كلها ترجع.
             statements.push((
-                conflict_guard("classify.apply_review_conflict", "attendance"),
+                "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'classify.apply_review_conflict', 'attendance' WHERE changes() = 0",
                 Vec::new(),
             ));
             statements.push(audit(actor, "attendance.edited", &row.id, row.check_in_at.clone(), check_in));
@@ -923,7 +923,7 @@ pub async fn apply_review(
             // حارس مباشرة بعد تحديث البصمة: `changes()` = عدد الصفوف اللي الجملة اللي قبله
             // عدّلتها. صفر صفوف (قرار تاني، ولو من نفس المستخدم) = المعاملة كلها ترجع.
             statements.push((
-                conflict_guard("classify.apply_review_conflict", "attendance"),
+                "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'classify.apply_review_conflict', 'attendance' WHERE changes() = 0",
                 Vec::new(),
             ));
             statements.push(audit(actor, "attendance.approved", &row.id, "pending".into(), "approved".into()));

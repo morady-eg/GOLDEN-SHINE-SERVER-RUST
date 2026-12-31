@@ -10,7 +10,7 @@ use worker::*;
 
 use crate::error::ApiError;
 use crate::http;
-use crate::parts::money::common::{conflict_guard, ensure_applied};
+use crate::parts::money::common::ensure_applied;
 use crate::parts::security::routes::{authenticate, bound, permissions_of, run_batch_n};
 
 use super::cap;
@@ -289,7 +289,7 @@ pub async fn decide(mut req: Request, env: &Env, id: &str) -> Result<Response, A
         }
         statements.push((sql, values));
         statements.push((
-            conflict_guard("objections.decide_conflict", "objection"),
+            "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'objections.decide_conflict', 'objection' WHERE changes() = 0",
             Vec::new(),
         ));
     }
@@ -334,7 +334,7 @@ pub async fn decide(mut req: Request, env: &Env, id: &str) -> Result<Response, A
             ],
         ));
         statements.push((
-            conflict_guard("objections.decide_conflict", "objection"),
+            "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'objections.decide_conflict', 'objection' WHERE changes() = 0",
             Vec::new(),
         ));
         // سطر تدقيق للإلغاء نفسه: مين، إمتى (وقت الصف)، السبب، والقيمة قبل وبعد.
@@ -378,7 +378,7 @@ pub async fn decide(mut req: Request, env: &Env, id: &str) -> Result<Response, A
         ],
     ));
     statements.push((
-        conflict_guard("objections.decide_conflict", "objection"),
+        "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'objections.decide_conflict', 'objection' WHERE changes() = 0",
         Vec::new(),
     ));
     statements.push(step_statement("objection", id, "decided", decision, Some(&actor), reason)?);

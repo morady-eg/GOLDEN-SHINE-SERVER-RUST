@@ -249,6 +249,7 @@ pub fn notify_roles(
 /// (شهر مقفول، حالة اتغيرت، مبلغ اتعدل في النص) بيسجل صف تدقيق بدل ما يفشل بـ500 —
 /// `audit_log.action` و`entity_type` عندهم NOT NULL، فالسطر القديم كان بيرمي
 /// `NOT NULL constraint failed: audit_log.action` ويحوّل التعارض لخطأ داخلي.
+#[allow(dead_code)]
 pub fn conflict_guard(action: &str, entity_type: &str) -> (&'static str, Vec<wasm_bindgen::JsValue>) {
     (
         "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, ?1, ?2 WHERE changes() = 0",

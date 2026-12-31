@@ -17,7 +17,7 @@ use worker::*;
 
 use crate::error::ApiError;
 use crate::http;
-use crate::parts::money::common::{conflict_guard, ensure_applied};
+use crate::parts::money::common::ensure_applied;
 use crate::parts::attendance::approvals::{can_bypass, create_request};
 use crate::parts::attendance::settings::{bool_setting, int_setting_checked};
 use crate::parts::money::common as money_common;
@@ -676,7 +676,7 @@ pub async fn cancel_rest_day(mut req: Request, env: &Env, id: &str) -> Result<Re
             ),
             // حارس الصفوف: لو مفيش صف اتغيّر (سباق مع القفل)، الجملة دي بتكسر المعاملة.
             (
-                conflict_guard("leaves.cancel_rest_day_conflict", "rest_day"),
+                "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'leaves.cancel_rest_day_conflict', 'rest_day' WHERE changes() = 0",
                 Vec::new(),
             ),
             audit(&actor, "rest_day.cancelled", "rest_day", id, "approved".into(), reason),

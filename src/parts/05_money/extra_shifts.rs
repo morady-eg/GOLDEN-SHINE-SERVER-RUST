@@ -14,7 +14,7 @@ use worker::*;
 
 use crate::error::ApiError;
 use crate::http;
-use crate::parts::money::common::{conflict_guard, ensure_applied};
+use crate::parts::money::common::ensure_applied;
 use crate::parts::attendance::approvals::can_bypass;
 use crate::parts::attendance::settings::int_setting_checked;
 use crate::parts::security::routes::{authenticate, bound, permissions_of, run_batch_n};
@@ -193,7 +193,7 @@ pub async fn create(mut req: Request, env: &Env) -> Result<Response, ApiError> {
         ],
     )];
     statements.push((
-        conflict_guard("extra_shifts.create_conflict", "extra_shift"),
+        "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'extra_shifts.create_conflict', 'extra_shift' WHERE changes() = 0",
         Vec::new(),
     ));
     statements.push(step_statement("extra_shift", &id, "requested", "open", Some(&actor), None)?);
@@ -297,7 +297,7 @@ pub async fn approve(req: Request, env: &Env, id: &str) -> Result<Response, ApiE
                 vec![text(&actor.id), text(id)],
             ),
             (
-                conflict_guard("extra_shifts.approve_conflict", "extra_shift"),
+                "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'extra_shifts.approve_conflict', 'extra_shift' WHERE changes() = 0",
                 Vec::new(),
             ),
             step_statement("extra_shift", id, "first_approved", "approved", Some(&actor), None)?,
@@ -349,7 +349,7 @@ pub async fn approve(req: Request, env: &Env, id: &str) -> Result<Response, ApiE
             vec![text(&actor.id), text(id)],
         ),
         (
-            conflict_guard("extra_shifts.approve_conflict", "extra_shift"),
+            "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'extra_shifts.approve_conflict', 'extra_shift' WHERE changes() = 0",
             Vec::new(),
         ),
         step_statement("extra_shift", id, "approved", "approved", Some(&actor), None)?,
@@ -415,7 +415,7 @@ pub async fn reject(mut req: Request, env: &Env, id: &str) -> Result<Response, A
             vec![text(&reason), text(id)],
         ),
         (
-            conflict_guard("extra_shifts.reject_conflict", "extra_shift"),
+            "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'extra_shifts.reject_conflict', 'extra_shift' WHERE changes() = 0",
             Vec::new(),
         ),
         step_statement("extra_shift", id, "rejected", "rejected", Some(&actor), Some(&reason))?,
@@ -470,7 +470,7 @@ pub async fn cancel(mut req: Request, env: &Env, id: &str) -> Result<Response, A
             vec![text(&reason), text(id)],
         ),
         (
-            conflict_guard("extra_shifts.cancel_conflict", "extra_shift"),
+            "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'extra_shifts.cancel_conflict', 'extra_shift' WHERE changes() = 0",
             Vec::new(),
         ),
         step_statement("extra_shift", id, "cancelled", "cancelled", Some(&actor), Some(&reason))?,
@@ -549,7 +549,7 @@ pub async fn set_price(mut req: Request, env: &Env, id: &str) -> Result<Response
             &format!("price:{}", body.price_piasters),
         ),
     ];
-    let changed = let changed = let changed = run_batch_n(&db, statements)
+    let changed = run_batch_n(&db, statements)
         .await
         .map_err(|_| ApiError::Internal("failed to update price"))?;
     ensure_applied(&changed, "failed to update price")?;

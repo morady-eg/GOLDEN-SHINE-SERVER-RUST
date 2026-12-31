@@ -14,7 +14,7 @@ use worker::*;
 
 use crate::error::ApiError;
 use crate::http;
-use crate::parts::money::common::{conflict_guard, ensure_applied};
+use crate::parts::money::common::ensure_applied;
 use crate::parts::attendance::approvals::can_bypass;
 use crate::parts::attendance::settings::int_setting_checked;
 use crate::parts::security::routes::{authenticate, bound, permissions_of, run_batch_n};
@@ -174,7 +174,7 @@ pub async fn create(mut req: Request, env: &Env) -> Result<Response, ApiError> {
     )];
     // حارس مباشرة بعد الإدخال الشرطي: صفر صفوف = الحد اليومي اتعدى، والمعاملة كلها ترجع.
     statements.push((
-        conflict_guard("expenses.create_conflict", "expense"),
+        "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'expenses.create_conflict', 'expense' WHERE changes() = 0",
         Vec::new(),
     ));
     statements.push(step_statement("expense", &id, "requested", "open", Some(&actor), None)?);
@@ -288,7 +288,7 @@ pub async fn edit(mut req: Request, env: &Env, id: &str) -> Result<Response, Api
             },
         ),
         (
-            conflict_guard("expenses.edit_conflict", "expense"),
+            "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'expenses.edit_conflict', 'expense' WHERE changes() = 0",
             Vec::new(),
         ),
         audit(
@@ -353,7 +353,7 @@ pub async fn approve(req: Request, env: &Env, id: &str) -> Result<Response, ApiE
                 vec![text(&actor.id), text(id)],
             ),
             (
-                conflict_guard("expenses.approve_conflict", "expense"),
+                "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'expenses.approve_conflict', 'expense' WHERE changes() = 0",
                 Vec::new(),
             ),
             step_statement("expense", id, "first_approved", "approved", Some(&actor), None)?,
@@ -441,7 +441,7 @@ pub async fn approve(req: Request, env: &Env, id: &str) -> Result<Response, ApiE
             },
         ),
         (
-            conflict_guard("expenses.approve_conflict", "expense"),
+            "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'expenses.approve_conflict', 'expense' WHERE changes() = 0",
             Vec::new(),
         ),
         step_statement("expense", id, "approved", "approved", Some(&actor), None)?,
@@ -537,7 +537,7 @@ pub async fn reject(mut req: Request, env: &Env, id: &str) -> Result<Response, A
             vec![text(&reason), text(id)],
         ),
         (
-            conflict_guard("expenses.reject_conflict", "expense"),
+            "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'expenses.reject_conflict', 'expense' WHERE changes() = 0",
             Vec::new(),
         ),
         step_statement("expense", id, "rejected", "rejected", Some(&actor), Some(&reason))?,
@@ -595,7 +595,7 @@ pub async fn cancel(mut req: Request, env: &Env, id: &str) -> Result<Response, A
             vec![text(&actor.id), text(&reason), text(id)],
         ));
         statements.push((
-            conflict_guard("expenses.cancel_conflict", "expense"),
+            "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'expenses.cancel_conflict', 'expense' WHERE changes() = 0",
             Vec::new(),
         ));
         statements.push(step_statement("expense", id, "cancelled", "cancelled", Some(&actor), Some(&reason))?);
@@ -633,7 +633,7 @@ pub async fn cancel(mut req: Request, env: &Env, id: &str) -> Result<Response, A
             ],
         ));
         statements.push((
-            conflict_guard("expenses.cancel_conflict", "expense"),
+            "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'expenses.cancel_conflict', 'expense' WHERE changes() = 0",
             Vec::new(),
         ));
         statements.push(audit(&actor, "expense.cancelled", "expense", id, "pending", "cancelled"));

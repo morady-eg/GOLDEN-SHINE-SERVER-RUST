@@ -12,7 +12,7 @@ use worker::*;
 
 use crate::error::ApiError;
 use crate::http;
-use crate::parts::money::common::conflict_guard;
+use crate::parts::money::common::ensure_applied;
 use crate::parts::security::routes::{authenticate, bound, permissions_of, run_batch_n, UserRow};
 
 /// الأنواع الستة المسموحة، ومفتاح التجاوز بتاع كل نوع.
@@ -213,7 +213,7 @@ async fn apply_request(
             // صفر صفوف (الموقع مقفول أو مفيش تغيير) = المعاملة كلها ترجع ٤٠٩.
             let _ = expected_site;
             statements.push((
-                conflict_guard("approvals.list_requests_conflict", "attendance_request"),
+                "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'approvals.list_requests_conflict', 'attendance_request' WHERE changes() = 0",
                 Vec::new(),
             ));
         }
@@ -232,7 +232,7 @@ async fn apply_request(
                 ],
             ));
             statements.push((
-                conflict_guard("approvals.list_requests_conflict", "attendance_request"),
+                "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'approvals.list_requests_conflict', 'attendance_request' WHERE changes() = 0",
                 Vec::new(),
             ));
         }
@@ -279,7 +279,7 @@ async fn apply_request(
                 ));
                 // حارس بعد إقفال الطلب مباشرة: صفر صفوف = الطلب اتغيّر أو اتحسم — المعاملة ترجع.
                 statements.push((
-                    conflict_guard("approvals.list_requests_conflict", "attendance_request"),
+                    "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'approvals.list_requests_conflict', 'attendance_request' WHERE changes() = 0",
                     Vec::new(),
                 ));
                 // ٢) يوم الراحة بيتعمل من صف الطلب نفسه — فلو التاريخ اتغيّر مفيش صف.
@@ -302,7 +302,7 @@ async fn apply_request(
             // ٣) في الرفض كمان: حارس بعد التحديث مباشرة.
             if action == "reject" {
                 statements.push((
-                    conflict_guard("approvals.list_requests_conflict", "attendance_request"),
+                    "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'approvals.list_requests_conflict', 'attendance_request' WHERE changes() = 0",
                     Vec::new(),
                 ));
             }
@@ -416,7 +416,7 @@ async fn decide(
     ));
     // حارس مباشرة بعد تحديث حالة الطلب: صفر صفوف = حد سبقنا، والمعاملة كلها ترجع.
     statements.push((
-        conflict_guard("approvals.reject_conflict", "attendance_request"),
+        "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'approvals.reject_conflict', 'attendance_request' WHERE changes() = 0",
         Vec::new(),
     ));
     statements.push((

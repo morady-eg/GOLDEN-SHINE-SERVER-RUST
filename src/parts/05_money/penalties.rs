@@ -14,7 +14,7 @@ use worker::*;
 
 use crate::error::ApiError;
 use crate::http;
-use crate::parts::money::common::{conflict_guard, ensure_applied};
+use crate::parts::money::common::ensure_applied;
 use crate::parts::attendance::settings::int_setting_checked;
 use crate::parts::security::routes::{authenticate, bound, permissions_of, run_batch_n};
 
@@ -186,7 +186,7 @@ pub async fn patch_catalog(mut req: Request, env: &Env, id: &str) -> Result<Resp
         &format!("days_milli:{},active:{}", current.days_milli, current.active),
         &format!("days_milli:{days_milli},active:{active}"),
     ));
-    let changed = let changed = run_batch_n(&db, statements)
+    let changed = run_batch_n(&db, statements)
         .await
         .map_err(|_| ApiError::Internal("failed to update penalty catalog"))?;
     ensure_applied(&changed, "failed to update penalty catalog")?;
@@ -363,7 +363,7 @@ pub async fn sign(mut req: Request, env: &Env) -> Result<Response, ApiError> {
         },
     )];
     statements.push((
-        conflict_guard("penalties.sign_conflict", "penalty"),
+        "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'penalties.sign_conflict', 'penalty' WHERE changes() = 0",
         Vec::new(),
     ));
     statements.push(step_statement("penalty", &id, "requested", "open", Some(&actor), None)?);
@@ -469,7 +469,7 @@ pub async fn approve(req: Request, env: &Env, id: &str) -> Result<Response, ApiE
             },
         ),
         (
-            conflict_guard("penalties.approve_conflict", "penalty"),
+            "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'penalties.approve_conflict', 'penalty' WHERE changes() = 0",
             Vec::new(),
         ),
         step_statement("penalty", id, "approved", "approved", Some(&actor), None)?,
@@ -529,7 +529,7 @@ pub async fn cancel(mut req: Request, env: &Env, id: &str) -> Result<Response, A
                 vec![text(&actor.id), text(&reason), text(id)],
             ),
             (
-                conflict_guard("penalties.cancel_conflict", "penalty"),
+                "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'penalties.cancel_conflict', 'penalty' WHERE changes() = 0",
                 Vec::new(),
             ),
             step_statement("penalty", id, "cancelled", "cancelled", Some(&actor), Some(&reason))?,
@@ -571,7 +571,7 @@ pub async fn cancel(mut req: Request, env: &Env, id: &str) -> Result<Response, A
             vec![text(&actor.id), text(&reason), text(id)],
         ),
         (
-            conflict_guard("penalties.cancel_conflict", "penalty"),
+            "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'penalties.cancel_conflict', 'penalty' WHERE changes() = 0",
             Vec::new(),
         ),
         notify_roles(
@@ -690,7 +690,7 @@ pub async fn decide_cancel_request(mut req: Request, env: &Env, id: &str) -> Res
                 vec![text(&actor.id), text(&reason), text(id)],
             ),
             (
-                conflict_guard("penalties.decide_cancel_request_conflict", "penalty"),
+                "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'penalties.decide_cancel_request_conflict', 'penalty' WHERE changes() = 0",
                 Vec::new(),
             ),
             step_statement("penalty", id, "cancelled", "cancelled", Some(&actor), Some(&reason))?,
@@ -725,7 +725,7 @@ pub async fn decide_cancel_request(mut req: Request, env: &Env, id: &str) -> Res
                 vec![text(id), text(&reason)],
             ),
             (
-                conflict_guard("penalties.decide_cancel_request_conflict", "penalty"),
+                "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'penalties.decide_cancel_request_conflict', 'penalty' WHERE changes() = 0",
                 Vec::new(),
             ),
             audit(

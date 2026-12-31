@@ -49,11 +49,6 @@ function hhmm(date) {
   return `${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}`;
 }
 const isoUtc = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
-/** وقت التصنيف الثابت (٠٩:٢٠ بتوقيت القاهرة على تاريخ اليوم) — السيرفر بيستخدمه بدل ساعته. */
-const testNow = () => {
-  const day = cairoNow().toISOString().slice(0, 10);
-  return new Date(`${day}T09:20:00+02:00`).toISOString().replace(/\.\d+Z$/, "Z");
-};
 
 let caseSeq = 0;
 
@@ -61,9 +56,7 @@ let caseSeq = 0;
  * كل موظف في مكان مختلف عشان الموقع الأقرب يبقى موقعه هو. */
 async function makeWorker(suffix, options = {}) {
   const headers = await ops();
-  // الوردية تبدأ ٠٩:٠٠ ثابتة، والتصنيف بيستخدم `x-test-now` = ٠٩:٢٠ (تأخير ٢٠ دقيقة) —
-  // فالاختبار مش معتمد على الساعة الحقيقية.
-  const start = "09:00";
+  const start = hhmm(new Date(cairoNow().getTime() - 20 * 60 * 1000));
   const shift = await (await post("/v1/shifts", {
     name_ar: `وردية بصمة ${suffix}`, start_time: start, duration_min: 480,
   }, headers)).json();
@@ -128,7 +121,7 @@ test("بند ٣: بصمة في الموقع والوردية = حضور، وال
   const today = cairoNow().toISOString().slice(0, 10);
 
   const res = await post("/v1/attendance/check-in", {
-    lat: worker.lat, lng: worker.lng, accuracy_m: 15, captured_at: isoUtc(), test_now: testNow(),
+    lat: worker.lat, lng: worker.lng, accuracy_m: 15, captured_at: isoUtc(),
   }, emp);
   assert.equal(res.status, 201, `البصمة فشلت: ${res.status} ${JSON.stringify(await res.clone().json().catch(() => null))}`);
   const body = await res.json();
@@ -139,7 +132,7 @@ test("بند ٣: بصمة في الموقع والوردية = حضور، وال
 
   // بصمة تانية في نفس اليوم = ٤٠٩.
   const second = await post("/v1/attendance/check-in", {
-    lat: worker.lat, lng: worker.lng, accuracy_m: 15, captured_at: isoUtc(), test_now: testNow(),
+    lat: worker.lat, lng: worker.lng, accuracy_m: 15, captured_at: isoUtc(),
   }, emp);
   assert.equal(second.status, 409, `بصمة تانية في نفس اليوم لازم ٤٠٩: ${second.status}`);
 
@@ -155,14 +148,14 @@ test("بند ٣: بره كل المواقع = رفض، وموقع تاني = م�
 
   // بره كل مواقع الشركة (إسكندرية ← القاهرة تقريبًا).
   const outside = await post("/v1/attendance/check-in", {
-    lat: 30.0444, lng: 31.2357, accuracy_m: 15, captured_at: isoUtc(), test_now: testNow(),
+    lat: 30.0444, lng: 31.2357, accuracy_m: 15, captured_at: isoUtc(),
   }, emp);
   assert.equal(outside.status, 422, `بره كل المواقع لازم ٤٢٢: ${outside.status}`);
   assert.equal((await outside.clone().json()).error.code, "out_of_site_range", "رمز الخطأ بره النطاق");
 
   // في موقع تاني من مواقع الشركة: تتسجل + مراجعة.
   const otherSite = await post("/v1/attendance/check-in", {
-    lat: worker.otherLat, lng: worker.otherLng, accuracy_m: 15, captured_at: isoUtc(), test_now: testNow(),
+    lat: worker.otherLat, lng: worker.otherLng, accuracy_m: 15, captured_at: isoUtc(),
   }, emp);
   assert.equal(otherSite.status, 201, `موقع تاني لازم تتسجل: ${otherSite.status}`);
   const otherBody = await otherSite.json();
@@ -172,7 +165,7 @@ test("بند ٣: بره كل المواقع = رفض، وموقع تاني = م�
   // أوفلاين على موقع الموظف: مراجعة.
   const offlineWorker = await makeWorker(`${RUN}33`);
   const offline = await post("/v1/attendance/check-in", {
-    lat: offlineWorker.lat, lng: offlineWorker.lng, accuracy_m: 15, captured_at: isoUtc(), test_now: testNow(), offline: true,
+    lat: offlineWorker.lat, lng: offlineWorker.lng, accuracy_m: 15, captured_at: isoUtc(), offline: true,
   }, { authorization: `Bearer ${offlineWorker.token}` });
   assert.equal(offline.status, 201, `أوفلاين لازم تتسجل: ${offline.status}`);
   assert.equal((await offline.json()).needs_review, true, "أوفلاين = مراجعة");
@@ -184,7 +177,7 @@ test("بند ٣: المراجعة مالهاش أثر لحد قرار ops — ا
   const headers = await ops();
 
   const created = await (await post("/v1/attendance/check-in", {
-    lat: worker.otherLat, lng: worker.otherLng, accuracy_m: 15, captured_at: isoUtc(), test_now: testNow(),
+    lat: worker.otherLat, lng: worker.otherLng, accuracy_m: 15, captured_at: isoUtc(),
   }, emp)).json();
   assert.equal(created.needs_review, true, "البصمة في موقع تاني = مراجعة");
 
@@ -206,7 +199,7 @@ test("بند ٣: المراجعة مالهاش أثر لحد قرار ops — ا
   // رفض مراجعة تانية = غياب.
   const secondWorker = await makeWorker(`${RUN}35`);
   const second = await (await post("/v1/attendance/check-in", {
-    lat: worker.otherLat, lng: worker.otherLng, accuracy_m: 15, captured_at: isoUtc(), test_now: testNow(),
+    lat: worker.otherLat, lng: worker.otherLng, accuracy_m: 15, captured_at: isoUtc(),
   }, { authorization: `Bearer ${secondWorker.token}` })).json();
   const rejected = await post(`/v1/attendance/${second.id}/review/reject`, { reason: "بصمة في موقع تاني" }, await ops());
   assert.equal(rejected.status, 200, `الرفض فشل: ${rejected.status}`);
@@ -243,7 +236,7 @@ test("بند ٣: بصمة في يوم راحة معتمد = حضور + راحة 
   assert.equal(approved.status, 200, `اعتماد الراحة فشل: ${approved.status}`);
 
   const res = await post("/v1/attendance/check-in", {
-    lat: worker.lat, lng: worker.lng, accuracy_m: 15, captured_at: isoUtc(), test_now: testNow(),
+    lat: worker.lat, lng: worker.lng, accuracy_m: 15, captured_at: isoUtc(),
   }, emp);
   assert.equal(res.status, 201, `البصمة في يوم الراحة فشلت: ${res.status}`);
   const body = await res.json();
@@ -263,7 +256,7 @@ test("بند ٣: تعديل المراجعة = حضور، والأصل محفو�
   const worker = await makeWorker(`${RUN}38`);
   const emp = { authorization: `Bearer ${worker.token}` };
   const created = await (await post("/v1/attendance/check-in", {
-    lat: worker.otherLat, lng: worker.otherLng, accuracy_m: 15, captured_at: isoUtc(), test_now: testNow(),
+    lat: worker.otherLat, lng: worker.otherLng, accuracy_m: 15, captured_at: isoUtc(),
   }, emp)).json();
   assert.equal(created.needs_review, true, "البصمة في موقع تاني = مراجعة");
 
@@ -315,7 +308,7 @@ test("مراجعة P1-٧: بصمة بموقع وهمي (mock) بتروح مرا�
   const worker = await makeWorker(`${RUN}82`);
   const emp = { authorization: `Bearer ${worker.token}` };
   const res = await post("/v1/attendance/check-in", {
-    lat: worker.lat, lng: worker.lng, accuracy_m: 12, captured_at: isoUtc(), test_now: testNow(), mock: true,
+    lat: worker.lat, lng: worker.lng, accuracy_m: 12, captured_at: isoUtc(), mock: true,
   }, emp);
   assert.equal(res.status, 201, `البصمة فشلت: ${res.status}`);
   const body = await res.json();

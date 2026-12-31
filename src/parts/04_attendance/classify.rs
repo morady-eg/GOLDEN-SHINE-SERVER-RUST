@@ -280,25 +280,9 @@ struct CheckInBody {
     site_id: Option<String>,
     #[serde(default)]
     client_uuid: Option<String>,
-    /// للاختبار فقط: وقت مرجعي بديل للتصنيف (بيتجاهله الإنتاج — مش مفعّل غير في بناء حقن الأعطال).
-    #[serde(default)]
-    #[allow(dead_code)]
-    test_now: Option<String>,
 }
 
 /// `POST /v1/attendance/check-in` — البصمة.
-/// وقت السيرفر المرجعي للبصمة. في بناء الاختبار بس، الهيدر `x-test-now` (RFC3339) بيحدد
-/// الوقت عشان الاختبارات تبقى حتمية في أي ساعة؛ في الإنتاج السطر ده مش موجود أصلًا.
-fn server_now_for(_body: &CheckInBody) -> String {
-    #[cfg(feature = "fault-injection")]
-    {
-        if let Some(value) = _body.test_now.as_deref() {
-            return value.to_string();
-        }
-    }
-    crate::parts::security::session::iso_after_minutes(0)
-}
-
 pub async fn check_in(mut req: Request, env: &Env) -> Result<Response, ApiError> {
     let actor = require(&req, env, "attendance.checkin").await?;
     let employee_id = actor
@@ -323,12 +307,10 @@ pub async fn check_in(mut req: Request, env: &Env) -> Result<Response, ApiError>
 
     let captured = parse_utc(&body.captured_at)
         .ok_or(ApiError::Validation("وقت القراءة غير صالح"))?;
-    let real_now = parse_utc(&crate::parts::security::session::iso_after_minutes(0))
+    let now = parse_utc(&crate::parts::security::session::iso_after_minutes(0))
         .ok_or(ApiError::Internal("failed to read the clock"))?;
-    let now = parse_utc(&server_now_for(&body)).unwrap_or(real_now);
     let max_age = int_setting_checked(env, "attendance.max_reading_age_seconds").await?;
-    // عمر القراءة بيتقاس بالساعة الحقيقية دايمًا، حتى لو وقت التصنيف متبدّل للاختبار.
-    if (real_now - captured).abs() > max_age {
+    if (now - captured).abs() > max_age {
         return Err(ApiError::Validation("قراءة الموقع قديمة — أعد التسجيل"));
     }
 

@@ -806,3 +806,41 @@ test("الجزء ٩: تعديل payroll.rest_cap_per_month بيغيّر أيام
     "تعديل الإعداد لازم يتسجل في audit_log",
   );
 });
+
+test("بند ٥٧/٦١: الغياب بيخصم من ٣٠، ويوم المراجعة ما بيدفعش، والشهر الجزئي بأيام الحضور", async () => {
+  await opsSession();
+  const headers = await ops();
+  const setup = async (index, hiredAt) => {
+    const worker = await makeEmployee(index, 420000); // ٤٢٠٠ جنيه ⇒ ١٤٠ جنيه/يوم
+    sql(`UPDATE employees SET hired_at = '${hiredAt}' WHERE id = '${worker.id}'`);
+    sql(`UPDATE employee_salaries SET effective_from = '${hiredAt}' WHERE employee_id = '${worker.id}'`);
+    return worker.id;
+  };
+  const compute = async (month) => {
+    const res = await post(`/v1/payroll/months/${month}/compute`, {}, headers);
+    assert.equal(res.status, 200, `الحساب فشل: ${res.status} ${await res.clone().text()}`);
+  };
+  const slip = (month, id) => payslip(month, id);
+
+  // ١) شهر ٣١ يوم فيه غياب يوم واحد: ٢٩ يوم مدفوعة مش ٣٠.
+  const absentId = await setup(134, "2026-12-01");
+  seedAttendance(absentId, "2026-12", 30); // ٣٠ حضور من ٣١ يوم ⇒ غياب يوم
+  await compute("2026-12");
+  assert.equal(one(slip("2026-12", absentId), "paid_days"), 29, "غياب يوم في شهر ٣١ ⇒ ٢٩ مدفوعة");
+  assert.equal(one(slip("2026-12", absentId), "earned_piasters"), 406000, "٤٢٠٠ ÷ ٣٠ × ٢٩ = ٤٠٦٠ جنيه");
+
+  // ٢) يوم تحت المراجعة: لا حضور ولا غياب، وما بيدفعش ⇒ ٢٩ من ٣٠.
+  const reviewId = await setup(135, "2026-11-01");
+  seedAttendance(reviewId, "2026-11", 29);
+  seedAttendance(reviewId, "2026-11", 1, { startDay: 30, status: "needs_review", review: "pending" });
+  await compute("2026-11");
+  assert.equal(one(slip("2026-11", reviewId), "paid_days"), 29, "يوم مراجعة ⇒ ٢٩ مدفوعة");
+  assert.equal(one(slip("2026-11", reviewId), "earned_piasters"), 406000, "يوم المراجعة ما ادفعش");
+
+  // ٣) الشهر الجزئي: تعيين في النص ⇒ أيام الحضور × اليومية من غير تسوية لـ٣٠.
+  const partialId = await setup(136, "2026-11-10");
+  seedAttendance(partialId, "2026-11", 21, { startDay: 10 });
+  await compute("2026-11");
+  assert.equal(one(slip("2026-11", partialId), "paid_days"), 21, "شهر جزئي: ٢١ يوم حضور");
+  assert.equal(one(slip("2026-11", partialId), "earned_piasters"), 294000, "٢١ × ١٤٠ = ٢٩٤٠ جنيه");
+});

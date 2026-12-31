@@ -646,7 +646,17 @@ const PAYSLIPS_INSERT: &str = concat!(
                                    WHERE json_extract(j.value, '$[0]') = s.employee_id
                                      AND s.work_date BETWEEN json_extract(j.value, '$[1]')
                                                           AND json_extract(j.value, '$[2]')))
-                AS substitute_rest
+                AS substitute_rest,
+              -- أيام تحت المراجعة: لا حضور ولا غياب، ومش مدفوعة (قرار ٣١ ديسمبر ٢٠٢٦).
+              (SELECT count(*) FROM attendance a
+                WHERE a.employee_id = b.employee_id
+                  AND a.work_date BETWEEN b.r_start AND b.r_end
+                  AND a.review_status = 'pending'
+                  AND NOT EXISTS (SELECT 1 FROM json_each(?4) j
+                                   WHERE json_extract(j.value, '$[0]') = a.employee_id
+                                     AND a.work_date BETWEEN json_extract(j.value, '$[1]')
+                                                          AND json_extract(j.value, '$[2]')))
+                AS review_days
          FROM blocked b
      ), capped AS (
        SELECT c.*,
@@ -661,8 +671,20 @@ const PAYSLIPS_INSERT: &str = concat!(
      ), paid AS (
        SELECT d.*,
               d.recorded_used + d.substitute_used AS rest_days,
+              -- قرار محمد ٣١ ديسمبر ٢٠٢٦ (البندان ٥٧ و٦١): الشهر ٣٠ يوم دايمًا، والغياب هو اللي
+              -- بيخصم منها: المدفوع = ٣٠ − أيام الغياب − أيام المراجعة (المحدودة بين ٠ و٣٠).
+              -- أيام المراجعة بتتقصّ مرتين: مرة من الحضور (فهي مش حضور) ومرة كخصم صريح،
+              -- والنتيجة إن اليوم اللي تحت مراجعة ما بيدفعش ومش بيتحسب غياب في نفس الوقت.
+              -- الشهر الجزئي (تعيين أو ترك في النص) زي ما هو: أيام الحضور × اليومية من غير تسوية.
               MIN(30, CAST((SELECT value FROM settings WHERE key = 'payroll.paid_days_cap') AS INTEGER),
-                  d.attended + d.recorded_used + d.substitute_used) AS paid_days
+                  CASE WHEN d.r_start > date(?2) OR d.r_end < date(?3)
+                       THEN d.attended + d.recorded_used + d.substitute_used
+                       ELSE MAX(0,
+                                30
+                                - MAX(0, d.range_days - d.attended - d.review_days
+                                          - (d.recorded_used + d.substitute_used))
+                                - d.review_days)
+                  END) AS paid_days
          FROM days d
      ), money AS (
        SELECT d.*,

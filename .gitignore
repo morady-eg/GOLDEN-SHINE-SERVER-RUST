@@ -6,6 +6,3 @@
 __pycache__/
 *.pyc
 
-# تقرير التشغيل وسجل التشغيلين: بيتولّدوا من التشغيل نفسه وبيتبعتوا مع الحزمة كمرفقات
-docs/review/test-report.md
-docs/review/test-runs.jsonl

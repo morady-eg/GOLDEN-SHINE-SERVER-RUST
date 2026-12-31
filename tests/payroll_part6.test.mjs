@@ -31,6 +31,14 @@ const get = (path, headers = {}) => call("GET", path, undefined, headers);
 const put = (path, body, headers = {}) => call("PUT", path, body, headers);
 
 const RUN = String(10 + Math.floor(Math.random() * 90)); // كود السويت، متجدد كل تشغيل عشان الاختبارات تتعاد على نفس القاعدة
+/** الشهر الحالي بتوقيت القاهرة — الاختبارات بتحسب على تاريخ التشغيل مش شهر ثابت. */
+const MONTH = (() => {
+  // الشهر اللي فات كامل: كل أيامه عدّت، فالحساب مش بيتأثر بالنهارده ولا بالساعة.
+  const now = new Date(Date.now() + 2 * 60 * 60 * 1000);
+  now.setUTCDate(1);
+  now.setUTCMonth(now.getUTCMonth() - 1);
+  return now.toISOString().slice(0, 7);
+})();
 const tail4 = (index) => String(6100 + index);
 const tail6 = (index) => String(610000 + index);
 
@@ -81,12 +89,15 @@ async function makeEmployee(index, basic) {
     national_id: `290010${RUN}${tail6(index)}`,
     job_id: JOB,
     shift_id: SHIFT,
-    hired_at: "2026-12-01",
+    hired_at: `${MONTH}-01`,
   }, headers)).json();
   assert.ok(employee.id, `الموظف ما اتخلقش: ${JSON.stringify(employee)}`);
   const salary = await post(`/v1/employees/${employee.id}/salary`,
     { basic_piasters: basic, extra_shift_price_piasters: 15000 }, headers);
   assert.equal(salary.status, 201, `تسجيل المرتب فشل: ${salary.status}`);
+  // سعر المرتب لازم يسري من أول الشهر اللي بنحسبه، مش من تاريخ التشغيل — وإلا الشهر
+  // اللي فات مالوش سعر والحساب بيطلع صفر.
+  sql(`UPDATE employee_salaries SET effective_from = '${MONTH}-01' WHERE employee_id = '${employee.id}'`);
   return employee;
 }
 
@@ -141,48 +152,48 @@ test("المعادلة: أساسي ٥٠٠٠ و٢٠ يوم مدفوعة = ٣٣٣�
   const worker = await makeEmployee(11, 500000);
   const id = worker.id;
   // مدى ٢٠ يوم بالظبط (تعيين ١٢ ديسمبر) و٢٠ يوم حضور ⇒ مفيش أيام فاضية ⇒ مفيش راحة.
-  sql(`UPDATE employees SET hired_at = '2026-12-12' WHERE id = '${id}'`);
-  seedAttendance(id, "2026-12", 20, { startDay: 12 });
+  sql(`UPDATE employees SET hired_at = '${MONTH}-12' WHERE id = '${id}'`);
+  seedAttendance(id, `${MONTH}`, 20, { startDay: 12 });
   const headers = await ops();
-  const computed = await post("/v1/payroll/months/2026-12/compute", {}, headers);
+  const computed = await post(`/v1/payroll/months/${MONTH}/compute`, {}, headers);
   assert.equal(computed.status, 200, `الحساب فشل: ${computed.status} ${await computed.clone().text()}`);
-  const row = payslip("2026-12", id);
+  const row = payslip(`${MONTH}`, id);
   assert.equal(one(row, "earned_piasters"), 333333, `المستحق لازم ٣٣٣٣٣٣: ${row}`);
   assert.equal(one(row, "paid_days"), 20, "٢٠ يوم مدفوعة");
   assert.equal(one(row, "net_piasters"), 333333, "الصافي = المستحق");
-  assert.equal(one(lineSum("2026-12", id)), 333333, "مجموع السطور = الصافي");
+  assert.equal(one(lineSum(`${MONTH}`, id)), 333333, "مجموع السطور = الصافي");
 });
 
 test("التوزيع: جزاءات ← مصاريف ← تأخير، واللي مايلحقش ما يتخصمش", async () => {
   await opsSession();
   const worker = await makeEmployee(21, 300000); // ٣٠٠٠ جنيه
   const id = worker.id;
-  seedAttendance(id, "2026-12", 30);
+  seedAttendance(id, `${MONTH}`, 30);
   // مصاريف ٢٠٠٠ + جزاء ١٠٠٠ + تأخير ٥٠٠، والأرضية ٥٠٠ ⇒ السقف ٢٥٠٠.
   sql(`INSERT INTO expenses (id, employee_id, amount_piasters, description, work_date, status, reference)
-       VALUES ('exp-p6-${RUN}', '${id}', 200000, 'مصاريف', '2026-12-05', 'approved', 'EXP-P6-${RUN}')`);
-  await seedPenalty(id, "2026-12", 100000, "a"); // ١٠٠٠ جنيه
+       VALUES ('exp-p6-${RUN}', '${id}', 200000, 'مصاريف', '${MONTH}-05', 'approved', 'EXP-P6-${RUN}')`);
+  await seedPenalty(id, `${MONTH}`, 100000, "a"); // ١٠٠٠ جنيه
   sql(`UPDATE attendance SET status = 'late', late_minutes = 20, late_deduction_piasters = 50000
-        WHERE employee_id = '${id}' AND work_date = '2026-12-07'`);
+        WHERE employee_id = '${id}' AND work_date = '${MONTH}-07'`);
 
   const headers = await ops();
-  const computed = await post("/v1/payroll/months/2026-12/compute", {}, headers);
+  const computed = await post(`/v1/payroll/months/${MONTH}/compute`, {}, headers);
   assert.equal(computed.status, 200, `الحساب فشل: ${computed.status}`);
 
-  const row = payslip("2026-12", id);
+  const row = payslip(`${MONTH}`, id);
   // الترتيب الافتراضي (قرار ٣٠ ديسمبر): جزاءات ← مصاريف ← تأخير. المساحة = ٣٠٠٠ − ٥٠٠ = ٢٥٠٠.
   assert.equal(one(row, "penalties_applied_piasters"), 100000, `الجزاء ١٠٠٠ كامل: ${row}`);
   assert.equal(one(row, "expenses_applied_piasters"), 140000, `المصاريف ١٤٠٠ بس: ${row}`);
   assert.equal(one(row, "late_applied_piasters"), 0, `التأخير صفر: ${row}`);
   assert.equal(one(row, "deductions_applied_piasters"), 240000, "إجمالي المطبّق = السقف");
   assert.equal(one(row, "net_piasters"), 50000, `الصافي ٥٠٠ جنيه: ${row}`);
-  assert.equal(one(lineSum("2026-12", id)), 50000, "مجموع السطور = الصافي");
+  assert.equal(one(lineSum(`${MONTH}`, id)), 50000, "مجموع السطور = الصافي");
 
   const unapplied = sql(`SELECT count(*) AS c FROM payslip_lines l JOIN payslips p ON p.id = l.payslip_id
-                          WHERE p.month = '2026-12' AND p.employee_id = '${id}' AND l.applied = 0`);
+                          WHERE p.month = '${MONTH}' AND p.employee_id = '${id}' AND l.applied = 0`);
   assert.equal(one(unapplied), 2, `سطرين «غير مخصوم» (الجزاء والتأخير): ${unapplied}`);
   const note = sql(`SELECT description FROM payslip_lines l JOIN payslips p ON p.id = l.payslip_id
-                     WHERE p.month = '2026-12' AND p.employee_id = '${id}' AND l.applied = 0 LIMIT 1`);
+                     WHERE p.month = '${MONTH}' AND p.employee_id = '${id}' AND l.applied = 0 LIMIT 1`);
   assert.match(note, /غير مخصوم/, "السطر بيوضح إنه غير مخصوم");
   assert.match(note, /100000|50000|140000|200000/, "السطر بيوضح الأصلي والمخصوم");
 });
@@ -191,12 +202,12 @@ test("الراحة والسقوف: موظف اتوظف نص الشهر", async (
   await opsSession();
   const worker = await makeEmployee(31, 300000);
   const id = worker.id;
-  sql(`UPDATE employees SET hired_at = '2026-12-16' WHERE id = '${id}'`);
-  seedAttendance(id, "2026-12", 10, { startDay: 16 });
+  sql(`UPDATE employees SET hired_at = '${MONTH}-16' WHERE id = '${id}'`);
+  seedAttendance(id, `${MONTH}`, 10, { startDay: 16 });
 
   const headers = await ops();
-  await post("/v1/payroll/months/2026-12/compute", {}, headers);
-  const row = payslip("2026-12", id);
+  await post(`/v1/payroll/months/${MONTH}/compute`, {}, headers);
+  const row = payslip(`${MONTH}`, id);
   // مدى ١٦..٣١ = ١٦ يوم، حضور ١٠، ومفيش أيام راحة **مسجلة** ⇒ الأيام الفاضية غياب غير مدفوع.
   assert.equal(one(row, "paid_days"), 10, `الأيام المدفوعة ١٠: ${row}`);
   assert.equal(one(row, "rest_days"), 0, `أيام الراحة ٠ (الفاضي مش راحة): ${row}`);
@@ -207,23 +218,23 @@ test("ترتيب الخصم إعداد: تغييره من الأدمن بيغي�
   await opsSession();
   const worker = await makeEmployee(41, 300000);
   const id = worker.id;
-  seedAttendance(id, "2026-12", 30);
+  seedAttendance(id, `${MONTH}`, 30);
   sql(`INSERT INTO expenses (id, employee_id, amount_piasters, description, work_date, status, reference)
-       VALUES ('exp-p6b-${RUN}', '${id}', 200000, 'مصاريف', '2026-12-05', 'approved', 'EXP-P6B-${RUN}')`);
-  await seedPenalty(id, "2026-12", 100000, "b");
+       VALUES ('exp-p6b-${RUN}', '${id}', 200000, 'مصاريف', '${MONTH}-05', 'approved', 'EXP-P6B-${RUN}')`);
+  await seedPenalty(id, `${MONTH}`, 100000, "b");
 
   const headers = await ops();
-  const first = await post("/v1/payroll/months/2026-12/compute", {}, headers);
+  const first = await post(`/v1/payroll/months/${MONTH}/compute`, {}, headers);
   assert.equal(first.status, 200, `الحساب الأول فشل: ${first.status}`);
-  assert.equal(one(payslip("2026-12", id), "penalties_applied_piasters"), 100000,
+  assert.equal(one(payslip(`${MONTH}`, id), "penalties_applied_piasters"), 100000,
     "الافتراضي (قرار ٣٠ ديسمبر): الجزاءات الأول");
 
   const changed = await put("/v1/settings/payroll.deduction_order", { value: "expenses,penalties,late" }, headers);
   assert.equal(changed.status, 200, `تغيير الإعداد فشل: ${changed.status}`);
   try {
-    const second = await post("/v1/payroll/months/2026-12/compute", {}, headers);
+    const second = await post(`/v1/payroll/months/${MONTH}/compute`, {}, headers);
     assert.equal(second.status, 200, `الحساب التاني فشل: ${second.status}`);
-    const row = payslip("2026-12", id);
+    const row = payslip(`${MONTH}`, id);
     assert.equal(one(row, "expenses_applied_piasters"), 200000, `المصاريف بقت الأول: ${row}`);
     assert.equal(one(row, "penalties_applied_piasters"), 40000, `الجزاء ٤٠٠ بس: ${row}`);
     assert.equal(one(row, "deductions_applied_piasters"), 240000, "السقف زي ما هو");
@@ -236,13 +247,13 @@ test("الشهر المستقبلي مرفوض، والموظف مايشوفش �
   await opsSession();
   const worker = await makeEmployee(51, 300000);
   const id = worker.id;
-  seedAttendance(id, "2026-12", 5);
+  seedAttendance(id, `${MONTH}`, 5);
   const headers = await ops();
 
   const future = await post("/v1/payroll/months/2027-06/compute", {}, headers);
   assert.equal(future.status, 422, `الشهر المستقبلي لازم ٤٢٢: ${future.status}`);
 
-  await post("/v1/payroll/months/2026-12/compute", {}, headers);
+  await post(`/v1/payroll/months/${MONTH}/compute`, {}, headers);
   // حساب الموظف لنفسه: محتاج يوزر مربوط بالموظف.
   await post("/v1/users", {
     mobile: `01001${RUN}${tail4(51)}`, role_code: "employee", password: PASSWORD, employee_id: id,
@@ -259,64 +270,68 @@ test("الشهر المستقبلي مرفوض، والموظف مايشوفش �
   });
   const emp = { authorization: `Bearer ${(await login.json()).token}` };
 
-  const before = await get("/v1/me/payslip?month=2026-12", emp);
+  const before = await get(`/v1/me/payslip?month=${MONTH}`, emp);
   assert.equal(before.status, 403, `قبل الاعتماد ممنوع: ${before.status}`);
 
-  sql(`INSERT OR REPLACE INTO payroll_months (month, status, approved_at) VALUES ('2026-12', 'approved', strftime('%Y-%m-%dT%H:%M:%fZ','now'))`);
-  const after = await get("/v1/me/payslip?month=2026-12", emp);
+  sql(`INSERT OR REPLACE INTO payroll_months (month, status, approved_at) VALUES ('${MONTH}', 'approved', strftime('%Y-%m-%dT%H:%M:%fZ','now'))`);
+  const after = await get(`/v1/me/payslip?month=${MONTH}`, emp);
   assert.equal(after.status, 200, `بعد الاعتماد مسموح: ${after.status}`);
   const body = await after.json();
   assert.equal(body.payslip.employee_id, id, "كشفه هو بس");
   // تنظيف: الشهر رجع مفتوح عشان الاختبارات اللي بعده تحسب (الجزء ٧ بيمنع الحساب في شهر مقفول).
-  sql(`DELETE FROM payroll_months WHERE month = '2026-12'`);
+  sql(`DELETE FROM payroll_months WHERE month = '${MONTH}'`);
 });
 
 test("الراحة من السجلات: ١٠ حضور + ١٠ غياب + ٤ راحات معتمدة ⇒ مدفوع ١٤", async () => {
   await opsSession();
   const worker = await makeEmployee(61, 300000); // ٣٠٠٠ جنيه ⇒ ١٠٠ جنيه/يوم
   const id = worker.id;
-  sql(`UPDATE employees SET hired_at = '2026-12-01' WHERE id = '${id}'`);
-  seedAttendance(id, "2026-12", 10); // ١..١٠ حضور
+  sql(`UPDATE employees SET hired_at = '${MONTH}-01' WHERE id = '${id}'`);
+  // الأساسي لازم يبدأ مع نفس الشهر، وإلا الشهر مالوش سعر (makeEmployee بيحط تاريخ النهارده).
+  sql(`UPDATE employee_salaries SET effective_from = '${MONTH}-01' WHERE employee_id = '${id}'`);
+  seedAttendance(id, `${MONTH}`, 10); // ١..١٠ حضور
   // ١١..٢٠ غياب (مفيش صفوف حضور)، و١١..١٤ راحات مسجلة ومعتمدة.
   sql(`INSERT INTO rest_days (id, employee_id, work_date, status, source) VALUES
-        ('rd-${RUN}-11', '${id}', '2026-12-11', 'approved', 'request'),
-        ('rd-${RUN}-12', '${id}', '2026-12-12', 'approved', 'request'),
-        ('rd-${RUN}-13', '${id}', '2026-12-13', 'approved', 'request'),
-        ('rd-${RUN}-14', '${id}', '2026-12-14', 'approved', 'request')`);
+        ('rd-${RUN}-11', '${id}', '${MONTH}-11', 'approved', 'request'),
+        ('rd-${RUN}-12', '${id}', '${MONTH}-12', 'approved', 'request'),
+        ('rd-${RUN}-13', '${id}', '${MONTH}-13', 'approved', 'request'),
+        ('rd-${RUN}-14', '${id}', '${MONTH}-14', 'approved', 'request')`);
 
   const headers = await ops();
-  const computed = await post("/v1/payroll/months/2026-12/compute", {}, headers);
+  const computed = await post(`/v1/payroll/months/${MONTH}/compute`, {}, headers);
   assert.equal(computed.status, 200, `الحساب فشل: ${computed.status}`);
-  const row = payslip("2026-12", id);
+  const row = payslip(`${MONTH}`, id);
   assert.equal(one(row, "rest_days"), 4, `أربع راحات مسجلة: ${row}`);
   assert.equal(one(row, "paid_days"), 13, `مدفوع ١٣ = ٣٠ − ١٧ غياب (١٠ حضور + ٤ راحة): ${row}`);
   assert.equal(one(row, "earned_piasters"), 130000, `المستحق ١٣ يوم = ١٣٠٠ جنيه: ${row}`);
-  assert.equal(one(lineSum("2026-12", id)), 130000, "مجموع السطور = الصافي");
+  assert.equal(one(lineSum(`${MONTH}`, id)), 130000, "مجموع السطور = الصافي");
 });
 
 test("الإيقاف والعودة: أيام ١٠–١٩ غير مدفوعة والمدى بيرجع يبدأ من العودة", async () => {
   await opsSession();
   const worker = await makeEmployee(71, 300000);
   const id = worker.id;
-  sql(`UPDATE employees SET hired_at = '2026-12-01' WHERE id = '${id}'`);
-  seedAttendance(id, "2026-12", 9); // ١..٩
-  seedAttendance(id, "2026-12", 11, { startDay: 20 }); // ٢٠..٣٠
+  sql(`UPDATE employees SET hired_at = '${MONTH}-01' WHERE id = '${id}'`);
+  // الأساسي لازم يبدأ مع نفس الشهر، وإلا الشهر مالوش سعر (makeEmployee بيحط تاريخ النهارده).
+  sql(`UPDATE employee_salaries SET effective_from = '${MONTH}-01' WHERE employee_id = '${id}'`);
+  seedAttendance(id, `${MONTH}`, 9); // ١..٩
+  seedAttendance(id, `${MONTH}`, 11, { startDay: 20 }); // ٢٠..٣٠
   sql(`INSERT INTO employee_status_history (id, employee_id, status, effective_at) VALUES
-        ('sh-${RUN}-s', '${id}', 'suspended', '2026-12-10T00:00:00.000Z'),
-        ('sh-${RUN}-a', '${id}', 'active', '2026-12-20T00:00:00.000Z')`);
+        ('sh-${RUN}-s', '${id}', 'suspended', '${MONTH}-10T00:00:00.000Z'),
+        ('sh-${RUN}-a', '${id}', 'active', '${MONTH}-20T00:00:00.000Z')`);
 
   const headers = await ops();
-  const computed = await post("/v1/payroll/months/2026-12/compute", {}, headers);
+  const computed = await post(`/v1/payroll/months/${MONTH}/compute`, {}, headers);
   assert.equal(computed.status, 200, `الحساب فشل: ${computed.status}`);
-  const row = payslip("2026-12", id);
+  const row = payslip(`${MONTH}`, id);
   assert.equal(one(row, "paid_days"), 20, `٢٠ يوم مدفوعة (١–٩ و٢٠–٣٠): ${row}`);
   assert.equal(one(row, "earned_piasters"), 200000, `المستحق ٢٠ يوم = ٢٠٠٠ جنيه: ${row}`);
   const range = sql(`SELECT json_extract(notes_json, '$.range_days') AS c FROM payslips
-                      WHERE month = '2026-12' AND employee_id = '${id}'`);
+                      WHERE month = '${MONTH}' AND employee_id = '${id}'`);
   assert.equal(one(range), 21, `المدى ٣١ − ١٠ أيام إيقاف = ٢١: ${range}`);
   const suspLines = sql(`SELECT count(*) AS c FROM payslip_lines l JOIN payslips p ON p.id = l.payslip_id
-                          WHERE p.month = '2026-12' AND p.employee_id = '${id}' AND l.kind = 'basic_day'
-                            AND l.work_date BETWEEN '2026-12-10' AND '2026-12-19'`);
+                          WHERE p.month = '${MONTH}' AND p.employee_id = '${id}' AND l.kind = 'basic_day'
+                            AND l.work_date BETWEEN '${MONTH}-10' AND '${MONTH}-19'`);
   assert.equal(one(suspLines), 0, `مفيش سطر حضور في أيام الإيقاف: ${suspLines}`);
 });
 
@@ -324,15 +339,17 @@ test("الإجمالي بيتكتب: gross = المستحق + المكافآت +
   await opsSession();
   const worker = await makeEmployee(81, 300000);
   const id = worker.id;
-  sql(`UPDATE employees SET hired_at = '2026-12-01' WHERE id = '${id}'`);
-  seedAttendance(id, "2026-12", 30);
+  sql(`UPDATE employees SET hired_at = '${MONTH}-01' WHERE id = '${id}'`);
+  // الأساسي لازم يبدأ مع نفس الشهر، وإلا الشهر مالوش سعر (makeEmployee بيحط تاريخ النهارده).
+  sql(`UPDATE employee_salaries SET effective_from = '${MONTH}-01' WHERE employee_id = '${id}'`);
+  seedAttendance(id, `${MONTH}`, 30);
   sql(`INSERT INTO bonuses (id, employee_id, amount_piasters, reason, work_date, status, reference)
-       VALUES ('bon-p6-${RUN}', '${id}', 50000, 'مكافأة', '2026-12-03', 'active', 'BON-P6-${RUN}')`);
+       VALUES ('bon-p6-${RUN}', '${id}', 50000, 'مكافأة', '${MONTH}-03', 'active', 'BON-P6-${RUN}')`);
   const headers = await ops();
-  await post("/v1/payroll/months/2026-12/compute", {}, headers);
+  await post(`/v1/payroll/months/${MONTH}/compute`, {}, headers);
   const row = sql(`SELECT gross_piasters, earned_piasters, bonuses_piasters, extra_shifts_piasters,
                           net_piasters, recorded_rest_days, net_floor_piasters
-                     FROM payslips WHERE month = '2026-12' AND employee_id = '${id}'`);
+                     FROM payslips WHERE month = '${MONTH}' AND employee_id = '${id}'`);
   assert.equal(one(row, "gross_piasters"),
     one(row, "earned_piasters") + one(row, "bonuses_piasters") + one(row, "extra_shifts_piasters"),
     `الإجمالي = المستحق + المكافآت: ${row}`);
@@ -346,40 +363,40 @@ test("حالات الحدود: خصومات صفر، خصم أكبر من الم
 
   // (أ) مفيش أي خصومات: الصافي = المستحق، وكل المطبّق صفر.
   const clean = await makeEmployee(91, 300000);
-  sql(`UPDATE employees SET hired_at = '2026-12-01' WHERE id = '${clean.id}'`);
-  seedAttendance(clean.id, "2026-12", 30);
+  sql(`UPDATE employees SET hired_at = '${MONTH}-01' WHERE id = '${clean.id}'`);
+  seedAttendance(clean.id, `${MONTH}`, 30);
 
   // (ب) خصم أكبر من المستحق + بند بمبلغ صفر + بندين جزاء من نفس الصنف.
   const heavy = await makeEmployee(92, 300000);
-  sql(`UPDATE employees SET hired_at = '2026-12-01' WHERE id = '${heavy.id}'`);
-  seedAttendance(heavy.id, "2026-12", 30);
+  sql(`UPDATE employees SET hired_at = '${MONTH}-01' WHERE id = '${heavy.id}'`);
+  seedAttendance(heavy.id, `${MONTH}`, 30);
   sql(`INSERT INTO expenses (id, employee_id, amount_piasters, description, work_date, status, reference)
-       VALUES ('exp-p6c-${RUN}', '${heavy.id}', 900000, 'مصاريف كبيرة', '2026-12-04', 'approved', 'EXP-P6C-${RUN}')`);
-  await seedPenalty(heavy.id, "2026-12", 0, "z");
-  await seedPenalty(heavy.id, "2026-12", 10000, "m");
-  await seedPenalty(heavy.id, "2026-12", 20000, "n");
+       VALUES ('exp-p6c-${RUN}', '${heavy.id}', 900000, 'مصاريف كبيرة', '${MONTH}-04', 'approved', 'EXP-P6C-${RUN}')`);
+  await seedPenalty(heavy.id, `${MONTH}`, 0, "z");
+  await seedPenalty(heavy.id, `${MONTH}`, 10000, "m");
+  await seedPenalty(heavy.id, `${MONTH}`, 20000, "n");
 
-  await post("/v1/payroll/months/2026-12/compute", {}, headers);
+  await post(`/v1/payroll/months/${MONTH}/compute`, {}, headers);
 
-  const cleanRow = payslip("2026-12", clean.id);
+  const cleanRow = payslip(`${MONTH}`, clean.id);
   assert.equal(one(cleanRow, "deductions_applied_piasters"), 0, `مفيش خصومات: ${cleanRow}`);
   assert.equal(one(cleanRow, "net_piasters"), one(cleanRow, "earned_piasters"), "الصافي = المستحق");
 
-  const heavyRow = payslip("2026-12", heavy.id);
-  const floor = one(sql(`SELECT net_floor_piasters AS c FROM payslips WHERE month = '2026-12'
+  const heavyRow = payslip(`${MONTH}`, heavy.id);
+  const floor = one(sql(`SELECT net_floor_piasters AS c FROM payslips WHERE month = '${MONTH}'
                           AND employee_id = '${heavy.id}'`));
   // الترتيب الافتراضي: الجزاءات الأول (صفر + ١٠٠ + ٢٠٠ = ٣٠٠ جنيه)، والباقي للمصاريف.
   assert.equal(one(heavyRow, "penalties_applied_piasters"), 30000, `الجزاءات ٣٠٠ كاملة: ${heavyRow}`);
   assert.equal(one(heavyRow, "expenses_applied_piasters"),
     one(heavyRow, "earned_piasters") - floor - 30000, `الباقي للمصاريف: ${heavyRow}`);
   assert.equal(one(heavyRow, "net_piasters"), floor, `الصافي = الأرضية ${floor}: ${heavyRow}`);
-  assert.equal(one(lineSum("2026-12", heavy.id)), floor, "مجموع السطور = الصافي");
+  assert.equal(one(lineSum(`${MONTH}`, heavy.id)), floor, "مجموع السطور = الصافي");
   const zeroLine = sql(`SELECT count(*) AS c FROM payslip_lines l JOIN payslips p ON p.id = l.payslip_id
-                         WHERE p.month = '2026-12' AND p.employee_id = '${heavy.id}' AND l.kind = 'penalty'
+                         WHERE p.month = '${MONTH}' AND p.employee_id = '${heavy.id}' AND l.kind = 'penalty'
                            AND l.amount_piasters = 0`);
   assert.equal(one(zeroLine), 1, `سطر البند الصفري موجود بمبلغه (٠): ${zeroLine}`);
   const penLines = sql(`SELECT count(*) AS c FROM payslip_lines l JOIN payslips p ON p.id = l.payslip_id
-                         WHERE p.month = '2026-12' AND p.employee_id = '${heavy.id}' AND l.kind = 'penalty'`);
+                         WHERE p.month = '${MONTH}' AND p.employee_id = '${heavy.id}' AND l.kind = 'penalty'`);
   assert.ok(one(penLines) >= 3, `٣ سطور جزاء (صفر + ١٠٠ + ٢٠٠): ${penLines}`);
 });
 
@@ -387,24 +404,24 @@ test("ترتيب الخصم الناقص أو المكرر = ٥٠٠، مش تر�
   await opsSession();
   const headers = await ops();
   const worker = await makeEmployee(95, 300000);
-  sql(`UPDATE employees SET hired_at = '2026-12-01' WHERE id = '${worker.id}'`);
-  seedAttendance(worker.id, "2026-12", 5);
+  sql(`UPDATE employees SET hired_at = '${MONTH}-01' WHERE id = '${worker.id}'`);
+  seedAttendance(worker.id, `${MONTH}`, 5);
 
   sql(`UPDATE settings SET value = 'expenses,expenses,late' WHERE key = 'payroll.deduction_order'`);
   try {
-    const dup = await post("/v1/payroll/months/2026-12/compute", {}, headers);
+    const dup = await post(`/v1/payroll/months/${MONTH}/compute`, {}, headers);
     assert.equal(dup.status, 500, `الترتيب المكرر لازم ٥٠٠: ${dup.status}`);
   } finally {
     sql(`UPDATE settings SET value = 'penalties,expenses,late' WHERE key = 'payroll.deduction_order'`);
   }
   sql(`UPDATE settings SET value = 'expenses,late' WHERE key = 'payroll.deduction_order'`);
   try {
-    const missing = await post("/v1/payroll/months/2026-12/compute", {}, headers);
+    const missing = await post(`/v1/payroll/months/${MONTH}/compute`, {}, headers);
     assert.equal(missing.status, 500, `الترتيب الناقص لازم ٥٠٠: ${missing.status}`);
   } finally {
     sql(`UPDATE settings SET value = 'penalties,expenses,late' WHERE key = 'payroll.deduction_order'`);
   }
-  const ok = await post("/v1/payroll/months/2026-12/compute", {}, headers);
+  const ok = await post(`/v1/payroll/months/${MONTH}/compute`, {}, headers);
   assert.equal(ok.status, 200, `بعد رجوع الإعداد الحساب بيمشي: ${ok.status}`);
 });
 
@@ -440,33 +457,33 @@ test("الأرضية حد للخصم مش ضمان صرف: مستحق ٣٠٠ و�
 
   // (أ) المستحق أقل من الأرضية: مفيش أي خصم، والصافي = المستحق.
   const small = await makeEmployee(101, 300000);
-  sql(`UPDATE employees SET hired_at = '2026-12-01' WHERE id = '${small.id}'`);
-  seedAttendance(small.id, "2026-12", 3); // ٣ أيام ⇒ ٣٠٠ جنيه
+  sql(`UPDATE employees SET hired_at = '${MONTH}-01' WHERE id = '${small.id}'`);
+  seedAttendance(small.id, `${MONTH}`, 3); // ٣ أيام ⇒ ٣٠٠ جنيه
   sql(`INSERT INTO expenses (id, employee_id, amount_piasters, description, work_date, status, reference)
-       VALUES ('exp-p6f1-${RUN}', '${small.id}', 50000, 'مصاريف', '2026-12-02', 'approved', 'EXP-P6F1-${RUN}')`);
+       VALUES ('exp-p6f1-${RUN}', '${small.id}', 50000, 'مصاريف', '${MONTH}-02', 'approved', 'EXP-P6F1-${RUN}')`);
 
   // (ب) المستحق ٤٠٠٠ وخصومات ٥٠٠٠ ⇒ المطبّق ٣٥٠٠ والصافي ٥٠٠.
   const big = await makeEmployee(102, 400000);
-  sql(`UPDATE employees SET hired_at = '2026-12-01' WHERE id = '${big.id}'`);
-  seedAttendance(big.id, "2026-12", 30);
+  sql(`UPDATE employees SET hired_at = '${MONTH}-01' WHERE id = '${big.id}'`);
+  seedAttendance(big.id, `${MONTH}`, 30);
   sql(`INSERT INTO expenses (id, employee_id, amount_piasters, description, work_date, status, reference)
-       VALUES ('exp-p6f2-${RUN}', '${big.id}', 300000, 'مصاريف', '2026-12-02', 'approved', 'EXP-P6F2-${RUN}')`);
-  await seedPenalty(big.id, "2026-12", 200000, "f");
+       VALUES ('exp-p6f2-${RUN}', '${big.id}', 300000, 'مصاريف', '${MONTH}-02', 'approved', 'EXP-P6F2-${RUN}')`);
+  await seedPenalty(big.id, `${MONTH}`, 200000, "f");
 
-  const computed = await post("/v1/payroll/months/2026-12/compute", {}, headers);
+  const computed = await post(`/v1/payroll/months/${MONTH}/compute`, {}, headers);
   assert.equal(computed.status, 200, `الحساب فشل: ${computed.status}`);
 
-  const smallRow = payslip("2026-12", small.id);
+  const smallRow = payslip(`${MONTH}`, small.id);
   assert.equal(one(smallRow, "earned_piasters"), 20000, `المستحق ٢٠٠ جنيه (٢ يوم): ${smallRow}`);
   assert.equal(one(smallRow, "deductions_applied_piasters"), 0, `مفيش خصم تحت الأرضية: ${smallRow}`);
   assert.equal(one(smallRow, "net_piasters"), 20000, `الصافي ٢٠٠ (مش ٥٠٠): ${smallRow}`);
-  assert.equal(one(lineSum("2026-12", small.id)), 20000, "مجموع السطور = الصافي");
+  assert.equal(one(lineSum(`${MONTH}`, small.id)), 20000, "مجموع السطور = الصافي");
 
-  const bigRow = payslip("2026-12", big.id);
+  const bigRow = payslip(`${MONTH}`, big.id);
   assert.equal(one(bigRow, "earned_piasters"), 386667, `المستحق ٣٨٦٦٦٧ (٤٠٠٠ ÷ ٣٠ × ٢٩): ${bigRow}`);
   assert.equal(one(bigRow, "deductions_applied_piasters"), 336667, `المطبّق ٣٣٦٦٦٧ = المستحق − الأرضية: ${bigRow}`);
   assert.equal(one(bigRow, "net_piasters"), 50000, `الصافي ٥٠٠: ${bigRow}`);
-  assert.equal(one(lineSum("2026-12", big.id)), 50000, "مجموع السطور = الصافي");
+  assert.equal(one(lineSum(`${MONTH}`, big.id)), 50000, "مجموع السطور = الصافي");
 });
 
 test("إعادة حساب الشهر مرتين: نفس الأرقام، والرصيد الزيادة ما بيتاكلش", async () => {
@@ -474,28 +491,30 @@ test("إعادة حساب الشهر مرتين: نفس الأرقام، وال�
   const headers = await ops();
   const worker = await makeEmployee(111, 300000);
   const id = worker.id;
-  sql(`UPDATE employees SET hired_at = '2026-12-01' WHERE id = '${id}'`);
-  seedAttendance(id, "2026-12", 10); // ١..١٠ حضور
+  sql(`UPDATE employees SET hired_at = '${MONTH}-01' WHERE id = '${id}'`);
+  // الأساسي لازم يبدأ مع نفس الشهر، وإلا الشهر مالوش سعر (makeEmployee بيحط تاريخ النهارده).
+  sql(`UPDATE employee_salaries SET effective_from = '${MONTH}-01' WHERE employee_id = '${id}'`);
+  seedAttendance(id, `${MONTH}`, 10); // ١..١٠ حضور
   // راحتين مسجلتين معتمدتين (١١ و١٢).
   sql(`INSERT INTO rest_days (id, employee_id, work_date, status, source) VALUES
-        ('rd-${RUN}-a1', '${id}', '2026-12-11', 'approved', 'request'),
-        ('rd-${RUN}-a2', '${id}', '2026-12-12', 'approved', 'request')`);
+        ('rd-${RUN}-a1', '${id}', '${MONTH}-11', 'approved', 'request'),
+        ('rd-${RUN}-a2', '${id}', '${MONTH}-12', 'approved', 'request')`);
   // ٣ أيام بديل متاحة في الشهر: السقف ٤، والمسجل ٢ ⇒ لازم يستهلك ٢ بس ويسيب ١ متاح.
   sql(`INSERT INTO rest_days (id, employee_id, work_date, status, source) VALUES
-        ('rd-${RUN}-s1', '${id}', '2026-12-21', 'cancelled', 'ops'),
-        ('rd-${RUN}-s2', '${id}', '2026-12-22', 'cancelled', 'ops'),
-        ('rd-${RUN}-s3', '${id}', '2026-12-23', 'cancelled', 'ops')`);
+        ('rd-${RUN}-s1', '${id}', '${MONTH}-21', 'cancelled', 'ops'),
+        ('rd-${RUN}-s2', '${id}', '${MONTH}-22', 'cancelled', 'ops'),
+        ('rd-${RUN}-s3', '${id}', '${MONTH}-23', 'cancelled', 'ops')`);
   sql(`INSERT INTO rest_day_substitutes (id, employee_id, rest_day_id, work_date, month, status) VALUES
-        ('sub-${RUN}-1', '${id}', 'rd-${RUN}-s1', '2026-12-21', '2026-12', 'available'),
-        ('sub-${RUN}-2', '${id}', 'rd-${RUN}-s2', '2026-12-22', '2026-12', 'available'),
-        ('sub-${RUN}-3', '${id}', 'rd-${RUN}-s3', '2026-12-23', '2026-12', 'available')`);
+        ('sub-${RUN}-1', '${id}', 'rd-${RUN}-s1', '${MONTH}-21', '${MONTH}', 'available'),
+        ('sub-${RUN}-2', '${id}', 'rd-${RUN}-s2', '${MONTH}-22', '${MONTH}', 'available'),
+        ('sub-${RUN}-3', '${id}', 'rd-${RUN}-s3', '${MONTH}-23', '${MONTH}', 'available')`);
 
-  const first = await post("/v1/payroll/months/2026-12/compute", {}, headers);
+  const first = await post(`/v1/payroll/months/${MONTH}/compute`, {}, headers);
   assert.equal(first.status, 200, `الحساب الأول فشل: ${first.status}`);
-  const row1 = payslip("2026-12", id);
-  const second = await post("/v1/payroll/months/2026-12/compute", {}, headers);
+  const row1 = payslip(`${MONTH}`, id);
+  const second = await post(`/v1/payroll/months/${MONTH}/compute`, {}, headers);
   assert.equal(second.status, 200, `الحساب التاني فشل: ${second.status}`);
-  const row2 = payslip("2026-12", id);
+  const row2 = payslip(`${MONTH}`, id);
 
   assert.equal(one(row1, "paid_days"), 13, `مدفوع ١٣ (٣٠ − ١٧ غياب): ${row1}`);
   assert.equal(one(row1, "rest_days"), 4, `راحة ٤ بالسقف: ${row1}`);
@@ -505,14 +524,14 @@ test("إعادة حساب الشهر مرتين: نفس الأرقام، وال�
   }
 
   const used = sql(`SELECT count(*) AS c FROM rest_day_substitutes
-                     WHERE employee_id = '${id}' AND month = '2026-12' AND status = 'used'`);
+                     WHERE employee_id = '${id}' AND month = '${MONTH}' AND status = 'used'`);
   const left = sql(`SELECT count(*) AS c FROM rest_day_substitutes
-                     WHERE employee_id = '${id}' AND month = '2026-12' AND status = 'available'`);
+                     WHERE employee_id = '${id}' AND month = '${MONTH}' AND status = 'available'`);
   assert.equal(one(used), 2, `اتستهلك ٢ بس: ${used}`);
   assert.equal(one(left), 1, `الباقي متاح ما اتاكلش: ${left}`);
   const linked = sql(`SELECT count(*) AS c FROM rest_day_substitutes s
                         JOIN payslips p ON p.id = s.used_by_payslip_id
-                       WHERE s.employee_id = '${id}' AND p.month = '2026-12'`);
+                       WHERE s.employee_id = '${id}' AND p.month = '${MONTH}'`);
   assert.equal(one(linked), 2, `كل استهلاك مربوط بالكشف اللي استهلكه: ${linked}`);
 });
 
@@ -521,28 +540,30 @@ test("الإيقاف: حضور جوّه الإيقاف ما يتحسبش، ود�
   const headers = await ops();
   const worker = await makeEmployee(112, 300000);
   const id = worker.id;
-  sql(`UPDATE employees SET hired_at = '2026-12-01' WHERE id = '${id}'`);
-  seedAttendance(id, "2026-12", 5); // ١..٥
-  seedAttendance(id, "2026-12", 1, { startDay: 7 }); // بصمة مزروعة جوّه الإيقاف (٦–١٠)
-  seedAttendance(id, "2026-12", 6, { startDay: 25 }); // ٢٥..٣٠
+  sql(`UPDATE employees SET hired_at = '${MONTH}-01' WHERE id = '${id}'`);
+  // الأساسي لازم يبدأ مع نفس الشهر، وإلا الشهر مالوش سعر (makeEmployee بيحط تاريخ النهارده).
+  sql(`UPDATE employee_salaries SET effective_from = '${MONTH}-01' WHERE employee_id = '${id}'`);
+  seedAttendance(id, `${MONTH}`, 5); // ١..٥
+  seedAttendance(id, `${MONTH}`, 1, { startDay: 7 }); // بصمة مزروعة جوّه الإيقاف (٦–١٠)
+  seedAttendance(id, `${MONTH}`, 6, { startDay: 25 }); // ٢٥..٣٠
   sql(`INSERT INTO employee_status_history (id, employee_id, status, effective_at) VALUES
-        ('sh-${RUN}-s1', '${id}', 'suspended', '2026-12-06T00:00:00.000Z'),
-        ('sh-${RUN}-a1', '${id}', 'active', '2026-12-11T00:00:00.000Z'),
-        ('sh-${RUN}-s2', '${id}', 'suspended', '2026-12-20T00:00:00.000Z'),
-        ('sh-${RUN}-a2', '${id}', 'active', '2026-12-25T00:00:00.000Z')`);
+        ('sh-${RUN}-s1', '${id}', 'suspended', '${MONTH}-06T00:00:00.000Z'),
+        ('sh-${RUN}-a1', '${id}', 'active', '${MONTH}-11T00:00:00.000Z'),
+        ('sh-${RUN}-s2', '${id}', 'suspended', '${MONTH}-20T00:00:00.000Z'),
+        ('sh-${RUN}-a2', '${id}', 'active', '${MONTH}-25T00:00:00.000Z')`);
 
-  const computed = await post("/v1/payroll/months/2026-12/compute", {}, headers);
+  const computed = await post(`/v1/payroll/months/${MONTH}/compute`, {}, headers);
   assert.equal(computed.status, 200, `الحساب فشل: ${computed.status}`);
-  const row = payslip("2026-12", id);
+  const row = payslip(`${MONTH}`, id);
   // إيقاف ٦–١٠ (٥ أيام) و٢٠–٢٤ (٥ أيام) = ١٠ ⇒ المدى ٢١، والحضور ١١ (١٢ مستبعد).
   assert.equal(one(row, "paid_days"), 11, `مدفوع ١١: ${row}`);
   assert.equal(one(row, "earned_piasters"), 110000, `المستحق ١١٠٠ جنيه: ${row}`);
   const range = sql(`SELECT json_extract(notes_json, '$.range_days') AS c FROM payslips
-                      WHERE month = '2026-12' AND employee_id = '${id}'`);
+                      WHERE month = '${MONTH}' AND employee_id = '${id}'`);
   assert.equal(one(range), 21, `المدى ٢١: ${range}`);
   const inside = sql(`SELECT count(*) AS c FROM payslip_lines l JOIN payslips p ON p.id = l.payslip_id
-                       WHERE p.month = '2026-12' AND p.employee_id = '${id}' AND l.kind = 'basic_day'
-                         AND l.work_date = '2026-12-07'`);
+                       WHERE p.month = '${MONTH}' AND p.employee_id = '${id}' AND l.kind = 'basic_day'
+                         AND l.work_date = '${MONTH}-07'`);
   assert.equal(one(inside), 0, `مفيش سطر حضور جوّه الإيقاف: ${inside}`);
 });
 
@@ -551,42 +572,44 @@ test("رصيد البديل والراحة المسجلة جوّه الإيقا�
   const headers = await ops();
   const worker = await makeEmployee(113, 300000);
   const id = worker.id;
-  sql(`UPDATE employees SET hired_at = '2026-12-01' WHERE id = '${id}'`);
-  seedAttendance(id, "2026-12", 5); // ١..٥
-  seedAttendance(id, "2026-12", 6, { startDay: 25 }); // ٢٥..٣٠
+  sql(`UPDATE employees SET hired_at = '${MONTH}-01' WHERE id = '${id}'`);
+  // الأساسي لازم يبدأ مع نفس الشهر، وإلا الشهر مالوش سعر (makeEmployee بيحط تاريخ النهارده).
+  sql(`UPDATE employee_salaries SET effective_from = '${MONTH}-01' WHERE employee_id = '${id}'`);
+  seedAttendance(id, `${MONTH}`, 5); // ١..٥
+  seedAttendance(id, `${MONTH}`, 6, { startDay: 25 }); // ٢٥..٣٠
   sql(`INSERT INTO employee_status_history (id, employee_id, status, effective_at) VALUES
-        ('sh-${RUN}-t1', '${id}', 'suspended', '2026-12-06T00:00:00.000Z'),
-        ('sh-${RUN}-t2', '${id}', 'active', '2026-12-11T00:00:00.000Z'),
-        ('sh-${RUN}-t3', '${id}', 'suspended', '2026-12-20T00:00:00.000Z'),
-        ('sh-${RUN}-t4', '${id}', 'active', '2026-12-25T00:00:00.000Z')`);
+        ('sh-${RUN}-t1', '${id}', 'suspended', '${MONTH}-06T00:00:00.000Z'),
+        ('sh-${RUN}-t2', '${id}', 'active', '${MONTH}-11T00:00:00.000Z'),
+        ('sh-${RUN}-t3', '${id}', 'suspended', '${MONTH}-20T00:00:00.000Z'),
+        ('sh-${RUN}-t4', '${id}', 'active', '${MONTH}-25T00:00:00.000Z')`);
   // راحتين معتمدتين جوّه الإيقاف (٧ و٢١) — مش مدفوعتين.
   sql(`INSERT INTO rest_days (id, employee_id, work_date, status, source) VALUES
-        ('rd-${RUN}-x1', '${id}', '2026-12-07', 'approved', 'request'),
-        ('rd-${RUN}-x2', '${id}', '2026-12-21', 'approved', 'request')`);
+        ('rd-${RUN}-x1', '${id}', '${MONTH}-07', 'approved', 'request'),
+        ('rd-${RUN}-x2', '${id}', '${MONTH}-21', 'approved', 'request')`);
   // رصيد بديل: ٢ جوّه الإيقاف (٨ و٢٢) وواحد في فترة مدفوعة (١٥).
   sql(`INSERT INTO rest_days (id, employee_id, work_date, status, source) VALUES
-        ('rd-${RUN}-y1', '${id}', '2026-12-08', 'cancelled', 'ops'),
-        ('rd-${RUN}-y2', '${id}', '2026-12-22', 'cancelled', 'ops'),
-        ('rd-${RUN}-y3', '${id}', '2026-12-15', 'cancelled', 'ops')`);
+        ('rd-${RUN}-y1', '${id}', '${MONTH}-08', 'cancelled', 'ops'),
+        ('rd-${RUN}-y2', '${id}', '${MONTH}-22', 'cancelled', 'ops'),
+        ('rd-${RUN}-y3', '${id}', '${MONTH}-15', 'cancelled', 'ops')`);
   sql(`INSERT INTO rest_day_substitutes (id, employee_id, rest_day_id, work_date, month, status) VALUES
-        ('sub-${RUN}-x1', '${id}', 'rd-${RUN}-y1', '2026-12-08', '2026-12', 'available'),
-        ('sub-${RUN}-x2', '${id}', 'rd-${RUN}-y2', '2026-12-22', '2026-12', 'available'),
-        ('sub-${RUN}-x3', '${id}', 'rd-${RUN}-y3', '2026-12-15', '2026-12', 'available')`);
+        ('sub-${RUN}-x1', '${id}', 'rd-${RUN}-y1', '${MONTH}-08', '${MONTH}', 'available'),
+        ('sub-${RUN}-x2', '${id}', 'rd-${RUN}-y2', '${MONTH}-22', '${MONTH}', 'available'),
+        ('sub-${RUN}-x3', '${id}', 'rd-${RUN}-y3', '${MONTH}-15', '${MONTH}', 'available')`);
 
-  const computed = await post("/v1/payroll/months/2026-12/compute", {}, headers);
+  const computed = await post(`/v1/payroll/months/${MONTH}/compute`, {}, headers);
   assert.equal(computed.status, 200, `الحساب فشل: ${computed.status}`);
-  const row = payslip("2026-12", id);
+  const row = payslip(`${MONTH}`, id);
   assert.equal(one(row, "rest_days"), 1, `راحة واحدة بس (البديل اللي في فترة مدفوعة): ${row}`);
   assert.equal(one(row, "paid_days"), 12, `مدفوع ١٢ = ١١ حضور + ١ بديل: ${row}`);
   assert.equal(one(row, "earned_piasters"), 120000, `المستحق ١٢٠٠ جنيه: ${row}`);
   // الهوية مش العدد: اللي يومه ١٥/١٢ (فترة مدفوعة) هو اللي يستهلك، والاتنين التانيين يفضلوا متاحين.
   const state = () => sql(`SELECT
       (SELECT group_concat(id) FROM rest_day_substitutes
-        WHERE employee_id = '${id}' AND month = '2026-12' AND status = 'used') AS used,
+        WHERE employee_id = '${id}' AND month = '${MONTH}' AND status = 'used') AS used,
       (SELECT group_concat(id) FROM rest_day_substitutes
-        WHERE employee_id = '${id}' AND month = '2026-12' AND status = 'available') AS avail,
+        WHERE employee_id = '${id}' AND month = '${MONTH}' AND status = 'available') AS avail,
       (SELECT count(*) FROM rest_day_substitutes
-        WHERE employee_id = '${id}' AND month = '2026-12' AND status = 'used') AS used_count`);
+        WHERE employee_id = '${id}' AND month = '${MONTH}' AND status = 'used') AS used_count`);
   const after = readState(state());
   assert.equal(after.used, `sub-${RUN}-x3`, `اللي اتهلك لازم يكون رصيد ١٥/١٢: ${JSON.stringify(after)}`);
   assert.equal(after.used_count, 1, `اتستهلك واحد بس: ${JSON.stringify(after)}`);
@@ -596,9 +619,9 @@ test("رصيد البديل والراحة المسجلة جوّه الإيقا�
 
   // الثبات: إعادة الحساب مرتين بنفس الأرقام ونفس هوية الرصيد المستهلك.
   for (const round of [1, 2]) {
-    const again = await post("/v1/payroll/months/2026-12/compute", {}, headers);
+    const again = await post(`/v1/payroll/months/${MONTH}/compute`, {}, headers);
     assert.equal(again.status, 200, `إعادة الحساب ${round} فشلت: ${again.status}`);
-    const againRow = payslip("2026-12", id);
+    const againRow = payslip(`${MONTH}`, id);
     for (const key of ["paid_days", "rest_days", "earned_piasters", "net_piasters"]) {
       assert.equal(one(againRow, key), one(row, key), `إعادة ${round}: ${key} اتغير`);
     }
@@ -614,26 +637,28 @@ test("إيقاف موجود قبل الحساب: رصيد البديل ما بي
   const headers = await ops();
   const worker = await makeEmployee(114, 300000);
   const id = worker.id;
-  sql(`UPDATE employees SET hired_at = '2026-12-01' WHERE id = '${id}'`);
-  seedAttendance(id, "2026-12", 30);
+  sql(`UPDATE employees SET hired_at = '${MONTH}-01' WHERE id = '${id}'`);
+  // الأساسي لازم يبدأ مع نفس الشهر، وإلا الشهر مالوش سعر (makeEmployee بيحط تاريخ النهارده).
+  sql(`UPDATE employee_salaries SET effective_from = '${MONTH}-01' WHERE employee_id = '${id}'`);
+  seedAttendance(id, `${MONTH}`, 30);
   // رصيد بديل يومه ١٨/١٢، والإيقاف ١٧–٢٠ موجود **قبل** الحساب (الضمانة الحقيقية:
   // الحراسة جوه جملة الاستهلاك + الفلتر في العدّ بيقروا الحالة السارية وقت التنفيذ).
   sql(`INSERT INTO rest_days (id, employee_id, work_date, status, source)
-       VALUES ('rd-${RUN}-z1', '${id}', '2026-12-18', 'cancelled', 'ops')`);
+       VALUES ('rd-${RUN}-z1', '${id}', '${MONTH}-18', 'cancelled', 'ops')`);
   sql(`INSERT INTO rest_day_substitutes (id, employee_id, rest_day_id, work_date, month, status)
-       VALUES ('sub-${RUN}-z1', '${id}', 'rd-${RUN}-z1', '2026-12-18', '2026-12', 'available')`);
+       VALUES ('sub-${RUN}-z1', '${id}', 'rd-${RUN}-z1', '${MONTH}-18', '${MONTH}', 'available')`);
   sql(`INSERT INTO employee_status_history (id, employee_id, status, effective_at) VALUES
-        ('sh-${RUN}-z1', '${id}', 'suspended', '2026-12-17T00:00:00.000Z'),
-        ('sh-${RUN}-z2', '${id}', 'active', '2026-12-21T00:00:00.000Z')`);
+        ('sh-${RUN}-z1', '${id}', 'suspended', '${MONTH}-17T00:00:00.000Z'),
+        ('sh-${RUN}-z2', '${id}', 'active', '${MONTH}-21T00:00:00.000Z')`);
 
-  const res = await post("/v1/payroll/months/2026-12/compute", {}, headers);
+  const res = await post(`/v1/payroll/months/${MONTH}/compute`, {}, headers);
   assert.equal(res.status, 200, `الحساب فشل: ${res.status}`);
   const sub = readState(sql(`SELECT status, used_by_payslip_id FROM rest_day_substitutes
                               WHERE id = 'sub-${RUN}-z1'`));
   assert.equal(sub.status, "available", `الرصيد ما اتستهلكش (يومه جوّه إيقاف): ${JSON.stringify(sub)}`);
   assert.equal(sub.used_by_payslip_id, null, "ومفيش كشف مربوط بيه");
   const row = sql(`SELECT rest_days, substitute_rest_days, paid_days
-                     FROM payslips WHERE month = '2026-12' AND employee_id = '${id}'`);
+                     FROM payslips WHERE month = '${MONTH}' AND employee_id = '${id}'`);
   assert.equal(one(row, "substitute_rest_days"), 0, `مفيش رصيد بديل محتسب: ${row}`);
   assert.equal(one(row, "rest_days"), 0, `مفيش راحة محتسبة: ${row}`);
   assert.equal(one(row, "paid_days"), 26, `المدفوع = أيام الحضور بره الإيقاف (٢٦): ${row}`);
@@ -644,23 +669,25 @@ test("تأخير في يوم إيقاف: صفر خصم وصفر سطر تأخي�
   const headers = await ops();
   const worker = await makeEmployee(115, 300000);
   const id = worker.id;
-  sql(`UPDATE employees SET hired_at = '2026-12-01' WHERE id = '${id}'`);
-  seedAttendance(id, "2026-12", 30);
+  sql(`UPDATE employees SET hired_at = '${MONTH}-01' WHERE id = '${id}'`);
+  // الأساسي لازم يبدأ مع نفس الشهر، وإلا الشهر مالوش سعر (makeEmployee بيحط تاريخ النهارده).
+  sql(`UPDATE employee_salaries SET effective_from = '${MONTH}-01' WHERE employee_id = '${id}'`);
+  seedAttendance(id, `${MONTH}`, 30);
   // يوم ١٢/١٢ متأخر ٣٠ دقيقة بخصم ٥٠٠٠، وهو جوّه إيقاف ١٠–١٤.
   sql(`UPDATE attendance SET status = 'late', late_minutes = 30, late_deduction_piasters = 5000
-        WHERE employee_id = '${id}' AND work_date = '2026-12-12'`);
+        WHERE employee_id = '${id}' AND work_date = '${MONTH}-12'`);
   sql(`INSERT INTO employee_status_history (id, employee_id, status, effective_at) VALUES
-        ('sh-${RUN}-w1', '${id}', 'suspended', '2026-12-10T00:00:00.000Z'),
-        ('sh-${RUN}-w2', '${id}', 'active', '2026-12-15T00:00:00.000Z')`);
+        ('sh-${RUN}-w1', '${id}', 'suspended', '${MONTH}-10T00:00:00.000Z'),
+        ('sh-${RUN}-w2', '${id}', 'active', '${MONTH}-15T00:00:00.000Z')`);
 
-  const computed = await post("/v1/payroll/months/2026-12/compute", {}, headers);
+  const computed = await post(`/v1/payroll/months/${MONTH}/compute`, {}, headers);
   assert.equal(computed.status, 200, `الحساب فشل: ${computed.status}`);
   const row = sql(`SELECT late_deduction_piasters, late_minutes, late_applied_piasters, net_piasters
-                     FROM payslips WHERE month = '2026-12' AND employee_id = '${id}'`);
+                     FROM payslips WHERE month = '${MONTH}' AND employee_id = '${id}'`);
   assert.equal(one(row, "late_deduction_piasters"), 0, `مفيش خصم تأخير: ${row}`);
   assert.equal(one(row, "late_minutes"), 0, `مفيش دقايق تأخير محتسبة: ${row}`);
   const lateLines = sql(`SELECT count(*) AS c FROM payslip_lines l JOIN payslips p ON p.id = l.payslip_id
-                          WHERE p.month = '2026-12' AND p.employee_id = '${id}' AND l.kind = 'late'`);
+                          WHERE p.month = '${MONTH}' AND p.employee_id = '${id}' AND l.kind = 'late'`);
   assert.equal(one(lateLines), 0, `مفيش سطر تأخير: ${lateLines}`);
 });
 
@@ -711,12 +738,12 @@ test("بند ٥٧/٦١: الشهر ٣٠ يوم ثابت — الإعداد مق�
   // ٢) شهر ٣١ يوم من غير غياب: بيدفع الأساسي كامل، مش ٣١/٣٠ منه.
   const decWorker = await makeEmployee(132, 420000);
   const decId = decWorker.id;
-  sql(`UPDATE employees SET hired_at = '2026-12-01' WHERE id = '${decId}'`);
-  sql(`UPDATE employee_salaries SET effective_from = '2026-12-01' WHERE employee_id = '${decId}'`);
-  seedAttendance(decId, "2026-12", 31);
-  const decRes = await post("/v1/payroll/months/2026-12/compute", {}, headers);
+  sql(`UPDATE employees SET hired_at = '${MONTH}-01' WHERE id = '${decId}'`);
+  sql(`UPDATE employee_salaries SET effective_from = '${MONTH}-01' WHERE employee_id = '${decId}'`);
+  seedAttendance(decId, `${MONTH}`, 31);
+  const decRes = await post(`/v1/payroll/months/${MONTH}/compute`, {}, headers);
   assert.equal(decRes.status, 200, `حساب ديسمبر فشل: ${decRes.status}`);
-  const dec = payslip("2026-12", decId);
+  const dec = payslip(`${MONTH}`, decId);
   assert.equal(one(dec, "paid_days"), 30, "شهر ٣١ يوم: الأيام المدفوعة ٣٠ بس");
   assert.equal(one(dec, "earned_piasters"), 420000, "شهر ٣١ يوم بيدفع الأساسي كامل مش أكتر");
 
@@ -830,11 +857,11 @@ test("بند ٥٧/٦١: الغياب بيخصم من ٣٠، ويوم المرا�
   const slip = (month, id) => payslip(month, id);
 
   // ١) شهر ٣١ يوم فيه غياب يوم واحد: ٢٩ يوم مدفوعة مش ٣٠.
-  const absentId = await setup(134, "2026-12-01");
-  seedAttendance(absentId, "2026-12", 30); // ٣٠ حضور من ٣١ يوم ⇒ غياب يوم
-  await compute("2026-12");
-  assert.equal(one(slip("2026-12", absentId), "paid_days"), 29, "غياب يوم في شهر ٣١ ⇒ ٢٩ مدفوعة");
-  assert.equal(one(slip("2026-12", absentId), "earned_piasters"), 406000, "٤٢٠٠ ÷ ٣٠ × ٢٩ = ٤٠٦٠ جنيه");
+  const absentId = await setup(134, `${MONTH}-01`);
+  seedAttendance(absentId, `${MONTH}`, 30); // ٣٠ حضور من ٣١ يوم ⇒ غياب يوم
+  await compute(`${MONTH}`);
+  assert.equal(one(slip(`${MONTH}`, absentId), "paid_days"), 29, "غياب يوم في شهر ٣١ ⇒ ٢٩ مدفوعة");
+  assert.equal(one(slip(`${MONTH}`, absentId), "earned_piasters"), 406000, "٤٢٠٠ ÷ ٣٠ × ٢٩ = ٤٠٦٠ جنيه");
 
   // ٢) يوم تحت المراجعة: لا حضور ولا غياب، وما بيدفعش ⇒ ٢٩ من ٣٠.
   const reviewId = await setup(135, "2026-11-01");

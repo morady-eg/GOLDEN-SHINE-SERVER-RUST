@@ -10,7 +10,6 @@ use worker::*;
 
 use crate::error::ApiError;
 use crate::http;
-use crate::parts::money::common::ensure_applied;
 use crate::parts::security::routes::{authenticate, bound, permissions_of, run_batch_n};
 
 use super::common::{
@@ -111,7 +110,7 @@ pub async fn create(mut req: Request, env: &Env) -> Result<Response, ApiError> {
             ],
         ),
         (
-            "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'bonuses.create_conflict', 'bonus' WHERE changes() = 0",
+            "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
             Vec::new(),
         ),
         step_statement("bonus", &id, "requested", "open", Some(&actor), None)?,
@@ -129,11 +128,9 @@ pub async fn create(mut req: Request, env: &Env) -> Result<Response, ApiError> {
             &format!("bonus_added:{id}"),
         )?);
     }
-    let changed = run_batch_n(&db, statements)
+    run_batch_n(&db, statements)
         .await
         .map_err(|_| ApiError::Internal("failed to add bonus"))?;
-    ensure_applied(&changed, "failed to add bonus")?;
-        ensure_applied(&changed, "المكافأة اتغيرت أو الشهر مقفول — العملية مرفوضة")?;
 
     http::json(
         &serde_json::json!({
@@ -181,7 +178,7 @@ pub async fn cancel(mut req: Request, env: &Env, id: &str) -> Result<Response, A
             vec![text(&actor.id), text(&reason), text(id)],
         ),
         (
-            "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'bonuses.cancel_conflict', 'bonus' WHERE changes() = 0",
+            "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
             Vec::new(),
         ),
         step_statement("bonus", id, "cancelled", "cancelled", Some(&actor), Some(&reason))?,
@@ -198,10 +195,9 @@ pub async fn cancel(mut req: Request, env: &Env, id: &str) -> Result<Response, A
             &format!("bonus_cancelled:{id}"),
         )?);
     }
-    let changed = run_batch_n(&db, statements)
+    run_batch_n(&db, statements)
         .await
         .map_err(|_| ApiError::Conflict("المكافأة اتحسمت في نفس اللحظة"))?;
-    ensure_applied(&changed, "المكافأة اتحسمت في نفس اللحظة")?;
 
     http::json(&serde_json::json!({ "id": id, "status": "cancelled" }), 200)
 }

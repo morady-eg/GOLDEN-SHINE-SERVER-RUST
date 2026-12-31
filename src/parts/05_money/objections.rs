@@ -10,7 +10,6 @@ use worker::*;
 
 use crate::error::ApiError;
 use crate::http;
-use crate::parts::money::common::ensure_applied;
 use crate::parts::security::routes::{authenticate, bound, permissions_of, run_batch_n};
 
 use super::cap;
@@ -169,10 +168,9 @@ pub async fn create(mut req: Request, env: &Env) -> Result<Response, ApiError> {
         serde_json::json!({ "objection_id": id }),
         &format!("objection_employee:{id}"),
     )?);
-    let changed = run_batch_n(&db, statements)
+    run_batch_n(&db, statements)
         .await
         .map_err(|_| ApiError::Conflict("فيه اعتراض مسجل على الحركة دي بالفعل"))?;
-    ensure_applied(&changed, "فيه اعتراض مسجل على الحركة دي بالفعل")?;
 
     http::json(
         &serde_json::json!({
@@ -289,7 +287,7 @@ pub async fn decide(mut req: Request, env: &Env, id: &str) -> Result<Response, A
         }
         statements.push((sql, values));
         statements.push((
-            "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'objections.decide_conflict', 'objection' WHERE changes() = 0",
+            "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
             Vec::new(),
         ));
     }
@@ -334,7 +332,7 @@ pub async fn decide(mut req: Request, env: &Env, id: &str) -> Result<Response, A
             ],
         ));
         statements.push((
-            "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'objections.decide_conflict', 'objection' WHERE changes() = 0",
+            "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
             Vec::new(),
         ));
         // سطر تدقيق للإلغاء نفسه: مين، إمتى (وقت الصف)، السبب، والقيمة قبل وبعد.
@@ -378,7 +376,7 @@ pub async fn decide(mut req: Request, env: &Env, id: &str) -> Result<Response, A
         ],
     ));
     statements.push((
-        "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'objections.decide_conflict', 'objection' WHERE changes() = 0",
+        "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
         Vec::new(),
     ));
     statements.push(step_statement("objection", id, "decided", decision, Some(&actor), reason)?);
@@ -394,10 +392,9 @@ pub async fn decide(mut req: Request, env: &Env, id: &str) -> Result<Response, A
             &format!("objection_decided:{id}"),
         )?);
     }
-    let changed = run_batch_n(&db, statements)
+    run_batch_n(&db, statements)
         .await
         .map_err(|_| ApiError::Conflict("الاعتراض اتحسم في نفس اللحظة"))?;
-    ensure_applied(&changed, "الاعتراض اتحسم في نفس اللحظة")?;
 
     http::json(
         &serde_json::json!({

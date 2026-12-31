@@ -14,7 +14,6 @@ use worker::*;
 
 use crate::error::ApiError;
 use crate::http;
-use crate::parts::money::common::ensure_applied;
 use crate::parts::attendance::approvals::can_bypass;
 use crate::parts::attendance::settings::int_setting_checked;
 use crate::parts::security::routes::{authenticate, bound, permissions_of, run_batch_n};
@@ -193,7 +192,7 @@ pub async fn create(mut req: Request, env: &Env) -> Result<Response, ApiError> {
         ],
     )];
     statements.push((
-        "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'extra_shifts.create_conflict', 'extra_shift' WHERE changes() = 0",
+        "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
         Vec::new(),
     ));
     statements.push(step_statement("extra_shift", &id, "requested", "open", Some(&actor), None)?);
@@ -243,10 +242,9 @@ pub async fn create(mut req: Request, env: &Env) -> Result<Response, ApiError> {
             )?);
         }
     }
-    let changed = run_batch_n(&db, statements)
+    run_batch_n(&db, statements)
         .await
         .map_err(|_| ApiError::Conflict("فيه تطبيق مسجل للموظف في اليوم ده"))?;
-    ensure_applied(&changed, "فيه تطبيق مسجل للموظف في اليوم ده")?;
 
     http::json(
         &serde_json::json!({
@@ -297,7 +295,7 @@ pub async fn approve(req: Request, env: &Env, id: &str) -> Result<Response, ApiE
                 vec![text(&actor.id), text(id)],
             ),
             (
-                "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'extra_shifts.approve_conflict', 'extra_shift' WHERE changes() = 0",
+                "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
                 Vec::new(),
             ),
             step_statement("extra_shift", id, "first_approved", "approved", Some(&actor), None)?,
@@ -323,10 +321,9 @@ pub async fn approve(req: Request, env: &Env, id: &str) -> Result<Response, ApiE
                 &format!("extra_shift_employee_first:{id}"),
             )?);
         }
-        let changed = run_batch_n(&db, statements)
+        run_batch_n(&db, statements)
             .await
             .map_err(|_| ApiError::Conflict("التطبيق اتحسم في نفس اللحظة"))?;
-        ensure_applied(&changed, "التطبيق اتحسم في نفس اللحظة")?;
         return http::json(
             &serde_json::json!({
                 "id": id,
@@ -349,7 +346,7 @@ pub async fn approve(req: Request, env: &Env, id: &str) -> Result<Response, ApiE
             vec![text(&actor.id), text(id)],
         ),
         (
-            "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'extra_shifts.approve_conflict', 'extra_shift' WHERE changes() = 0",
+            "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
             Vec::new(),
         ),
         step_statement("extra_shift", id, "approved", "approved", Some(&actor), None)?,
@@ -366,10 +363,9 @@ pub async fn approve(req: Request, env: &Env, id: &str) -> Result<Response, ApiE
             &format!("extra_shift_approved:{id}"),
         )?);
     }
-    let changed = run_batch_n(&db, statements)
+    run_batch_n(&db, statements)
         .await
         .map_err(|_| ApiError::Conflict("التطبيق اتحسم في نفس اللحظة"))?;
-    ensure_applied(&changed, "التطبيق اتحسم في نفس اللحظة")?;
 
     http::json(&serde_json::json!({ "id": id, "status": "approved", "reference": row.reference }), 200)
 }
@@ -415,7 +411,7 @@ pub async fn reject(mut req: Request, env: &Env, id: &str) -> Result<Response, A
             vec![text(&reason), text(id)],
         ),
         (
-            "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'extra_shifts.reject_conflict', 'extra_shift' WHERE changes() = 0",
+            "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
             Vec::new(),
         ),
         step_statement("extra_shift", id, "rejected", "rejected", Some(&actor), Some(&reason))?,
@@ -432,10 +428,9 @@ pub async fn reject(mut req: Request, env: &Env, id: &str) -> Result<Response, A
             &format!("extra_shift_rejected:{id}"),
         )?);
     }
-    let changed = run_batch_n(&db, statements)
+    run_batch_n(&db, statements)
         .await
         .map_err(|_| ApiError::Conflict("التطبيق اتحسم في نفس اللحظة"))?;
-    ensure_applied(&changed, "التطبيق اتحسم في نفس اللحظة")?;
 
     http::json(&serde_json::json!({ "id": id, "status": "rejected", "reason": reason }), 200)
 }
@@ -470,7 +465,7 @@ pub async fn cancel(mut req: Request, env: &Env, id: &str) -> Result<Response, A
             vec![text(&reason), text(id)],
         ),
         (
-            "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'extra_shifts.cancel_conflict', 'extra_shift' WHERE changes() = 0",
+            "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
             Vec::new(),
         ),
         step_statement("extra_shift", id, "cancelled", "cancelled", Some(&actor), Some(&reason))?,
@@ -487,10 +482,9 @@ pub async fn cancel(mut req: Request, env: &Env, id: &str) -> Result<Response, A
             &format!("extra_shift_cancelled:{id}"),
         )?);
     }
-    let changed = run_batch_n(&db, statements)
+    run_batch_n(&db, statements)
         .await
         .map_err(|_| ApiError::Conflict("التطبيق اتحسم في نفس اللحظة"))?;
-    ensure_applied(&changed, "التطبيق اتحسم في نفس اللحظة")?;
 
     http::json(&serde_json::json!({ "id": id, "status": "cancelled" }), 200)
 }
@@ -552,8 +546,6 @@ pub async fn set_price(mut req: Request, env: &Env, id: &str) -> Result<Response
     let changed = run_batch_n(&db, statements)
         .await
         .map_err(|_| ApiError::Internal("failed to update price"))?;
-    ensure_applied(&changed, "failed to update price")?;
-        ensure_applied(&changed, "التطبيق اتغير أو الشهر مقفول — العملية مرفوضة")?;
     // 0 صف متأثر معناها الشهر اتقفل بعد الفحص المسبق ⇒ 409، مش نجاح كاذب.
     if changed.first().copied().unwrap_or(0) == 0 {
         return Err(ApiError::Conflict("الشهر مقفول — تعديل السعر ممنوع"));

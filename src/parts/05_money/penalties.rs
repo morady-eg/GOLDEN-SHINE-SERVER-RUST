@@ -14,7 +14,6 @@ use worker::*;
 
 use crate::error::ApiError;
 use crate::http;
-use crate::parts::money::common::ensure_applied;
 use crate::parts::attendance::settings::int_setting_checked;
 use crate::parts::security::routes::{authenticate, bound, permissions_of, run_batch_n};
 
@@ -109,10 +108,9 @@ pub async fn create_catalog(mut req: Request, env: &Env) -> Result<Response, Api
         ),
         audit(&actor, "penalty_catalog.created", "penalty_catalog", &id, "none", &format!("days_milli:{days_milli}")),
     ];
-    let changed = run_batch_n(&db, statements)
+    run_batch_n(&db, statements)
         .await
         .map_err(|_| ApiError::Conflict("فيه بند بالاسم ده بالفعل"))?;
-    ensure_applied(&changed, "فيه بند بالاسم ده بالفعل")?;
 
     http::json(
         &serde_json::json!({ "id": id, "name_ar": name, "days": days_milli as f64 / 1000.0, "active": true }),
@@ -186,11 +184,9 @@ pub async fn patch_catalog(mut req: Request, env: &Env, id: &str) -> Result<Resp
         &format!("days_milli:{},active:{}", current.days_milli, current.active),
         &format!("days_milli:{days_milli},active:{active}"),
     ));
-    let changed = run_batch_n(&db, statements)
+    run_batch_n(&db, statements)
         .await
         .map_err(|_| ApiError::Internal("failed to update penalty catalog"))?;
-    ensure_applied(&changed, "failed to update penalty catalog")?;
-        ensure_applied(&changed, "الجزاء اتغير أو الشهر مقفول — العملية مرفوضة")?;
 
     http::json(
         &serde_json::json!({
@@ -363,7 +359,7 @@ pub async fn sign(mut req: Request, env: &Env) -> Result<Response, ApiError> {
         },
     )];
     statements.push((
-        "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'penalties.sign_conflict', 'penalty' WHERE changes() = 0",
+        "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
         Vec::new(),
     ));
     statements.push(step_statement("penalty", &id, "requested", "open", Some(&actor), None)?);
@@ -400,10 +396,9 @@ pub async fn sign(mut req: Request, env: &Env) -> Result<Response, ApiError> {
             &format!("penalty_signed:{id}"),
         )?);
     }
-    let changed = run_batch_n(&db, statements)
+    run_batch_n(&db, statements)
         .await
         .map_err(|_| ApiError::Conflict("نفس نوع الجزاء اتسجل للموظف في نفس اليوم أو تم الوصول للحد الأقصى"))?;
-    ensure_applied(&changed, "نفس نوع الجزاء اتسجل للموظف في نفس اليوم أو تم الوصول للحد الأقصى")?;
 
     http::json(
         &serde_json::json!({
@@ -469,7 +464,7 @@ pub async fn approve(req: Request, env: &Env, id: &str) -> Result<Response, ApiE
             },
         ),
         (
-            "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'penalties.approve_conflict', 'penalty' WHERE changes() = 0",
+            "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
             Vec::new(),
         ),
         step_statement("penalty", id, "approved", "approved", Some(&actor), None)?,
@@ -486,10 +481,9 @@ pub async fn approve(req: Request, env: &Env, id: &str) -> Result<Response, ApiE
             &format!("penalty_approved:{id}"),
         )?);
     }
-    let changed = run_batch_n(&db, statements)
+    run_batch_n(&db, statements)
         .await
         .map_err(|_| ApiError::Conflict("الجزاء اتحسم في نفس اللحظة"))?;
-    ensure_applied(&changed, "الجزاء اتحسم في نفس اللحظة")?;
 
     http::json(&serde_json::json!({ "id": id, "ops_approval_status": "approved" }), 200)
 }
@@ -529,7 +523,7 @@ pub async fn cancel(mut req: Request, env: &Env, id: &str) -> Result<Response, A
                 vec![text(&actor.id), text(&reason), text(id)],
             ),
             (
-                "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'penalties.cancel_conflict', 'penalty' WHERE changes() = 0",
+                "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
                 Vec::new(),
             ),
             step_statement("penalty", id, "cancelled", "cancelled", Some(&actor), Some(&reason))?,
@@ -546,10 +540,9 @@ pub async fn cancel(mut req: Request, env: &Env, id: &str) -> Result<Response, A
                 &format!("penalty_cancelled:{id}"),
             )?);
         }
-        let changed = run_batch_n(&db, statements)
+        run_batch_n(&db, statements)
             .await
             .map_err(|_| ApiError::Conflict("الجزاء اتحسم في نفس اللحظة"))?;
-        ensure_applied(&changed, "الجزاء اتحسم في نفس اللحظة")?;
         return http::json(&serde_json::json!({ "id": id, "status": "cancelled" }), 200);
     }
 
@@ -571,7 +564,7 @@ pub async fn cancel(mut req: Request, env: &Env, id: &str) -> Result<Response, A
             vec![text(&actor.id), text(&reason), text(id)],
         ),
         (
-            "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'penalties.cancel_conflict', 'penalty' WHERE changes() = 0",
+            "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
             Vec::new(),
         ),
         notify_roles(
@@ -584,10 +577,9 @@ pub async fn cancel(mut req: Request, env: &Env, id: &str) -> Result<Response, A
             &format!("penalty_cancel_requested:{id}:"),
         )?,
     ];
-    let changed = run_batch_n(&db, statements)
+    run_batch_n(&db, statements)
         .await
         .map_err(|_| ApiError::Conflict("فيه طلب إلغاء للجزاء ده بالفعل"))?;
-    ensure_applied(&changed, "فيه طلب إلغاء للجزاء ده بالفعل")?;
 
     http::json(
         &serde_json::json!({ "id": id, "status": "active", "cancel_requested": true }),
@@ -690,7 +682,7 @@ pub async fn decide_cancel_request(mut req: Request, env: &Env, id: &str) -> Res
                 vec![text(&actor.id), text(&reason), text(id)],
             ),
             (
-                "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'penalties.decide_cancel_request_conflict', 'penalty' WHERE changes() = 0",
+                "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
                 Vec::new(),
             ),
             step_statement("penalty", id, "cancelled", "cancelled", Some(&actor), Some(&reason))?,
@@ -725,7 +717,7 @@ pub async fn decide_cancel_request(mut req: Request, env: &Env, id: &str) -> Res
                 vec![text(id), text(&reason)],
             ),
             (
-                "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'penalties.decide_cancel_request_conflict', 'penalty' WHERE changes() = 0",
+                "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
                 Vec::new(),
             ),
             audit(
@@ -751,10 +743,9 @@ pub async fn decide_cancel_request(mut req: Request, env: &Env, id: &str) -> Res
     } else {
         return Err(ApiError::Validation("القرار لازم يكون approve أو reject"));
     }
-    let changed = run_batch_n(&db, statements)
+    run_batch_n(&db, statements)
         .await
         .map_err(|_| ApiError::Conflict("الطلب اتحسم في نفس اللحظة"))?;
-    ensure_applied(&changed, "الطلب اتحسم في نفس اللحظة")?;
 
     http::json(
         &serde_json::json!({ "id": id, "status": status, "cancel_request": body.decision }),

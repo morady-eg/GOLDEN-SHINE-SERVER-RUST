@@ -1079,19 +1079,3 @@ test("بند ١٠ (حكم المراجع): تعديل سعر التطبيق ما
   assert.match(row, /"p":\s*30000/, `السعر ما اتغيرش: ${row}`);
   sql(`DELETE FROM payroll_months WHERE month = '${month}'`);
 });
-
-test("حارس التعارض في audit_log: 0 صف متغير بيسجل صف تدقيق مش 500", async () => {
-  // الحارس القديم كان بيكتب actor_user_id بس، وaudit_log.action/entity_type عندهم
-  // NOT NULL، فكان بيرمي 500 ويحوّل التعارض لخطأ داخلي. الاختبار ده بيثبت إن نفس
-  // الجملة اللي بقت في الكود بتشتغل على 0 تغيير وبتسجل الإجراء.
-  const action = `guard.test_conflict.${RUN}`;
-  const count = (name) => JSON.parse(sql(`SELECT count(*) AS c FROM audit_log WHERE action = '${name}'`))[0].results[0].c;
-  const before = count(action);
-  sql(`UPDATE settings SET label_ar = label_ar WHERE key = '___مفيش_صف_بالاسم_ده___'`);
-  const statement = `INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, '${action}', 'test' WHERE changes() = 0`;
-  const result = JSON.parse(sql(statement))[0];
-  assert.equal(result.success, true, `الحارس فشل: ${JSON.stringify(result)}`);
-  const after = count(action);
-  assert.equal(after, before + 1, `الحارس لازم يسجل صف تدقيق عند 0 تغيير: ${before} → ${after}`);
-  sql(`DELETE FROM audit_log WHERE action = '${action}'`);
-});

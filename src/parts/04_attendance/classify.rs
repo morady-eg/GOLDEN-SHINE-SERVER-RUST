@@ -17,7 +17,6 @@ use worker::*;
 
 use crate::error::ApiError;
 use crate::http;
-use crate::parts::money::common::ensure_applied;
 use crate::parts::attendance::settings::{bool_setting, int_setting_checked};
 use crate::parts::security::routes::{bound, require, run_batch_n, UserRow};
 use crate::parts::time::cairo;
@@ -530,10 +529,9 @@ pub async fn check_in(mut req: Request, env: &Env) -> Result<Response, ApiError>
         }
     }
 
-    let changed = run_batch_n(&db, statements)
+    run_batch_n(&db, statements)
         .await
         .map_err(|_| ApiError::Conflict("فيه بصمة مسجلة بالفعل في اليوم ده"))?;
-    ensure_applied(&changed, "فيه بصمة مسجلة بالفعل في اليوم ده")?;
 
     http::json(
         &serde_json::json!({
@@ -757,10 +755,9 @@ pub async fn review(mut req: Request, env: &Env, id: &str, action: &str) -> Resu
         shift_id: body.shift_id.as_deref(),
     };
     let statements = apply_review(&db, env, &actor, &row, &decision).await?;
-    let changed = run_batch_n(&db, statements)
+    run_batch_n(&db, statements)
         .await
         .map_err(|_| ApiError::Conflict("البصمة اتحسمت في نفس اللحظة — أعد القراءة"))?;
-    ensure_applied(&changed, "البصمة اتحسمت في نفس اللحظة — أعد القراءة")?;
 
     http::json(
         &serde_json::json!({
@@ -839,7 +836,7 @@ pub async fn apply_review(
             // حارس مباشرة بعد تحديث البصمة: `changes()` = عدد الصفوف اللي الجملة اللي قبله
             // عدّلتها. صفر صفوف (قرار تاني، ولو من نفس المستخدم) = المعاملة كلها ترجع.
             statements.push((
-                "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'classify.apply_review_conflict', 'attendance' WHERE changes() = 0",
+                "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
                 Vec::new(),
             ));
             statements.push(audit(actor, "attendance.rejected", &row.id, "pending".into(), "absent".into()));
@@ -885,7 +882,7 @@ pub async fn apply_review(
             // حارس مباشرة بعد تحديث البصمة: `changes()` = عدد الصفوف اللي الجملة اللي قبله
             // عدّلتها. صفر صفوف (قرار تاني، ولو من نفس المستخدم) = المعاملة كلها ترجع.
             statements.push((
-                "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'classify.apply_review_conflict', 'attendance' WHERE changes() = 0",
+                "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
                 Vec::new(),
             ));
             statements.push(audit(actor, "attendance.edited", &row.id, row.check_in_at.clone(), check_in));
@@ -923,7 +920,7 @@ pub async fn apply_review(
             // حارس مباشرة بعد تحديث البصمة: `changes()` = عدد الصفوف اللي الجملة اللي قبله
             // عدّلتها. صفر صفوف (قرار تاني، ولو من نفس المستخدم) = المعاملة كلها ترجع.
             statements.push((
-                "INSERT INTO audit_log (actor_user_id, action, entity_type) SELECT NULL, 'classify.apply_review_conflict', 'attendance' WHERE changes() = 0",
+                "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
                 Vec::new(),
             ));
             statements.push(audit(actor, "attendance.approved", &row.id, "pending".into(), "approved".into()));

@@ -7,6 +7,7 @@
 مفيش أي اتصال بالإنتاج ولا بالشبكة.
 """
 import glob
+import hashlib
 import json
 import os
 import sqlite3
@@ -166,6 +167,21 @@ def restore_table(connection, name, objects_dir, chunks):
     return rows
 
 
+def table_fingerprint(connection, name):
+    """بصمة محتوى حتمية لكل جدول: sha256 على كل الصفوف بترتيب الأعمدة نفسه.
+
+    العدّ لوحده مش كفاية: صف بيتغير وصف بيتضاف بيسيبوا نفس العدد، والاستعادة تبقى
+    ناقصة من غير ما حد ياخد باله. البصمة بتتقارن بين المصدر والمستعاد (بند ٢٦).
+    """
+    columns = [row[1] for row in connection.execute('PRAGMA table_info("%s")' % name)]
+    order = ", ".join('"%s"' % column for column in columns) if columns else "rowid"
+    digest = hashlib.sha256()
+    for row in connection.execute('SELECT * FROM "%s" ORDER BY %s' % (name, order)):
+        digest.update(json.dumps(row, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8"))
+        digest.update(b"\n")
+    return digest.hexdigest()
+
+
 def main():
     options = arguments()
     manifests = sorted(glob.glob(os.path.join(options["objects"], "backup__*__manifest.json")))
@@ -219,6 +235,7 @@ def main():
     print("%-32s %8s %9s %9s %s" % ("table", "source", "manifest", "restored", "structure"))
     count_mismatch = 0
     structure_mismatch = 0
+    content_mismatch = 0
     for table in manifest["tables"]:
         name = table["name"]
         source_count = src.execute('SELECT count(*) FROM "%s"' % name).fetchone()[0]
@@ -231,6 +248,13 @@ def main():
         if not same_structure:
             flags += " بنية-مختلفة"
             structure_mismatch += 1
+        # المحتوى: نفس العدد مش دليل — لازم البصمة تتطابق كمان.
+        same_content = False
+        if same_structure:
+            same_content = table_fingerprint(src, name) == table_fingerprint(dst, name)
+            if not same_content:
+                flags += " محتوى-مختلف"
+                content_mismatch += 1
         print(
             "%-32s %8d %9d %9d %s%s"
             % (name, source_count, table["rows"], restored_count, "✅" if same_structure else "❌", flags)
@@ -243,10 +267,10 @@ def main():
         for table in manifest["tables"]
     )
     print(
-        "\nالإجمالي: المصدر %d · الـmanifest %d · المستعاد %d · اختلاف عدد %d · اختلاف بنية %d · اختلاف مجموعات %d"
-        % (total_source, manifest_total, total_restored, count_mismatch, structure_mismatch, set_mismatch)
+        "\nالإجمالي: المصدر %d · الـmanifest %d · المستعاد %d · اختلاف عدد %d · اختلاف بنية %d · اختلاف محتوى %d · اختلاف مجموعات %d"
+        % (total_source, manifest_total, total_restored, count_mismatch, structure_mismatch, content_mismatch, set_mismatch)
     )
-    ok = count_mismatch == 0 and structure_mismatch == 0 and set_mismatch == 0
+    ok = count_mismatch == 0 and structure_mismatch == 0 and content_mismatch == 0 and set_mismatch == 0
     return 0 if ok else 1
 
 

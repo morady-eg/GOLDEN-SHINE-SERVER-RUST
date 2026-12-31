@@ -52,6 +52,8 @@ pub async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         Err(err) => {
             if err.status() >= 500 {
                 log::record_error(&cfg, &path, &method, &err);
+                // الجزء ١٠: نفس الخطأ بيتكتب في `error_log` عشان تقرير الأخطاء يقراه.
+                parts::monitoring::errors::record(&env, &cfg, &path, &method, &err).await;
             }
             match http::error_response(&err) {
                 Ok(response) => Ok(response),

@@ -23,3 +23,6 @@ pub mod payroll;
 
 #[path = "08_notifications/mod.rs"]
 pub mod notifications;
+
+#[path = "09_monitoring/mod.rs"]
+pub mod monitoring;

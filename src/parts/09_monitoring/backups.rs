@@ -336,6 +336,8 @@ struct TableStats {
 struct TableShape {
     without_rowid: bool,
     primary_key: Vec<String>,
+    /// كل أعمدة المفتاح `NOT NULL`؟ (في `WITHOUT ROWID` دايمًا آه).
+    primary_key_not_null: bool,
     columns: Vec<String>,
 }
 
@@ -348,6 +350,8 @@ struct SqlRow {
 struct PragmaColumn {
     name: String,
     pk: i64,
+    #[serde(default)]
+    notnull: i64,
 }
 
 async fn table_shape(database: &worker::D1Database, table: &str) -> Result<TableShape, ApiError> {
@@ -367,7 +371,7 @@ async fn table_shape(database: &worker::D1Database, table: &str) -> Result<Table
     let columns = bound(
         database,
         &format!(
-            "SELECT name, pk FROM pragma_table_info('{}') ORDER BY pk, cid",
+            "SELECT name, pk, \"notnull\" FROM pragma_table_info('{}') ORDER BY pk, cid",
             table.replace('\'', "")
         ),
         &[],
@@ -377,6 +381,14 @@ async fn table_shape(database: &worker::D1Database, table: &str) -> Result<Table
     .map_err(|_| ApiError::Internal("failed to read the table columns"))?
     .results::<PragmaColumn>()
     .map_err(|_| ApiError::Internal("failed to read the table columns"))?;
+    // جدول عادي بمفتاح `TEXT PRIMARY KEY` بيسمح بـNULL في المفتاح (خصوصية SQLite)،
+    // والـkeyset بمقارنة tuple مع NULL بيرجع NULL ⇒ التصفح يقف. عشان كده بنشترط
+    // `NOT NULL` على كل أعمدة المفتاح قبل ما نستخدمه.
+    let primary_key_not_null = columns
+        .iter()
+        .filter(|column| column.pk > 0)
+        .all(|column| column.notnull == 1)
+        && columns.iter().any(|column| column.pk > 0);
     let mut primary_key: Vec<(i64, String)> = columns
         .iter()
         .filter(|column| column.pk > 0)
@@ -386,6 +398,7 @@ async fn table_shape(database: &worker::D1Database, table: &str) -> Result<Table
     Ok(TableShape {
         without_rowid,
         primary_key: primary_key.into_iter().map(|(_, name)| name).collect(),
+        primary_key_not_null: without_rowid || primary_key_not_null,
         columns: columns.into_iter().map(|column| column.name).collect(),
     })
 }
@@ -427,9 +440,16 @@ async fn export_table(
     }
     match rowid_name(&shape.columns) {
         Some(rid) => export_by_rowid(env, storage, database, prefix, table, &shape, rid).await,
-        // كل أسماء الـrowid محجوبة بأعمدة حقيقية: مفيش وصول للـrowid الداخلي بالاسم،
-        // فبنروح لمسار المفتاح الأساسي (وهو بيسقط على LIMIT/OFFSET لو مفيش مفتاح).
-        None => export_by_key(env, storage, database, prefix, table, &shape.primary_key).await,
+        // كل أسماء الـrowid محجوبة بأعمدة حقيقية: مفيش وصول للـrowid الداخلي بالاسم.
+        // الـkeyset آمن بس لو المفتاح الأساسي كله `NOT NULL`، وإلا (مفتاح بيقبل NULL)
+        // التصفح ممكن يقف عند NULL — فبنستخدم LIMIT/OFFSET.
+        None if shape.primary_key_not_null && !shape.primary_key.is_empty() => {
+            export_by_key(env, storage, database, prefix, table, &shape.primary_key).await
+        }
+        None => {
+            export_by_offset(env, storage, database, prefix, table, &shape.primary_key, chunk_rows(env))
+                .await
+        }
     }
 }
 
@@ -589,7 +609,7 @@ async fn export_by_key(
     if primary_key.is_empty() {
         // مش ممكن نظريًا (`WITHOUT ROWID` لازم يكون له PRIMARY KEY)، بس بنسقط على
         // LIMIT/OFFSET بدل ما نرجّع فشل — عشان جدول غريب ما يقفلش النسخة كلها.
-        return export_by_offset(env, storage, database, prefix, table, per_chunk).await;
+        return export_by_offset(env, storage, database, prefix, table, primary_key, per_chunk).await;
     }
 
     let quoted: Vec<String> = primary_key
@@ -678,10 +698,29 @@ async fn export_by_offset(
     database: &worker::D1Database,
     prefix: &str,
     table: &str,
+    primary_key: &[String],
     per_chunk: usize,
 ) -> Result<TableStats, ApiError> {
     let mut stats = TableStats { name: table.to_string(), ..Default::default() };
-    let sql = format!("SELECT * FROM \"{}\" LIMIT ?1 OFFSET ?2", table.replace('"', ""));
+    // ترتيب ثابت على أعمدة المفتاح (لو موجودة) عشان الصفحات ما تتداخلش. من غير ترتيب
+    // ثابت، LIMIT/OFFSET ممكن يكرر صف أو يتخطاه؛ والتحقق بعد التصدير بيمسك أي نقص.
+    let order = if primary_key.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " ORDER BY {}",
+            primary_key
+                .iter()
+                .map(|name| format!("\"{}\"", name.replace('"', "")))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
+    let sql = format!(
+        "SELECT * FROM \"{}\"{} LIMIT ?1 OFFSET ?2",
+        table.replace('"', ""),
+        order
+    );
     let mut offset: i64 = 0;
     let mut chunk_index = 0;
     loop {

@@ -481,6 +481,96 @@ test("rowid: صفوف سالبة وصفر، عمود rowid محجوب، وقيم
   }
 });
 
+test("أسماء rowid محجوبة كلها + مفتاح NULL + اقتباس في النص، وقيم مفتاح BLOB", async () => {
+  // ١) `rowid` و`_rowid_` و`oid` كلهم أعمدة حقيقية ⇒ مفيش وصول للـrowid الداخلي،
+  //    والمفتاح النصي بيقبل NULL، والصفوف أكتر من صفحة (٣).
+  sql("CREATE TABLE IF NOT EXISTS hotfix_shadow_all (rowid TEXT, _rowid_ TEXT, oid TEXT, id TEXT PRIMARY KEY, v TEXT)");
+  sql("DELETE FROM hotfix_shadow_all");
+  sql("INSERT INTO hotfix_shadow_all (rowid, _rowid_, oid, id, v) VALUES ('r1','u1','o1','k1','a')");
+  sql("INSERT INTO hotfix_shadow_all (rowid, _rowid_, oid, id, v) VALUES ('r2','u2','o2',NULL,'b')");
+  sql("INSERT INTO hotfix_shadow_all (rowid, _rowid_, oid, id, v) VALUES ('r3','u3','o3','k3','c')");
+  sql("INSERT INTO hotfix_shadow_all (rowid, _rowid_, oid, id, v) VALUES ('r4','u4','o4','k4','d')");
+  sql("INSERT INTO hotfix_shadow_all (rowid, _rowid_, oid, id, v) VALUES ('r5','u5','o5','k5','e')");
+
+  // ٢) اقتباس مفرد في مفتاح نصي (جدول WITHOUT ROWID ⇒ keyset).
+  sql("CREATE TABLE IF NOT EXISTS hotfix_quote (id TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID");
+  sql("DELETE FROM hotfix_quote");
+  sql("INSERT INTO hotfix_quote (id, v) VALUES ('O''Brien','a'),('d''Angelo','b'),('plain','c'),('z''z','d')");
+
+  const run = await post("/v1/admin/backup-run?force=1", {}, { "x-migrate-token": MIGRATE });
+  assert.equal(run.status, 200, `النسخة فشلت: ${run.status} ${await run.clone().text()}`);
+  const body = await run.json();
+  assert.equal(body.verified, true, `التحقق لازم يعدّي: ${JSON.stringify(body)}`);
+
+  const runRow = sql(`SELECT id FROM backup_runs WHERE id = (SELECT id FROM backup_runs ORDER BY at DESC, id DESC LIMIT 1)`);
+  const runId = JSON.parse(runRow)[0].results[0].id;
+  const manifestRow = sql(`SELECT body FROM _test_backup_objects WHERE key = 'backup/${body.day}/run-${runId}/manifest.json'`);
+  const manifest = JSON.parse(JSON.parse(manifestRow)[0].results[0].body);
+  const rowsOf = (name) => {
+    const table = manifest.tables.find((entry) => entry.name === name);
+    assert.ok(table, `الجدول ${name} جوه الـmanifest`);
+    const rows = [];
+    for (const chunk of table.chunks) {
+      const stored = sql(`SELECT body FROM _test_backup_objects WHERE key = '${chunk.key}'`);
+      const text = JSON.parse(stored)[0].results[0].body;
+      for (const line of text.split("\n")) {
+        if (line.trim()) {
+          rows.push(JSON.parse(line));
+        }
+      }
+    }
+    return { table, rows };
+  };
+
+  const shadowAll = rowsOf("hotfix_shadow_all");
+  assert.equal(shadowAll.table.rows, 5, `كل الصفوف اتصدّرت (فيهم NULL): ${shadowAll.table.rows}`);
+  assert.deepEqual(shadowAll.rows.map((row) => row.v).sort(), ["a", "b", "c", "d", "e"], `الصفوف: ${JSON.stringify(shadowAll.rows)}`);
+  assert.ok(shadowAll.rows.some((row) => row.id === null), "الصف اللي مفتاحه NULL موجود زي ما هو");
+
+  const quote = rowsOf("hotfix_quote");
+  assert.equal(quote.table.rows, 4, `صفوف hotfix_quote: ${quote.table.rows}`);
+  assert.deepEqual(
+    quote.rows.map((row) => row.id).sort(),
+    ["O'Brien", "d'Angelo", "plain", "z'z"],
+    `المفاتيح بالاقتباس سليمة: ${JSON.stringify(quote.rows)}`,
+  );
+
+  // ٣) قيم مفتاح BLOB نفسها (مش العدد بس).
+  sql("CREATE TABLE IF NOT EXISTS hotfix_blob (k BLOB PRIMARY KEY, v TEXT) WITHOUT ROWID");
+  sql("DELETE FROM hotfix_blob");
+  sql("INSERT INTO hotfix_blob (k, v) VALUES (x'0102','a'),(x'0103','b'),(x'0104','c'),(x'0105','d')");
+  const again = await post("/v1/admin/backup-run?force=1", {}, { "x-migrate-token": MIGRATE });
+  assert.equal(again.status, 200, `نسخة مفاتيح BLOB فشلت: ${again.status} ${await again.clone().text()}`);
+  assert.equal((await again.json()).verified, true, "تحقق مفاتيح BLOB");
+  const lastRun = sql(`SELECT id FROM backup_runs WHERE id = (SELECT id FROM backup_runs ORDER BY at DESC, id DESC LIMIT 1)`);
+  const lastId = JSON.parse(lastRun)[0].results[0].id;
+  const lastManifest = JSON.parse(
+    JSON.parse(sql(`SELECT body FROM _test_backup_objects WHERE key = 'backup/${body.day}/run-${lastId}/manifest.json'`))[0].results[0].body,
+  );
+  const blobTable = lastManifest.tables.find((entry) => entry.name === "hotfix_blob");
+  assert.ok(blobTable, "جدول BLOB جوه الـmanifest");
+  assert.equal(blobTable.rows, 4, `صفوف hotfix_blob: ${blobTable.rows}`);
+  const keys = [];
+  for (const chunk of blobTable.chunks) {
+    const stored = sql(`SELECT body FROM _test_backup_objects WHERE key = '${chunk.key}'`);
+    const text = JSON.parse(stored)[0].results[0].body;
+    for (const line of text.split("\n")) {
+      if (line.trim()) {
+        keys.push(JSON.parse(line).k);
+      }
+    }
+  }
+  assert.deepEqual(
+    keys.sort((left, right) => (left[1] ?? 0) - (right[1] ?? 0)),
+    [[1, 2], [1, 3], [1, 4], [1, 5]],
+    `قيم مفاتيح BLOB نفسها: ${JSON.stringify(keys)}`,
+  );
+
+  for (const name of ["hotfix_shadow_all", "hotfix_quote", "hotfix_blob"]) {
+    sql(`DROP TABLE IF EXISTS ${name}`);
+  }
+});
+
 test("التحقق بيكشف ملف ناقص: التشغيل يتسجل done مش verified", async () => {
   sql("CREATE TABLE IF NOT EXISTS _test_barrier (key TEXT NOT NULL, tag TEXT PRIMARY KEY, at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))");
   const barrier = `backupv-${RUN}-${Date.now()}`;

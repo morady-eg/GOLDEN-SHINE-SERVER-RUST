@@ -10,7 +10,7 @@ use worker::*;
 
 use crate::error::ApiError;
 use crate::http;
-use crate::parts::money::common::conflict_guard;
+use crate::parts::money::common::{conflict_guard, ensure_applied};
 use crate::parts::security::routes::{authenticate, bound, permissions_of, run_batch_n};
 
 use super::common::{
@@ -129,9 +129,10 @@ pub async fn create(mut req: Request, env: &Env) -> Result<Response, ApiError> {
             &format!("bonus_added:{id}"),
         )?);
     }
-    run_batch_n(&db, statements)
+    let changed = run_batch_n(&db, statements)
         .await
         .map_err(|_| ApiError::Internal("failed to add bonus"))?;
+        ensure_applied(&changed, "المكافأة اتغيرت أو الشهر مقفول — العملية مرفوضة")?;
 
     http::json(
         &serde_json::json!({

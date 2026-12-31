@@ -14,7 +14,7 @@ use worker::*;
 
 use crate::error::ApiError;
 use crate::http;
-use crate::parts::money::common::conflict_guard;
+use crate::parts::money::common::{conflict_guard, ensure_applied};
 use crate::parts::attendance::approvals::can_bypass;
 use crate::parts::attendance::settings::int_setting_checked;
 use crate::parts::security::routes::{authenticate, bound, permissions_of, run_batch_n};
@@ -544,9 +544,10 @@ pub async fn set_price(mut req: Request, env: &Env, id: &str) -> Result<Response
             &format!("price:{}", body.price_piasters),
         ),
     ];
-    let changed = run_batch_n(&db, statements)
+    let changed = let changed = run_batch_n(&db, statements)
         .await
         .map_err(|_| ApiError::Internal("failed to update price"))?;
+        ensure_applied(&changed, "التطبيق اتغير أو الشهر مقفول — العملية مرفوضة")?;
     // 0 صف متأثر معناها الشهر اتقفل بعد الفحص المسبق ⇒ 409، مش نجاح كاذب.
     if changed.first().copied().unwrap_or(0) == 0 {
         return Err(ApiError::Conflict("الشهر مقفول — تعديل السعر ممنوع"));

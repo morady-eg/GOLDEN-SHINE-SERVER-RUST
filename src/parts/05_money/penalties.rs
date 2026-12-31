@@ -14,7 +14,7 @@ use worker::*;
 
 use crate::error::ApiError;
 use crate::http;
-use crate::parts::money::common::conflict_guard;
+use crate::parts::money::common::{conflict_guard, ensure_applied};
 use crate::parts::attendance::settings::int_setting_checked;
 use crate::parts::security::routes::{authenticate, bound, permissions_of, run_batch_n};
 
@@ -185,9 +185,10 @@ pub async fn patch_catalog(mut req: Request, env: &Env, id: &str) -> Result<Resp
         &format!("days_milli:{},active:{}", current.days_milli, current.active),
         &format!("days_milli:{days_milli},active:{active}"),
     ));
-    run_batch_n(&db, statements)
+    let changed = run_batch_n(&db, statements)
         .await
         .map_err(|_| ApiError::Internal("failed to update penalty catalog"))?;
+        ensure_applied(&changed, "الجزاء اتغير أو الشهر مقفول — العملية مرفوضة")?;
 
     http::json(
         &serde_json::json!({

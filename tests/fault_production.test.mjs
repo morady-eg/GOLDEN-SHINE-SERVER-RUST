@@ -6,6 +6,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
+import { sql } from "./local-sql.mjs";
+
 const BASE = process.env.PROD_BASE_URL ?? "http://127.0.0.1:8788";
 const MIGRATE = process.env.MIGRATE_TOKEN ?? "local-dev-migrate-token";
 const BOOTSTRAP = process.env.BOOTSTRAP_TOKEN ?? "local-dev-bootstrap-token";
@@ -77,6 +79,17 @@ test("في الإنتاج: الجهاز الجديد محتاج موافقة م�
   });
   assert.equal(first.status, 200, "نفس الجهاز الأول بيدخل عادي");
 
+  // لقطة قبل محاولة الجهاز الجديد: آخر دخول، عدد تدقيق الدخول، وآخر محاولة.
+  const deviceUser = sql(`SELECT user_id FROM devices WHERE fingerprint = 'device-prod-0000000002'`);
+  const userId = (deviceUser.match(/"user_id":\s*"([^"]+)"/) || [])[1];
+  assert.ok(userId, `معرّف المستخدم مش موجود: ${deviceUser}`);
+  const snapshot = () => ({
+    lastLogin: sql(`SELECT COALESCE(last_login_at, '') AS v FROM users WHERE id = '${userId}'`).match(/"v":\s*"([^"]*)"/)?.[1] ?? "",
+    logins: Number(sql(`SELECT count(*) AS c FROM audit_log WHERE action = 'auth.login' AND actor_user_id = '${userId}'`).match(/"c":\s*(\d+)/)?.[1] ?? -1),
+    lastAttempt: Number(sql(`SELECT success AS c FROM login_attempts ORDER BY rowid DESC LIMIT 1`).match(/"c":\s*(\d+)/)?.[1] ?? -1),
+  });
+  const before = snapshot();
+
   // جهاز جديد للحساب نفسه: لازم يترفض ويطلب اعتماد
   const second = await post("/v1/auth/login", {
     mobile: "01000000202", password: "Employee-Pass-1", device_fingerprint: "device-prod-second-000001",
@@ -85,6 +98,12 @@ test("في الإنتاج: الجهاز الجديد محتاج موافقة م�
   const body = await second.json();
   assert.equal(body.error.code, "device_needs_approval");
   assert.ok(body.error.device_id, "الرد لازم فيه معرّف الجهاز المطلوب اعتماده");
+
+  // بند ٢: الرد ٤٠٣ ما بيسجّلش دخول ناجح — الدليل من القاعدة نفسها.
+  const after = snapshot();
+  assert.equal(after.lastLogin, before.lastLogin, `آخر دخول ما اتغيّرش بعد ٤٠٣: ${JSON.stringify({ before, after })}`);
+  assert.equal(after.logins, before.logins, `مفيش سطر auth.login جديد بعد ٤٠٣: ${JSON.stringify({ before, after })}`);
+  assert.equal(after.lastAttempt, 0, `محاولة الجهاز المعلّق لازم success = 0: ${JSON.stringify(after)}`);
 
   // مدير التشغيل يعتمده
   const opsLogin = await post("/v1/auth/login", {

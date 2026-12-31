@@ -848,21 +848,36 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
                 wasm_bindgen::JsValue::from_str(&ip),
             ],
         ),
+        // بند ٢ (حكم المراجع): آثار «دخول ناجح» (آخر دخول، نجاح المحاولة، تدقيق auth.login)
+        // كانت بتتكتب حتى لو الجهاز معلّق والرد ٤٠٣. التلاتة بقوا مشروطين بنفس شرط الجلسة:
+        // الجهاز لازم يكون معتمد — يعني الطلب اللي بيرجع ٤٠٣ ما بيسجّلش دخول ناجح.
         (
-            "UPDATE users SET last_login_at = ?1 WHERE id = ?2",
+            "UPDATE users SET last_login_at = ?1
+              WHERE id = ?2
+                AND (SELECT approved FROM devices WHERE id = ?3) = 1",
             vec![
                 wasm_bindgen::JsValue::from_str(&session::now_iso()),
                 wasm_bindgen::JsValue::from_str(&user.id),
+                wasm_bindgen::JsValue::from_str(&device_id),
             ],
         ),
         (
-            "UPDATE login_attempts SET success = 1, reason = 'ok' WHERE id = ?1",
-            vec![wasm_bindgen::JsValue::from_f64(attempt_id as f64)],
+            "UPDATE login_attempts SET success = 1, reason = 'ok'
+              WHERE id = ?1
+                AND (SELECT approved FROM devices WHERE id = ?2) = 1",
+            vec![
+                wasm_bindgen::JsValue::from_f64(attempt_id as f64),
+                wasm_bindgen::JsValue::from_str(&device_id),
+            ],
         ),
         (
             "INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id)
-             VALUES (?1, 'auth.login', 'user', ?1)",
-            vec![wasm_bindgen::JsValue::from_str(&user.id)],
+             SELECT ?1, 'auth.login', 'user', ?1
+              WHERE (SELECT approved FROM devices WHERE id = ?2) = 1",
+            vec![
+                wasm_bindgen::JsValue::from_str(&user.id),
+                wasm_bindgen::JsValue::from_str(&device_id),
+            ],
         ),
         (
             // تدقيق دخول الجهاز مرة واحدة لكل جهاز: عند أول دخول ناجح عليه.

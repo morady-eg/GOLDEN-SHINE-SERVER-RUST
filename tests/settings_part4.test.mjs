@@ -5,6 +5,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
+import { sql } from "./local-sql.mjs";
+
 const BASE = process.env.BASE_URL ?? "http://127.0.0.1:8787";
 const PASSWORD = "Staging-Pass-1";
 const SHIFT = "33333333-3333-4333-8333-333333333333";
@@ -149,4 +151,57 @@ test("الإعدادات: سويتش من القاعدة بيغيّر السلو
 
   const restored = await put("/v1/settings/attendance.late_deduction_enabled", { value: starting }, ops);
   assert.equal(restored.status, 200, "الرجوع للقيمة الأولى");
+});
+
+test("الإعدادات: security.password_iterations بيتحكم فعلاً في تكرارات الهاش", async () => {
+  const ops = { authorization: `Bearer ${await opsToken()}` };
+  const key = "security.password_iterations";
+  const before = byKey((await (await get("/v1/settings", ops)).json()).settings, key);
+  assert.equal(before.deprecated, false, "الإعداد مش ملغي — بقى بيتحكم في الهاش");
+  const original = before.value;
+  const changed = original === 4000 ? 4200 : 4000;
+  const suffix = `${RUN}77`;
+  const userMobile = `0100009${suffix}`;
+  try {
+    const edited = await put(`/v1/settings/${key}`, { value: changed }, ops);
+    assert.equal(edited.status, 200, `تعديل تكرارات الهاش فشل: ${edited.status} ${await edited.clone().text()}`);
+
+    // مستخدم جديد بعد التعديل: لازم يتخزن برقم التكرارات الجديد.
+    const employee = await (await post("/v1/employees", {
+      name_ar: `موظف تكرارات ${suffix}`,
+      mobile: `0100005${suffix}`,
+      national_id: `2900101666${suffix}`,
+      job_id: "job-marble",
+      shift_id: SHIFT,
+      hired_at: "2026-12-01",
+    }, ops)).json();
+    assert.ok(employee.id, `الموظف ما اتخلقش: ${JSON.stringify(employee)}`);
+    const created = await post("/v1/users", {
+      mobile: userMobile, role_code: "employee", password: PASSWORD, employee_id: employee.id,
+    }, ops);
+    assert.equal(created.status, 201, `إنشاء المستخدم فشل: ${created.status} ${await created.clone().text()}`);
+    const stored = sql(`SELECT password_iterations FROM users ORDER BY created_at DESC, rowid DESC LIMIT 1`);
+    assert.match(stored, new RegExp(`"password_iterations":\\s*${changed}`),
+      `تكرارات الهاش المخزنة لازم تساوي الإعداد (${changed}): ${stored}`);
+
+    // دخول بكلمة السر المؤقتة بيشتغل بالرقم المخزّن.
+    const login = await post("/v1/auth/login", {
+      mobile: userMobile, password: PASSWORD, device_fingerprint: `device-iter-${suffix}`,
+    });
+    assert.equal(login.status, 200, `دخول المستخدم الجديد فشل: ${login.status} ${await login.clone().text()}`);
+
+    // تغيير الإعداد بعد كده ما بيكسرش كلمة السر القديمة: التحقق بيستخدم رقم المستخدم.
+    const reverted = await put(`/v1/settings/${key}`, { value: original }, ops);
+    assert.equal(reverted.status, 200, `إرجاع الإعداد فشل: ${reverted.status}`);
+    const again = await post("/v1/auth/login", {
+      mobile: userMobile, password: PASSWORD, device_fingerprint: `device-iter-${suffix}`,
+    });
+    assert.equal(again.status, 200, `الدخول بعد تغيير الإعداد فشل: ${again.status} ${await again.clone().text()}`);
+
+    // بره المدى المسموح: ٤٢٢ مش قيمة صامتة.
+    const tooLow = await put(`/v1/settings/${key}`, { value: 500 }, ops);
+    assert.equal(tooLow.status, 422, `قيمة أقل من الحد الأدنى = ٤٢٢: ${tooLow.status}`);
+  } finally {
+    await put(`/v1/settings/${key}`, { value: original }, ops);
+  }
 });

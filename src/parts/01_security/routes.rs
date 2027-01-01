@@ -195,6 +195,17 @@ async fn password_min_length(env: &Env) -> Result<i64, ApiError> {
     crate::parts::attendance::settings::int_setting_checked(env, "security.password_min_length").await
 }
 
+/// عدد تكرارات الهاش **من الإعداد**، مش من ثابت في الكود.
+///
+/// الإعداد `security.password_iterations` كان ميت (الثابت `hash::ITERATIONS` هو اللي بيتنفّذ)،
+/// وده كان بيوهم بتحكم مش موجود. دلوقتي كل هاش جديد بيقرا الإعداد ده، والقيمة بتتخزن مع
+/// كل مستخدم في `users.password_iterations`، فالتحقق بعدين بيفضل بيستخدم رقم المستخدم نفسه
+/// حتى لو الإعداد اتغيّر. غياب الإعداد = ٥٠٠، مش افتراضي مخفي.
+async fn password_iterations(env: &Env) -> Result<u32, ApiError> {
+    let value = crate::parts::attendance::settings::int_setting_checked(env, "security.password_iterations").await?;
+    hash::checked_iterations(value)
+}
+
 /// عنوان الطلب لحد المحاولات.
 ///
 /// غياب الهيدر **مش** بيتخطى حد الـIP: بيقع في دلو مشترك `unknown`، فالحد بيفضل مطبق.
@@ -524,7 +535,8 @@ pub async fn bootstrap(mut req: Request, env: &Env, cfg: &Config) -> Result<Resp
     }
 
     let pepper = pepper(env)?;
-    let stored = hash::hash_password(&pepper, &body.password, hash::ITERATIONS)?;
+    let iterations = password_iterations(env).await?;
+    let stored = hash::hash_password(&pepper, &body.password, iterations)?;
     let user_id = session::uuid_like()?;
 
     // جملة واحدة ذرية: صف الحجز + بيانات أول مستخدم، وtrigger هو اللي بيعمل المستخدم.
@@ -660,7 +672,9 @@ pub async fn login(mut req: Request, env: &Env, cfg: &Config) -> Result<Response
         }
         None => {
             // نفس التكلفة تقريبًا لحساب مش موجود
-            let _ = hash::verify_password(&pepper, &body.password, dummy_salt, dummy_salt, hash::ITERATIONS);
+            // نفس عدد تكرارات الهاش الحقيقي، عشان زمن الرد ما يفرّقش بين مستخدم موجود ومش موجود.
+            let dummy_iterations = password_iterations(env).await.unwrap_or(hash::ITERATIONS);
+            let _ = hash::verify_password(&pepper, &body.password, dummy_salt, dummy_salt, dummy_iterations);
             (false, None)
         }
     };
@@ -1211,7 +1225,8 @@ pub async fn change_password(mut req: Request, env: &Env, cfg: &Config) -> Resul
         return Err(ApiError::Validation("كلمة المرور الجديدة قصيرة"));
     }
 
-    let stored = hash::hash_password(&pepper, &body.new_password, hash::ITERATIONS)?;
+    let iterations = password_iterations(env).await?;
+    let stored = hash::hash_password(&pepper, &body.new_password, iterations)?;
     let db = env
         .d1("DB")
         .map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
@@ -1343,7 +1358,8 @@ pub async fn create_user(mut req: Request, env: &Env, cfg: &Config) -> Result<Re
     let role = role.ok_or(ApiError::Validation("الدور غير معروف"))?;
 
     let pepper = pepper(env)?;
-    let stored = hash::hash_password(&pepper, &body.password, hash::ITERATIONS)?;
+    let iterations = password_iterations(env).await?;
+    let stored = hash::hash_password(&pepper, &body.password, iterations)?;
     let user_id = session::uuid_like()?;
 
     // البصمة هي هوية الرقم: التطبيع والتشفير هنا، وفحص التكرار عليها (مع الرقم
@@ -1958,7 +1974,8 @@ pub async fn reset_password_confirm(mut req: Request, env: &Env, cfg: &Config) -
     };
 
     let pepper_value = pepper(env)?;
-    let stored = hash::hash_password(&pepper_value, &body.new_password, hash::ITERATIONS)?;
+    let iterations = password_iterations(env).await?;
+    let stored = hash::hash_password(&pepper_value, &body.new_password, iterations)?;
     let now = session::now_iso();
 
     // معاملة واحدة: الاستهلاك + تغيير كلمة المرور + إلغاء الجلسات + إبطال كل الأكواد
@@ -2370,7 +2387,8 @@ pub async fn admin_reset_password(
         .collect();
 
     let pepper_value = pepper(env)?;
-    let stored = hash::hash_password(&pepper_value, &temporary_password, hash::ITERATIONS)?;
+    let iterations = password_iterations(env).await?;
+    let stored = hash::hash_password(&pepper_value, &temporary_password, iterations)?;
 
     if fault(&req, cfg, "audit")? {
         return Err(ApiError::Internal("audit write failed"));

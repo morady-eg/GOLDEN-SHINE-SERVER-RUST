@@ -280,6 +280,8 @@ async fn send_one(
             "ok" => Ok(()),
             // رد FCM الدائم: التوكن مش صالح (التطبيق اتحذف أو اتعمل له إعادة تثبيت).
             "unregistered" => Err("FCM رد 404: {\"error\":{\"status\":\"NOT_FOUND\",\"details\":[{\"errorCode\":\"UNREGISTERED\"}]}}".to_string()),
+            // حمولة غلط بتوكن سليم: نفس رمز INVALID_ARGUMENT لكن التوكن مش هو المشكلة.
+            "invalid_payload" => Err("FCM رد 400: {\"error\":{\"status\":\"INVALID_ARGUMENT\",\"message\":\"Invalid JSON payload received\"}}".to_string()),
             _ => Err("فشل إرسال (اختبار)".to_string()),
         };
     }

@@ -669,3 +669,27 @@ test("بند ٤٦: رد FCM دائم (UNREGISTERED) بيعطّل التوكن ت
     sql(`UPDATE push_tokens SET active = 0 WHERE token = '${token}'`);
   }
 });
+
+test("بند ٤٦: INVALID_ARGUMENT من حمولة غلط ما بيعطّلش التوكن السليم", async () => {
+  const headers = await opsSession();
+  const token = `fcm-payload-${RUN}-abcdefghijklmnop`;
+  assert.equal((await post("/v1/me/push-tokens", { token, platform: "android" }, headers)).status, 201);
+  sql(`INSERT INTO settings (key, value, value_type, section, label_ar)
+       VALUES ('notifications.fcm_test_mode', 'invalid_payload', 'text', 'notifications', 'وضع محاكاة FCM')
+       ON CONFLICT(key) DO UPDATE SET value = 'invalid_payload'`);
+  try {
+    const userId = rows(sql(`SELECT user_id FROM push_tokens WHERE token = '${token}'`))[0].user_id;
+    const noteId = `note-payload-${RUN}`;
+    sql(`INSERT INTO notifications (id, user_id, kind, title_ar, body_ar, data_json, status, dedupe_key)
+         VALUES ('${noteId}', '${userId}', 'checkin_reminder', 'اختبار', 'اختبار', '{}', 'queued', 'dedupe-payload-${RUN}')`);
+    await runJobs();
+    assert.equal(
+      one(sql(`SELECT count(*) AS c FROM push_tokens WHERE token = '${token}' AND active = 1`)),
+      1,
+      "خطأ في الحمولة ما يعطّلش توكن سليم",
+    );
+  } finally {
+    sql("DELETE FROM settings WHERE key = 'notifications.fcm_test_mode'");
+    sql(`UPDATE push_tokens SET active = 0 WHERE token = '${token}'`);
+  }
+});

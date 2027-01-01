@@ -328,7 +328,9 @@ pub async fn route(req: Request, env: &Env, cfg: &Config) -> Result<Response, Ap
 
     let allowed: &[&str] = match path.as_str() {
         "/" | "/v1/health" => &["GET"],
-        "/v1/admin/migrate" | "/v1/admin/db-check" | "/v1/admin/hash-bench" | "/v1/admin/hash-selftest" | "/v1/admin/crypto-bench"
+        // db-check بيقبل GET كمان: ده مسار التحقق بعد النشر (قراءة فقط، بلا أي كتابة).
+        "/v1/admin/db-check" => &["POST", "GET"],
+        "/v1/admin/migrate" | "/v1/admin/hash-bench" | "/v1/admin/hash-selftest" | "/v1/admin/crypto-bench"
         | "/v1/admin/backfill-mobile-index" | "/v1/admin/verify-mobile-index"
         | "/v1/admin/backfill-employee-pii"
         | "/v1/admin/run-jobs"

@@ -9,6 +9,7 @@ use worker::{D1Database, Env, Request, Response};
 use crate::config::Config;
 use crate::error::ApiError;
 use crate::http;
+use crate::parts::security::routes::bound;
 use crate::secure;
 
 #[derive(Serialize)]
@@ -28,11 +29,13 @@ struct Report {
 const SCRATCH: &str = "CREATE TABLE IF NOT EXISTS d1_check_scratch (id TEXT PRIMARY KEY, n INTEGER NOT NULL CHECK (n >= 0));";
 
 pub async fn run(req: &Request, env: &Env, cfg: &Config) -> Result<Response, ApiError> {
-    // أداة تشخيص مش مسار إنتاج: بيكتب في جداول مؤقتة، وممنوع يشتغل في `production`
-    // قبل أي قراءة أو كتابة (نفس مبدأ TIGRIS_TEST في النسخ).
-    if cfg.environment == "production" {
+    // وضع القراءة فقط: هو المسار المسموح بعد النشر (تحقق بلا أي كتابة).
+    let readonly = wants_readonly(req);
+    // أداة التشخيص الكاملة بتكتب في جداول مؤقتة، فممنوعة في `production`؛
+    // البديل المسموح هناك هو `?readonly=1` (أو GET) اللي مابيكتبش أي حاجة.
+    if cfg.environment == "production" && !readonly {
         return Err(ApiError::Forbidden(
-            "db-check أداة تشخيص — ممنوعة في الإنتاج",
+            "db-check في الإنتاج للقراءة فقط: استخدم GET أو ?readonly=1",
         ));
     }
     let expected = cfg
@@ -52,6 +55,10 @@ pub async fn run(req: &Request, env: &Env, cfg: &Config) -> Result<Response, Api
         .d1("DB")
         .map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
 
+    if readonly {
+        return readonly_report(&db).await;
+    }
+
     let mut checks = Vec::new();
     prepare_scratch(&db, &mut checks).await;
     checks.push(check_atomicity(&db).await);
@@ -68,6 +75,127 @@ pub async fn run(req: &Request, env: &Env, cfg: &Config) -> Result<Response, Api
             failed,
         },
         200,
+    )
+}
+
+/// هل الطلب قراءة فقط؟ `GET` أو `?readonly=1`.
+fn wants_readonly(req: &Request) -> bool {
+    if req.method() == worker::Method::Get {
+        return true;
+    }
+    req.url()
+        .ok()
+        .map(|url| {
+            url.query_pairs()
+                .any(|(key, value)| key == "readonly" && (value == "1" || value == "true"))
+        })
+        .unwrap_or(false)
+}
+
+/// فحص تكامل **بلا أي كتابة**: سلامة الملف، قيود الـFK، ووجود جداول العمل.
+/// ده المسار اللي المشغّل بيستخدمه بعد كل نشر: `GET /v1/admin/db-check` (أو `?readonly=1`).
+async fn readonly_report(db: &D1Database) -> Result<Response, ApiError> {
+    let mut checks: Vec<Check> = Vec::new();
+
+    // ١) سلامة الملف: PRAGMA quick_check (أسرع من integrity_check وبيغطي التلف).
+    #[derive(serde::Deserialize)]
+    struct TextRow {
+        #[serde(rename = "quick_check")]
+        value: String,
+    }
+    match bound(db, "PRAGMA quick_check", &[])?.all().await {
+        Ok(rows) => {
+            let values = rows.results::<TextRow>().map(|list| list.into_iter().map(|r| r.value).collect::<Vec<_>>());
+            match values {
+                Ok(list) if list == vec!["ok".to_string()] => checks.push(Check {
+                    name: "quick_check",
+                    passed: true,
+                    detail: "ok".into(),
+                }),
+                Ok(list) => checks.push(Check {
+                    name: "quick_check",
+                    passed: false,
+                    detail: list.join("؛ "),
+                }),
+                Err(error) => checks.push(Check {
+                    name: "quick_check",
+                    passed: false,
+                    detail: format!("تعذر قراءة النتيجة: {error}"),
+                }),
+            }
+        }
+        Err(error) => checks.push(Check {
+            name: "quick_check",
+            passed: false,
+            detail: format!("فشل الفحص: {error}"),
+        }),
+    }
+
+    // ٢) قيود الـFK: أي صف مخالف = فشل.
+    #[derive(serde::Deserialize)]
+    struct AnyRow {
+        #[serde(flatten)]
+        rest: std::collections::BTreeMap<String, serde_json::Value>,
+    }
+    match bound(db, "PRAGMA foreign_key_check", &[])?.all().await {
+        Ok(rows) => {
+            let count = rows.results::<AnyRow>().map(|list| list.len()).unwrap_or(0);
+            checks.push(Check {
+                name: "foreign_keys",
+                passed: count == 0,
+                detail: if count == 0 { "مفيش صفوف مخالفة".into() } else { format!("{count} صف مخالف") },
+            });
+        }
+        Err(error) => checks.push(Check {
+            name: "foreign_keys",
+            passed: false,
+            detail: format!("فشل الفحص: {error}"),
+        }),
+    }
+
+    // ٣) وجود جداول العمل الأساسية والترحيلات المسجلة.
+    #[derive(serde::Deserialize)]
+    struct CountRow {
+        c: i64,
+    }
+    let tables = bound(
+        db,
+        "SELECT count(*) AS c FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+        &[],
+    )?
+    .first::<CountRow>(None)
+    .await
+    .map_err(|_| ApiError::Internal("failed to count tables"))?
+    .map(|row| row.c)
+    .unwrap_or(0);
+    checks.push(Check {
+        name: "tables",
+        passed: tables > 0,
+        detail: format!("{tables} جدول"),
+    });
+
+    let migrations = bound(db, "SELECT count(*) AS c FROM schema_migrations", &[])?
+        .first::<CountRow>(None)
+        .await
+        .map_err(|_| ApiError::Internal("failed to count migrations"))?
+        .map(|row| row.c)
+        .unwrap_or(0);
+    checks.push(Check {
+        name: "migrations",
+        passed: migrations > 0,
+        detail: format!("{migrations} ترحيل مسجّل"),
+    });
+
+    let failed = checks.iter().filter(|check| !check.passed).count();
+    let passed = checks.len() - failed;
+    http::json(
+        &serde_json::json!({
+            "readonly": true,
+            "checks": checks,
+            "passed": passed,
+            "failed": failed,
+        }),
+        if failed == 0 { 200 } else { 500 },
     )
 }
 

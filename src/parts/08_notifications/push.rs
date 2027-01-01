@@ -154,10 +154,32 @@ pub async fn deliver(
         Err(_) => return Ok(STATUS_QUEUED.to_string()),
     };
     let allow_test_mode = test_push_allowed(&crate::config::Config::from_env(env).environment);
+    // وضع المحاكاة: من الحساب، وبيتجاوزه إعداد `notifications.fcm_test_mode` — **في بيئة
+    // الاختبار بس**، عشان نقدر نمحاكي رد FCM دائم (بند ٤٦) من غير شبكة. في الإنتاج
+    // `test_push_allowed` بترفض أي حساب اختباري من الأصل.
+    let test_mode = if account.test.is_some() && allow_test_mode {
+        #[derive(serde::Deserialize)]
+        struct ModeRow {
+            value: String,
+        }
+        bound(
+            db,
+            "SELECT value FROM settings WHERE key = 'notifications.fcm_test_mode'",
+            &[],
+        )?
+        .first::<ModeRow>(None)
+        .await
+        .ok()
+        .flatten()
+        .map(|row| row.value)
+        .or_else(|| account.test.clone())
+    } else {
+        account.test.clone()
+    };
     let mut sent = 0usize;
     let mut last_error: Option<String> = None;
     for row in &tokens {
-        match send_one(env, &account, &row.token, item, allow_test_mode).await {
+        match send_one(env, &account, &row.token, item, allow_test_mode, test_mode.as_deref()).await {
             Ok(()) => sent += 1,
             Err(message) => {
                 if permanent_token_failure(&message) {
@@ -242,13 +264,14 @@ async fn send_one(
     token: &str,
     item: &Notification,
     allow_test_mode: bool,
+    test_mode: Option<&str>,
 ) -> Result<(), String> {
     // مسار الاختبار: مفتاح فيه `test` بيحدد النتيجة من غير شبكة. **ممنوع في الإنتاج**:
     // إعداد اختباري وصل للبيئة الغلط كان هيسجل الإشعار "sent" وهو ما خرجش من السيرفر.
     if account.test.is_some() && !allow_test_mode {
         return Err("محاكاة FCM ممنوعة في الإنتاج".to_string());
     }
-    if let Some(mode) = account.test.as_deref() {
+    if let Some(mode) = test_mode {
         return match mode {
             "ok" => Ok(()),
             // رد FCM الدائم: التوكن مش صالح (التطبيق اتحذف أو اتعمل له إعادة تثبيت).

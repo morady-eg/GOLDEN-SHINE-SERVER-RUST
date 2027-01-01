@@ -626,3 +626,43 @@ test("مراجعة P1-١٣: توكن الجهاز المحظور ما بيستق
   );
   sql(`UPDATE users SET status = 'active' WHERE id = '${user.id}'`);
 });
+
+test("بند ٤٦: رد FCM دائم (UNREGISTERED) بيعطّل التوكن تلقائيًا ومفيش محاولة تانية عليه", async () => {
+  const headers = await opsSession();
+  const token = `fcm-unreg-${RUN}-abcdefghijklmnopqrstu`;
+  const registered = await post("/v1/me/push-tokens", { token, platform: "android" }, headers);
+  assert.equal(registered.status, 201, `تسجيل التوكن: ${registered.status}`);
+  assert.equal(one(sql(`SELECT count(*) AS c FROM push_tokens WHERE token = '${token}' AND active = 1`)), 1, "التوكن نشط قبل الإرسال");
+
+  // محاكاة رد FCM الدائم من غير شبكة (إعداد اختباري — مرفوض في الإنتاج من الأصل).
+  sql(`INSERT INTO settings (key, value, value_type, section, label_ar)
+       VALUES ('notifications.fcm_test_mode', 'unregistered', 'text', 'notifications', 'وضع محاكاة FCM')
+       ON CONFLICT(key) DO UPDATE SET value = 'unregistered'`);
+  try {
+    const userId = rows(sql("SELECT id FROM users WHERE mobile = '01000000001'"))[0].id;
+    const noteId = `note-unreg-${RUN}`;
+    sql(`INSERT INTO notifications (id, user_id, kind, title_ar, body_ar, data_json, status, dedupe_key)
+         VALUES ('${noteId}', '${userId}', 'checkin_reminder', 'اختبار', 'اختبار', '{}', 'queued', 'dedupe-unreg-${RUN}')`);
+    await runJobs();
+
+    assert.equal(
+      one(sql(`SELECT count(*) AS c FROM push_tokens WHERE token = '${token}' AND active = 1`)),
+      0,
+      "التوكن لازم يتعطّل بعد رد FCM الدائم",
+    );
+
+    // إشعار تاني: مفيش محاولة على التوكن ده (الإرسال بيفشل من غير توكن نشط).
+    const second = `note-unreg2-${RUN}`;
+    sql(`INSERT INTO notifications (id, user_id, kind, title_ar, body_ar, data_json, status, dedupe_key)
+         VALUES ('${second}', '${userId}', 'checkin_reminder', 'اختبار', 'اختبار', '{}', 'queued', 'dedupe-unreg2-${RUN}')`);
+    await runJobs();
+    assert.equal(
+      rows(sql(`SELECT status FROM notifications WHERE id = '${second}'`))[0].status,
+      "failed",
+      "بعد تعطيل التوكن الإرسال بيفشل من غير ما يحاول عليه",
+    );
+  } finally {
+    sql("DELETE FROM settings WHERE key = 'notifications.fcm_test_mode'");
+    sql(`UPDATE push_tokens SET active = 0 WHERE token = '${token}'`);
+  }
+});

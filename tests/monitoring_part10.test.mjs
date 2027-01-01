@@ -205,7 +205,7 @@ const MIGRATE = process.env.MIGRATE_TOKEN ?? "local-dev-migrate-token";
 
 test("النسخ الاحتياطي: تصدير كامل، manifest بالبصمات، تحقق، وسجل التشغيلات", async () => {
   const headers = await ops();
-  const run = await post("/v1/admin/backup-run", {}, { "x-migrate-token": MIGRATE });
+  const run = await post("/v1/admin/backup-run?force=1", {}, { "x-migrate-token": MIGRATE });
   assert.equal(run.status, 200, `التصدير فشل: ${run.status} ${await run.clone().text()}`);
   const body = await run.json();
   assert.equal(body.status, "verified", `الحالة لازم verified: ${JSON.stringify(body)}`);
@@ -743,7 +743,7 @@ test("التحقق بيرفض manifest مش مطابق لمجموع الـchunks
     "x-barrier-count": "1",
     "x-barrier-go": "1",
   };
-  const pending = post("/v1/admin/backup-run", {}, headers);
+  const pending = post("/v1/admin/backup-run?force=1", {}, headers);
 
   let paused = 0;
   for (let attempt = 0; attempt < 100; attempt += 1) {
@@ -795,7 +795,7 @@ test("التحقق بيرفض manifest فيه مفتاح chunk مكرر", async 
     "x-barrier-count": "1",
     "x-barrier-go": "1",
   };
-  const pending = post("/v1/admin/backup-run", {}, headers);
+  const pending = post("/v1/admin/backup-run?force=1", {}, headers);
   let paused = 0;
   for (let attempt = 0; attempt < 100; attempt += 1) {
     paused = one(sql(`SELECT count(*) AS c FROM _test_barrier WHERE key = '${barrier}'`));

@@ -30,16 +30,15 @@ const post = (path, body, headers = {}) =>
     body: body === undefined ? undefined : JSON.stringify(body),
   });
 
-let opsCached = null;
+// مفيش كاش للتوكن: الجلسة النشطة واحدة لكل حساب، وأي اختبار تاني في نفس المرحلة بيدخل
+// بـops فيلغي التوكن ده. بنجيب توكن جديد قبل أي كتابة محتاجاه.
 async function opsToken() {
-  if (opsCached) return opsCached;
   await bootstrapAndRotate("01000000001");
   const res = await post("/v1/auth/login", {
     mobile: "01000000001", password: PASSWORD, device_fingerprint: `device-counter-${RUN}`,
   });
   assert.equal(res.status, 200, `دخول ops فشل: ${res.status}`);
-  opsCached = (await res.json()).token;
-  return opsCached;
+  return (await res.json()).token;
 }
 
 /** بيوقف نسخة احتياطية عند نقطة التحقق وبيرجّع مقبض التشغيل. */
@@ -110,9 +109,9 @@ const importPayload = (index, refs) => ({
 });
 
 test("بند ٦٦: استيراد موظفين أثناء تشغيل نسخة = النسخة done مش verified", async () => {
-  const token = await opsToken();
   const { pending, barrier, id } = await pausedBackup("cntimport");
-  const refs = await seedRefs(await opsToken());
+  const token = await opsToken();
+  const refs = await seedRefs(token);
   const payload = importPayload(1, refs);
   const res = await post("/v1/employees/import", payload, { authorization: `Bearer ${token}` });
   const resBody = await res.clone().text();
@@ -130,10 +129,10 @@ test("بند ٦٦: استيراد موظفين أثناء تشغيل نسخة = 
 });
 
 test("بند ٦٦: كتابة سجل الأخطاء (٥٠٠) أثناء تشغيل نسخة = النسخة done مش verified", async () => {
-  const token = await opsToken();
   const before = one(sql("SELECT count(*) AS c FROM error_log"));
   const { pending, barrier, id } = await pausedBackup("cntlog");
-  const refs = await seedRefs(await opsToken());
+  const token = await opsToken();
+  const refs = await seedRefs(token);
   const payload = importPayload(2, refs);
   const res = await post("/v1/employees/import", payload, {
     authorization: `Bearer ${token}`,

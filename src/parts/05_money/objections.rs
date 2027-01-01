@@ -287,7 +287,7 @@ pub async fn decide(mut req: Request, env: &Env, id: &str) -> Result<Response, A
         }
         statements.push((sql, values));
         statements.push((
-            "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+            "INSERT INTO guard_abort (marker) SELECT 'state_changed' WHERE changes() = 0",
             Vec::new(),
         ));
     }
@@ -332,7 +332,7 @@ pub async fn decide(mut req: Request, env: &Env, id: &str) -> Result<Response, A
             ],
         ));
         statements.push((
-            "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+            "INSERT INTO guard_abort (marker) SELECT 'state_changed' WHERE changes() = 0",
             Vec::new(),
         ));
         // سطر تدقيق للإلغاء نفسه: مين، إمتى (وقت الصف)، السبب، والقيمة قبل وبعد.
@@ -376,7 +376,7 @@ pub async fn decide(mut req: Request, env: &Env, id: &str) -> Result<Response, A
         ],
     ));
     statements.push((
-        "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+        "INSERT INTO guard_abort (marker) SELECT 'state_changed' WHERE changes() = 0",
         Vec::new(),
     ));
     statements.push(step_statement("objection", id, "decided", decision, Some(&actor), reason)?);

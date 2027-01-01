@@ -173,7 +173,7 @@ pub async fn create(mut req: Request, env: &Env) -> Result<Response, ApiError> {
     )];
     // حارس مباشرة بعد الإدخال الشرطي: صفر صفوف = الحد اليومي اتعدى، والمعاملة كلها ترجع.
     statements.push((
-        "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+        "INSERT INTO guard_abort (marker) SELECT 'state_changed' WHERE changes() = 0",
         Vec::new(),
     ));
     statements.push(step_statement("expense", &id, "requested", "open", Some(&actor), None)?);
@@ -286,7 +286,7 @@ pub async fn edit(mut req: Request, env: &Env, id: &str) -> Result<Response, Api
             },
         ),
         (
-            "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+            "INSERT INTO guard_abort (marker) SELECT 'state_changed' WHERE changes() = 0",
             Vec::new(),
         ),
         audit(
@@ -350,7 +350,7 @@ pub async fn approve(req: Request, env: &Env, id: &str) -> Result<Response, ApiE
                 vec![text(&actor.id), text(id)],
             ),
             (
-                "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+                "INSERT INTO guard_abort (marker) SELECT 'state_changed' WHERE changes() = 0",
                 Vec::new(),
             ),
             step_statement("expense", id, "first_approved", "approved", Some(&actor), None)?,
@@ -437,7 +437,7 @@ pub async fn approve(req: Request, env: &Env, id: &str) -> Result<Response, ApiE
             },
         ),
         (
-            "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+            "INSERT INTO guard_abort (marker) SELECT 'state_changed' WHERE changes() = 0",
             Vec::new(),
         ),
         step_statement("expense", id, "approved", "approved", Some(&actor), None)?,
@@ -532,7 +532,7 @@ pub async fn reject(mut req: Request, env: &Env, id: &str) -> Result<Response, A
             vec![text(&reason), text(id)],
         ),
         (
-            "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+            "INSERT INTO guard_abort (marker) SELECT 'state_changed' WHERE changes() = 0",
             Vec::new(),
         ),
         step_statement("expense", id, "rejected", "rejected", Some(&actor), Some(&reason))?,
@@ -589,7 +589,7 @@ pub async fn cancel(mut req: Request, env: &Env, id: &str) -> Result<Response, A
             vec![text(&actor.id), text(&reason), text(id)],
         ));
         statements.push((
-            "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+            "INSERT INTO guard_abort (marker) SELECT 'state_changed' WHERE changes() = 0",
             Vec::new(),
         ));
         statements.push(step_statement("expense", id, "cancelled", "cancelled", Some(&actor), Some(&reason))?);
@@ -627,7 +627,7 @@ pub async fn cancel(mut req: Request, env: &Env, id: &str) -> Result<Response, A
             ],
         ));
         statements.push((
-            "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+            "INSERT INTO guard_abort (marker) SELECT 'state_changed' WHERE changes() = 0",
             Vec::new(),
         ));
         statements.push(audit(&actor, "expense.cancelled", "expense", id, "pending", "cancelled"));

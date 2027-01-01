@@ -212,7 +212,7 @@ async fn apply_request(
             // صفر صفوف (الموقع مقفول أو مفيش تغيير) = المعاملة كلها ترجع ٤٠٩.
             let _ = expected_site;
             statements.push((
-                "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+                "INSERT INTO guard_abort (marker) SELECT 'state_changed' WHERE changes() = 0",
                 Vec::new(),
             ));
         }
@@ -231,7 +231,7 @@ async fn apply_request(
                 ],
             ));
             statements.push((
-                "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+                "INSERT INTO guard_abort (marker) SELECT 'state_changed' WHERE changes() = 0",
                 Vec::new(),
             ));
         }
@@ -278,7 +278,7 @@ async fn apply_request(
                 ));
                 // حارس بعد إقفال الطلب مباشرة: صفر صفوف = الطلب اتغيّر أو اتحسم — المعاملة ترجع.
                 statements.push((
-                    "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+                    "INSERT INTO guard_abort (marker) SELECT 'state_changed' WHERE changes() = 0",
                     Vec::new(),
                 ));
                 // ٢) يوم الراحة بيتعمل من صف الطلب نفسه — فلو التاريخ اتغيّر مفيش صف.
@@ -301,7 +301,7 @@ async fn apply_request(
             // ٣) في الرفض كمان: حارس بعد التحديث مباشرة.
             if action == "reject" {
                 statements.push((
-                    "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+                    "INSERT INTO guard_abort (marker) SELECT 'state_changed' WHERE changes() = 0",
                     Vec::new(),
                 ));
             }
@@ -415,7 +415,7 @@ async fn decide(
     ));
     // حارس مباشرة بعد تحديث حالة الطلب: صفر صفوف = حد سبقنا، والمعاملة كلها ترجع.
     statements.push((
-        "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+        "INSERT INTO guard_abort (marker) SELECT 'state_changed' WHERE changes() = 0",
         Vec::new(),
     ));
     statements.push((

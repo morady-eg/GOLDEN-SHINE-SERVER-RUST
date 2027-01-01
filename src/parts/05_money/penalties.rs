@@ -359,7 +359,7 @@ pub async fn sign(mut req: Request, env: &Env) -> Result<Response, ApiError> {
         },
     )];
     statements.push((
-        "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+        "INSERT INTO guard_abort (marker) SELECT 'state_changed' WHERE changes() = 0",
         Vec::new(),
     ));
     statements.push(step_statement("penalty", &id, "requested", "open", Some(&actor), None)?);
@@ -464,7 +464,7 @@ pub async fn approve(req: Request, env: &Env, id: &str) -> Result<Response, ApiE
             },
         ),
         (
-            "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+            "INSERT INTO guard_abort (marker) SELECT 'state_changed' WHERE changes() = 0",
             Vec::new(),
         ),
         step_statement("penalty", id, "approved", "approved", Some(&actor), None)?,
@@ -577,7 +577,7 @@ pub async fn cancel(mut req: Request, env: &Env, id: &str) -> Result<Response, A
             vec![text(&actor.id), text(&reason), text(id)],
         ),
         (
-            "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+            "INSERT INTO guard_abort (marker) SELECT 'state_changed' WHERE changes() = 0",
             Vec::new(),
         ),
         notify_roles(
@@ -695,7 +695,7 @@ pub async fn decide_cancel_request(mut req: Request, env: &Env, id: &str) -> Res
                 vec![text(&actor.id), text(&reason), text(id)],
             ),
             (
-                "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+                "INSERT INTO guard_abort (marker) SELECT 'state_changed' WHERE changes() = 0",
                 Vec::new(),
             ),
             step_statement("penalty", id, "cancelled", "cancelled", Some(&actor), Some(&reason))?,
@@ -730,7 +730,7 @@ pub async fn decide_cancel_request(mut req: Request, env: &Env, id: &str) -> Res
                 vec![text(id), text(&reason)],
             ),
             (
-                "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+                "INSERT INTO guard_abort (marker) SELECT 'state_changed' WHERE changes() = 0",
                 Vec::new(),
             ),
             audit(

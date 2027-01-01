@@ -748,8 +748,8 @@ pub async fn patch_employee(mut req: Request, env: &Env, id: &str) -> Result<Res
     statements.insert(
         1,
         (
-            "INSERT INTO audit_log (actor_user_id)
-             SELECT NULL WHERE NOT EXISTS (
+            "INSERT INTO guard_abort (marker)
+             SELECT 'state_changed' WHERE NOT EXISTS (
                SELECT 1 FROM employees WHERE id = ?1
                  AND EXISTS (SELECT 1 FROM shifts WHERE id = ?2 AND active = 1)
                  AND (?3 IS NULL OR EXISTS (SELECT 1 FROM sites WHERE id = ?3 AND status = 'active'))
@@ -1629,8 +1629,8 @@ pub async fn import_employees(mut req: Request, env: &Env, cfg: &Config) -> Resu
             ));
             // حارس: لو أي صف ما اتكتبش، المعاملة كلها بترجع (عمود NOT NULL في audit_log).
             statements.push((
-                "INSERT INTO audit_log (actor_user_id)
-                 SELECT NULL WHERE NOT EXISTS (SELECT 1 FROM employees WHERE id = ?1)",
+                "INSERT INTO guard_abort (marker)
+                 SELECT 'state_changed' WHERE NOT EXISTS (SELECT 1 FROM employees WHERE id = ?1)",
                 vec![wasm_bindgen::JsValue::from_str(&employee_id)],
             ));
         }
@@ -1673,11 +1673,9 @@ pub async fn import_employees(mut req: Request, env: &Env, cfg: &Config) -> Resu
                     || text.contains("UNIQUE constraint failed: employees.code");
                 if !code_conflict {
                     worker::console_error!("import failed: {text}");
-                    // حارس الصفوف بيرمي صف تدقيق بلا action عمدًا. لو العطل ده محقون
-                    // من الاختبار (x-fault: audit) فالمتوقع ٥٠٠ زي ما هو؛ لو مش محقون
-                    // فالسبب الحقيقي إن وردية/موقع اتغيّروا — والرد ٤٠٩ بسبب واضح.
-                    let injected_audit_fault = crate::parts::security::routes::fault(&req, cfg, "audit")?;
-                    if !injected_audit_fault && text.contains("NOT NULL constraint failed: audit_log.action") {
+                    // حارس الصفوف (0078) بيرمي `guard_abort`: السبب الحقيقي إن وردية/موقع
+                    // اتغيّروا أثناء الاستيراد — ٤٠٩ برسالة واضحة بدل ٥٠٠.
+                    if text.contains("guard_abort") {
                         return Err(ApiError::Conflict(
                             "وردية أو موقع اتغيّر أثناء الاستيراد — أعد المحاولة",
                         ));

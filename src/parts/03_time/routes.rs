@@ -651,8 +651,8 @@ pub async fn close_site(mut req: Request, env: &Env, cfg: &Config, id: &str) -> 
             ),
             // حارس: الانتقال ما حصلش في الطلب ده → المعاملة كلها ترجع.
             (
-                "INSERT INTO audit_log (actor_user_id)
-                 SELECT NULL WHERE NOT EXISTS (SELECT 1 FROM sites WHERE id = ?1 AND close_op_id = ?2)",
+                "INSERT INTO guard_abort (marker)
+                 SELECT 'state_changed' WHERE NOT EXISTS (SELECT 1 FROM sites WHERE id = ?1 AND close_op_id = ?2)",
                 vec![
                     wasm_bindgen::JsValue::from_str(id),
                     wasm_bindgen::JsValue::from_str(&op_id),
@@ -1142,8 +1142,8 @@ pub async fn update_shift(mut req: Request, env: &Env, id: &str) -> Result<Respo
             ),
             // حارس: طلبنا القفل (active = 0) وفيه موظفين نشطين → المعاملة كلها ترجع.
             (
-                "INSERT INTO audit_log (actor_user_id)
-                 SELECT NULL WHERE ?1 = 0
+                "INSERT INTO guard_abort (marker)
+                 SELECT 'state_changed' WHERE ?1 = 0
                    AND EXISTS (SELECT 1 FROM employees WHERE shift_id = ?2 AND status = 'active')",
                 vec![
                     wasm_bindgen::JsValue::from_f64(active as f64),

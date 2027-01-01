@@ -434,7 +434,7 @@ pub async fn approve_month(mut req: Request, env: &Env, month: &str) -> Result<R
             ),
             // حارس: صفر صفوف في الـUPDATE = طلب تاني اعتمد قبله — المعاملة ترجع (٤٠٩).
             (
-                "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+                "INSERT INTO guard_abort (marker) SELECT 'state_changed' WHERE changes() = 0",
                 Vec::new(),
             ),
             (

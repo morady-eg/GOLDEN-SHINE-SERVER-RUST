@@ -863,7 +863,7 @@ pub async fn apply_review(
             // حارس مباشرة بعد تحديث البصمة: `changes()` = عدد الصفوف اللي الجملة اللي قبله
             // عدّلتها. صفر صفوف (قرار تاني، ولو من نفس المستخدم) = المعاملة كلها ترجع.
             statements.push((
-                "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+                "INSERT INTO guard_abort (marker) SELECT 'state_changed' WHERE changes() = 0",
                 Vec::new(),
             ));
             statements.push(audit(actor, "attendance.rejected", &row.id, "pending".into(), "absent".into()));
@@ -946,7 +946,7 @@ pub async fn apply_review(
             // حارس مباشرة بعد تحديث البصمة: `changes()` = عدد الصفوف اللي الجملة اللي قبله
             // عدّلتها. صفر صفوف (قرار تاني، ولو من نفس المستخدم) = المعاملة كلها ترجع.
             statements.push((
-                "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+                "INSERT INTO guard_abort (marker) SELECT 'state_changed' WHERE changes() = 0",
                 Vec::new(),
             ));
             statements.push(audit(actor, "attendance.edited", &row.id, row.check_in_at.clone(), check_in));
@@ -991,7 +991,7 @@ pub async fn apply_review(
             // حارس مباشرة بعد تحديث البصمة: `changes()` = عدد الصفوف اللي الجملة اللي قبله
             // عدّلتها. صفر صفوف (قرار تاني، ولو من نفس المستخدم) = المعاملة كلها ترجع.
             statements.push((
-                "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+                "INSERT INTO guard_abort (marker) SELECT 'state_changed' WHERE changes() = 0",
                 Vec::new(),
             ));
             statements.push(audit(actor, "attendance.approved", &row.id, "pending".into(), "approved".into()));

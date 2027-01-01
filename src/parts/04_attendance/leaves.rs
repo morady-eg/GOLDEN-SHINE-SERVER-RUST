@@ -674,7 +674,7 @@ pub async fn cancel_rest_day(mut req: Request, env: &Env, id: &str) -> Result<Re
             ),
             // حارس الصفوف: لو مفيش صف اتغيّر (سباق مع القفل)، الجملة دي بتكسر المعاملة.
             (
-                "INSERT INTO audit_log (actor_user_id) SELECT NULL WHERE changes() = 0",
+                "INSERT INTO guard_abort (marker) SELECT 'state_changed' WHERE changes() = 0",
                 Vec::new(),
             ),
             audit(&actor, "rest_day.cancelled", "rest_day", id, "approved".into(), reason),

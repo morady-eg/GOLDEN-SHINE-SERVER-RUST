@@ -59,7 +59,9 @@ function hhmmOffset(minutes) {
   return hhmm(new Date(cairoNow().getTime() + minutes * 60 * 1000));
 }
 const isoUtc = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
-const today = () => cairoNow().toISOString().slice(0, 10);
+// يوم بداية الوردية (الوردية بتبدأ قبل ٢٠ دقيقة): البصمة بتتحسب على اليوم ده، ولو الوردية
+// بدأت قبل نص الليل يبقى اليوم اللي فات — الاختبارات حتمية في أي ساعة.
+const today = () => new Date(cairoNow().getTime() - 20 * 60 * 1000).toISOString().slice(0, 10);
 
 let caseSeq = 0;
 

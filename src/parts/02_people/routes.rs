@@ -1673,6 +1673,12 @@ pub async fn import_employees(mut req: Request, env: &Env, cfg: &Config) -> Resu
                     || text.contains("UNIQUE constraint failed: employees.code");
                 if !code_conflict {
                     worker::console_error!("import failed: {text}");
+                    // حارس الصفوف بيرمي صف تدقيق بلا action عمدًا؛ الرد يقول السبب (٤٠٩).
+                    if text.contains("NOT NULL constraint failed: audit_log.action") {
+                        return Err(ApiError::Conflict(
+                            "وردية أو موقع اتغيّر أثناء الاستيراد — أعد المحاولة",
+                        ));
+                    }
                     // حارس الصفوف: موقع/وردية اتقفلوا (قبل الطلب أو في نفس اللحظة) → ٤٢٢ مش ٥٠٠.
                     // بنفحص **كل** الصفوف، مش أول كام صف.
                     let mut site_set: HashSet<String> = HashSet::new();

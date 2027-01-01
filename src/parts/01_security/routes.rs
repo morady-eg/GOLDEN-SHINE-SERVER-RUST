@@ -349,6 +349,12 @@ pub(crate) async fn run_batch_n(
         if text.contains("month_closed") {
             return ApiError::Conflict("الشهر ده مقفول — مينفعش تتسجل فيه حركة");
         }
+        // حارس «حالة اتغيّرت في نفس اللحظة»: بعض المسارات بترمي عمدًا صف تدقيق بلا `action`
+        // عشان تفشّل المعاملة (النمط ده قائم في 02_people). الفشل مقصود، بس الرد لازم
+        // يقول السبب (٤٠٩) مش ٥٠٠ «transaction failed».
+        if text.contains("NOT NULL constraint failed: audit_log.action") {
+            return ApiError::Conflict("الحالة اتغيّرت في نفس اللحظة (موظف/وردية/موقع) — أعد المحاولة");
+        }
         // بند ٣٨: تصادم قيد فريد (زي موظف واحد = حساب واحد) سباق حقيقي مش خطأ سيرفر.
         if text.contains("UNIQUE constraint failed") {
             return ApiError::Conflict("القيمة مكررة — في سجل تاني بنفس البيانات");
@@ -1447,7 +1453,9 @@ pub async fn create_user(mut req: Request, env: &Env, cfg: &Config) -> Result<Re
         }],
     )
     .await
-    .map_err(|_| ApiError::Internal("failed to create user"))?;
+    // بنمرّر خطأ الـbatch زي ما هو: تصادم القيد بقى ٤٠٩ في `run_batch_n`، و`map_err`
+    // هنا كان بيحوّله ٥٠٠ ويلغي التمييز بين سباق حقيقي وخطأ سيرفر.
+    ?;
     http::json(&CreatedView { user_id }, 201)
 }
 

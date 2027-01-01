@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 
 const BASE = process.env.BASE_URL ?? "http://127.0.0.1:8787";
 const PASSWORD = "Staging-Pass-1";
+const RUN = String(10 + Math.floor(Math.random() * 90));
 const JOB = "11111111-1111-4111-8111-111111111111";
 const SHIFT = "33333333-3333-4333-8333-333333333333";
 const SITE_A = "22222222-2222-4222-8222-222222222222";

@@ -327,3 +327,66 @@ test("مراجعة P1-٧: بصمة بموقع وهمي (mock) بتروح مرا�
   assert.ok(Math.abs(Number(detail.lat) - worker.lat) < 0.0001, `الإحداثيات في التدقيق: ${row.new_value}`);
   assert.equal(Number(detail.accuracy_m), 12, `الدقة في التدقيق: ${row.new_value}`);
 });
+
+test("بند ٤٥: تعديل الوردية والسماح والمعدل بعد البصمة ما بيغيّرش حسابها", async () => {
+  // وردية بدأت قبل ٢٠ دقيقة: البصمة دلوقتي متأخرة ~٢٠ دقيقة.
+  const worker = await makeWorker(`${RUN}36`);
+  const emp = { authorization: `Bearer ${worker.token}` };
+  const headers = await ops();
+
+  // بصمة في موقع تاني = مراجعة، فالصف بيتسجل بقيمه وقت البصمة ومستني قرار.
+  const created = await (await post("/v1/attendance/check-in", {
+    lat: worker.otherLat, lng: worker.otherLng, accuracy_m: 15, captured_at: isoUtc(),
+  }, emp)).json();
+  assert.equal(created.needs_review, true, `لازم مراجعة: ${JSON.stringify(created)}`);
+
+  const snapshot = (statement) => {
+    const parsed = JSON.parse(sql(statement));
+    const block = Array.isArray(parsed) ? parsed[0] : parsed;
+    return block.results[0];
+  };
+  const before = snapshot(
+    `SELECT late_minutes, late_deduction_piasters, rules_snapshot FROM attendance WHERE id = '${created.id}'`,
+  );
+  assert.ok(before.rules_snapshot, `لقطة القواعد لازم تتسجل مع البصمة: ${JSON.stringify(before)}`);
+  const snapshotRules = JSON.parse(before.rules_snapshot);
+  assert.equal(typeof snapshotRules.shift_start, "string", `بداية الوردية في اللقطة: ${before.rules_snapshot}`);
+
+  // بنحفظ القواعد الأصلية ونرجّعها في الآخر — الاختبار ده ما يغيّرش بيئة غيره.
+  const rulesBefore = JSON.parse(
+    sql("SELECT site_id, grace_minutes, late_minute_rate_piasters, late_deduction_enabled FROM attendance_rules"),
+  ).flatMap((block) => block.results);
+  const restore = () => {
+    sql(`UPDATE shifts SET start_time = '${worker.start}' WHERE id = '${worker.shift.id}'`);
+    for (const row of rulesBefore) {
+      const where = row.site_id === null ? "site_id IS NULL" : `site_id = '${row.site_id}'`;
+      sql(`UPDATE attendance_rules SET grace_minutes = ${Number(row.grace_minutes)},
+           late_minute_rate_piasters = ${Number(row.late_minute_rate_piasters)},
+           late_deduction_enabled = ${Number(row.late_deduction_enabled)} WHERE ${where}`);
+    }
+  };
+
+  // بعد البصمة: الوردية تبدأ في وقت تاني، والسماح يتصفّر، ومعدل الخصم يتغيّر.
+  sql(`UPDATE shifts SET start_time = '23:30' WHERE id = '${worker.shift.id}'`);
+  sql("UPDATE attendance_rules SET grace_minutes = 0");
+  sql("UPDATE attendance_rules SET late_minute_rate_piasters = 999, late_deduction_enabled = 1");
+
+  const approved = await post(`/v1/attendance/${created.id}/review/approve`, {}, headers);
+  assert.equal(approved.status, 200, `الاعتماد فشل: ${approved.status} ${await approved.clone().text()}`);
+
+  const after = snapshot(
+    `SELECT late_minutes, late_deduction_piasters FROM attendance WHERE id = '${created.id}'`,
+  );
+  assert.equal(
+    Number(after.late_minutes),
+    Number(before.late_minutes),
+    `دقايق التأخير لازم تفضل زي وقت البصمة: قبل ${before.late_minutes} بعد ${after.late_minutes}`,
+  );
+  assert.equal(
+    Number(after.late_deduction_piasters),
+    Number(before.late_deduction_piasters),
+    `خصم التأخير لازم يفضل زي وقت البصمة: قبل ${before.late_deduction_piasters} بعد ${after.late_deduction_piasters}`,
+  );
+
+  restore();
+});

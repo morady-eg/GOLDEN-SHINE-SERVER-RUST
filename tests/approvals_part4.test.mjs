@@ -290,3 +290,16 @@ test("بند ٣٨: موظف واحد = حساب واحد، والربط بموظ
     { mobile: `010000841${RUN}`.slice(0, 15), role_code: "gs", password: PASSWORD }, headers);
   assert.equal(admin.status, 201, `حساب من غير موظف لازم ينجح: ${admin.status} ${await admin.clone().text()}`);
 });
+
+test("بند ٣٨: حسابان متزامنان لنفس الموظف ⇒ واحد ٢٠١ والتاني ٤٠٩ (مش ٥٠٠)", async () => {
+  const headers = await ops();
+  const employee = await makeEmployee(headers, `${RUN}39`);
+  const base = { role_code: "employee", password: PASSWORD, employee_id: employee.id };
+  const attempt = (suffix) => post("/v1/users", { ...base, mobile: `01${Date.now() % 100000}${suffix}`.slice(0, 11) }, headers);
+  const results = await Promise.all([attempt("11"), attempt("12")]);
+  const statuses = results.map((response) => response.status).sort();
+  assert.deepEqual(statuses, [201, 409], `واحد بس ينجح والتاني ٤٠٩: ${statuses}`);
+  const rejected = results.find((response) => response.status === 409);
+  const body = await rejected.json();
+  assert.equal(body.error.code, "conflict", `كود الرفض: ${JSON.stringify(body)}`);
+});

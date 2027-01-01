@@ -133,3 +133,33 @@ test("بند ٥٦: وظيفة المشرف لما تبقى مش بتسمح با�
     sql(`UPDATE job_title_flags SET can_supervise = ${original} WHERE job_id = 'job-gs'`);
   }
 });
+
+test("بند ٥٦: مشرف GS موقوف ما يقدرش يقرا ملف موظف من موظفينه", async () => {
+  const { gs, employee, site } = await makeSupervisor(`${RUN}63`);
+  const headers = await ops();
+  // موظف تاني تحت إشرافه.
+  const shift = await (await post("/v1/shifts", {
+    name_ar: `وردية مرؤوس ${RUN}-${Date.now()}`, start_time: "09:00", duration_min: 480,
+  }, headers)).json();
+  const subordinate = await (await post("/v1/employees", {
+    name_ar: `مرؤوس ${RUN}`,
+    mobile: uniqueMobile(),
+    national_id: `29${TOKEN}${String(seq).padStart(8, "0")}`,
+    job_id: "job-gs",
+    shift_id: shift.id,
+    site_id: site.id,
+    hired_at: "2026-12-01",
+    supervisor_id: employee.id,
+  }, headers)).json();
+  assert.ok(subordinate.id, `المرؤوس ما اتخلقش: ${JSON.stringify(subordinate)}`);
+
+  const before = await get(`/v1/employees/${subordinate.id}`, gs);
+  assert.equal(before.status, 200, `المشرف النشط يقرا ملف مرؤوسه: ${before.status} ${await before.clone().text()}`);
+
+  const suspended = await post(`/v1/employees/${employee.id}/status`,
+    { status: "suspended", reason: "اختبار قراءة الملفات", op_id: `op-sup-read-${RUN}` }, headers);
+  assert.equal(suspended.status, 200, `التعليق: ${suspended.status}`);
+
+  const after = await get(`/v1/employees/${subordinate.id}`, gs);
+  assert.equal(after.status, 403, `المشرف الموقوف ما يقراش ملفات موظفينه: ${after.status} ${await after.clone().text()}`);
+});

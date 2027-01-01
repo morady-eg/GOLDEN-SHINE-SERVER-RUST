@@ -454,6 +454,8 @@ test("بند ٤٥: تعديل وقت البصمة بعد تغيير الوردي
     );
     // بند ٤٥ (حكم المراجع): لو المراجع بعت **نفس** وردية البصمة الأصلية مع تعديل الوقت،
     // ده مش «تغيير وردية» — الحساب يفضل من اللقطة.
+    // التعديل التاني محتاج الصف يرجع «معلّق» الأول، لأن التعديل مسموح مرة واحدة.
+    sql(`UPDATE attendance SET review_status = 'pending' WHERE id = '${created.id}'`);
     const sameShift = await post(`/v1/attendance/${created.id}/review/edit`,
       { check_in_at: newCheckIn, shift_id: worker.shift.id, reason: "نفس الوردية مع تعديل الوقت" }, headers);
     assert.equal(sameShift.status, 200,

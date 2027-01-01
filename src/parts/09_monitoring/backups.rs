@@ -992,7 +992,7 @@ async fn finish_with_counter(
     .run()
     .await
     .map_err(|_| ApiError::Internal("failed to finish backup"))?;
-    Ok(bound(
+    let status = bound(
         database,
         "SELECT status FROM backup_runs WHERE id = ?1",
         &[wasm_bindgen::JsValue::from_str(id)],
@@ -1001,7 +1001,14 @@ async fn finish_with_counter(
     .await
     .map_err(|_| ApiError::Internal("failed to read backup status"))?
     .map(|row| row.status)
-    .unwrap_or_else(|| "done".to_string()))
+    .unwrap_or_else(|| "done".to_string());
+    // الحجز اتسحب في النص (تشغيل تاني خده): مفيش كتابة، والتشغيل ده ما ينفعش ينجح.
+    if status == "failed" {
+        return Err(ApiError::Conflict(
+            "التشغيل فقد حجزه قبل ما يخلص — ما ينفعش يغيّر حالة النسخة",
+        ));
+    }
+    Ok(status)
 }
 
 async fn finish(
@@ -1270,8 +1277,11 @@ pub async fn run(
         "done".to_string()
     };
 
+    // `verified` في الرد بييجي من **نتيجة القاعدة**: ممكن تتحول لـ`done` لو نسخة تانية
+    // بدأت جوه النافذة أو عدّاد الكتابة اتحرك، حتى لو الفحص المحلي عدّى.
+    let verified = final_status == "verified";
     Ok(Outcome {
-        status: if final_status == "verified" { "verified" } else { "done" },
+        status: if verified { "verified" } else { "done" },
         day,
         tables: stats.len() as i64,
         rows: total_rows,

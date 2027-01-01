@@ -19,7 +19,10 @@ pub fn method_name(method: &Method) -> &'static str {
     }
 }
 
-async fn hash_bench(req: &Request, env: &Env, cfg: &Config) -> Result<Response, ApiError> {
+/// حارس توكن مسارات الإدارة: نفس `x-migrate-token` بتاع الترحيل.
+/// مسار إداري من غير الحارس ده = ثغرة إنكار خدمة (كل طلب بيشغّل عمليات PBKDF2 على Worker
+/// على الخطة المجانية)، وده اللي كان حاصل في `hash-selftest`.
+fn require_admin_token(req: &Request, cfg: &Config) -> Result<(), ApiError> {
     let expected = cfg
         .migrate_token
         .as_deref()
@@ -32,12 +35,19 @@ async fn hash_bench(req: &Request, env: &Env, cfg: &Config) -> Result<Response, 
     if !crate::secure::ct_eq(&provided, expected) {
         return Err(ApiError::Forbidden("bad admin token"));
     }
+    Ok(())
+}
+
+async fn hash_bench(req: &Request, env: &Env, cfg: &Config) -> Result<Response, ApiError> {
+    require_admin_token(req, cfg)?;
     let _ = env;
     let measurements = crate::parts::security::hash::run_all();
     crate::http::json(&measurements, 200)
 }
 
 async fn hash_selftest(req: &Request, env: &Env, cfg: &Config) -> Result<Response, ApiError> {
+    // نفس حارس `hash-bench`: من غير توكن الإدارة مفيش أي هاش بيتعمل.
+    require_admin_token(req, cfg)?;
     let pepper = match env.secret("PASSWORD_PEPPER") {
         Ok(secret) => secret.to_string(),
         Err(_) => {

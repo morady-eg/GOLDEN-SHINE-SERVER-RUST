@@ -277,6 +277,25 @@ test("التشفير: دورة كاملة ناجحة، القيمة مش ظاه�
   assert.equal(forbidden.status, 403);
 });
 
+test("hash-selftest محمي بتوكن الإدارة: من غير توكن أو بتوكن غلط ⇒ ٤٠٣ ومفيش هاش", async () => {
+  // مسار إداري بيشغّل ~٧ عمليات PBKDF2 لكل طلب. من غير حارس توكن أي حد يعرف الرابط
+  // يقدر يحرق CPU الـWorker على الخطة المجانية ويمنع الموظفين من الدخول.
+  const noToken = await post("/v1/admin/hash-selftest", {});
+  assert.equal(noToken.status, 403, `من غير توكن = ٤٠٣: ${noToken.status}`);
+
+  const wrongToken = await post("/v1/admin/hash-selftest", {}, { "x-migrate-token": "wrong-token-0001" });
+  assert.equal(wrongToken.status, 403, `توكن غلط = ٤٠٣: ${wrongToken.status}`);
+
+  // ومفيش أي رد قياس اتسرّب في الحالتين.
+  const body = await noToken.text();
+  assert.equal(body.includes("timings"), false, `رد من غير توكن ممنوع يحتوي قياسات: ${body.slice(0, 120)}`);
+
+  const allowed = await post("/v1/admin/hash-selftest", {}, { "x-migrate-token": MIGRATE });
+  assert.equal(allowed.status, 200, `توكن صح = ٢٠٠: ${allowed.status}`);
+  const report = await allowed.json();
+  assert.ok(report.checks && report.checks.length > 0, `رد القياس فيه فحوص: ${JSON.stringify(report).slice(0, 200)}`);
+});
+
 test("كود إعادة التعيين بيوصل للموظف كإشعار جوه التطبيق", async () => {
   const token = await opsToken();
   await makeUser(token, "01000000108");

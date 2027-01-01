@@ -111,7 +111,7 @@ const importPayload = (index, refs) => ({
 test("بند ٦٦: استيراد موظفين أثناء تشغيل نسخة = النسخة done مش verified", async () => {
   const { pending, barrier, id } = await pausedBackup("cntimport");
   const token = await opsToken();
-  const refs = await seedRefs(token);
+  const refs = await seedRefs({ authorization: `Bearer ${token}` });
   const payload = importPayload(1, refs);
   const res = await post("/v1/employees/import", payload, { authorization: `Bearer ${token}` });
   const resBody = await res.clone().text();
@@ -132,7 +132,7 @@ test("بند ٦٦: كتابة سجل الأخطاء (٥٠٠) أثناء تشغي
   const before = one(sql("SELECT count(*) AS c FROM error_log"));
   const { pending, barrier, id } = await pausedBackup("cntlog");
   const token = await opsToken();
-  const refs = await seedRefs(token);
+  const refs = await seedRefs({ authorization: `Bearer ${token}` });
   const payload = importPayload(2, refs);
   const res = await post("/v1/employees/import", payload, {
     authorization: `Bearer ${token}`,

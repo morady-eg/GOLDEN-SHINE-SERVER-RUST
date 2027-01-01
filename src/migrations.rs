@@ -81,4 +81,5 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: "0073_write_counter", sql: include_str!("../migrations/0073_write_counter.sql") },
     Migration { version: "0074_users_employee_unique", sql: include_str!("../migrations/0074_users_employee_unique.sql") },
     Migration { version: "0075_month_write_guard", sql: include_str!("../migrations/0075_month_write_guard.sql") },
+    Migration { version: "0076_attendance_rules_snapshot", sql: include_str!("../migrations/0076_attendance_rules_snapshot.sql") },
 ];

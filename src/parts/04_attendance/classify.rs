@@ -12,7 +12,7 @@
 //! - «لم يسجل بعد» → «غياب» لما نافذة الوردية تقفل.
 //! - بصمة في يوم راحة معتمد = حضور مدفوع + راحة حضرها + رصيد بديل.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use worker::*;
 
 use crate::error::ApiError;
@@ -450,13 +450,32 @@ pub async fn check_in(mut req: Request, env: &Env) -> Result<Response, ApiError>
         late_minutes,
     )
     .await?;
+    // بند ٤٥: لقطة القواعد والوردية **وقت البصمة**. كل قرار مراجعة بعد كده بيحسب منها،
+    // فالتعديل في الوردية أو السماح أو المعدل أو الأساسي ما بيغيّرش بصمة قديمة.
+    let (snapshot_start, snapshot_duration) = match choice.shift_id.as_deref() {
+        Some(shift_id) => match shift_row(&db, shift_id).await? {
+            Some(shift) => (Some(shift.start_time), shift.duration_min),
+            None => (None, 0),
+        },
+        None => (None, 0),
+    };
+    let snapshot_basic = crate::parts::money::cap::basic_salary(&db, &employee_id, &choice.work_date)
+        .await?
+        .unwrap_or(0);
+    let rules_snapshot = serde_json::to_string(&RulesSnapshot {
+        rules: rules.clone(),
+        shift_start: snapshot_start,
+        shift_duration_min: snapshot_duration,
+        basic_salary: snapshot_basic,
+    })
+    .unwrap_or_default();
     let id = crate::parts::security::session::uuid_like()?;
     let mut statements: Vec<(&str, Vec<wasm_bindgen::JsValue>)> = vec![(
         "INSERT INTO attendance (id, employee_id, site_id, shift_id, work_date, check_in_at, captured_at,
                                  lat, lng, accuracy_m, distance_m, status, late_minutes,
                                  counts_as_paid_day, review_status, review_reason, client_uuid, source,
-                                 late_deduction_piasters)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+                                 late_deduction_piasters, rules_snapshot)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
         vec![
             wasm_bindgen::JsValue::from_str(&id),
             wasm_bindgen::JsValue::from_str(&employee_id),
@@ -483,6 +502,7 @@ pub async fn check_in(mut req: Request, env: &Env) -> Result<Response, ApiError>
             },
             wasm_bindgen::JsValue::from_str(if body.offline { "offline" } else { "gps" }),
             wasm_bindgen::JsValue::from_f64(late_deduction as f64),
+            wasm_bindgen::JsValue::from_str(&rules_snapshot),
         ],
     )];
 
@@ -570,6 +590,8 @@ pub struct AttendanceRow {
     review_reason: Option<String>,
     counts_as_paid_day: i64,
     original_json: Option<String>,
+    /// لقطة قواعد وقت البصمة (بند ٤٥) — `None` للصفوف القديمة.
+    rules_snapshot: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -578,7 +600,8 @@ struct RestRow {
 }
 
 const ATTENDANCE_COLUMNS: &str = "id, employee_id, site_id, shift_id, work_date, check_in_at,
-     status, late_minutes, review_status, review_reason, counts_as_paid_day, original_json";
+     status, late_minutes, review_status, review_reason, counts_as_paid_day, original_json,
+     rules_snapshot";
 
 pub async fn load_attendance(db: &worker::D1Database, id: &str) -> Result<AttendanceRow, ApiError> {
     bound(
@@ -854,12 +877,43 @@ pub async fn apply_review(
                 .shift_id
                 .map(|text| text.to_string())
                 .or_else(|| row.shift_id.clone());
-            // الوقت أو الوردية اتغيّروا: التأخير بيتحسب من جديد بنفس قواعد الموقع السارية.
-            let late = recompute_late(db, row, shift.as_deref(), &check_in).await?;
-            let (late_rules, _) = crate::parts::time::rules::resolve_rules(db, row.site_id.as_deref()).await?;
-            let late_deduction =
-                late_deduction_for(db, &late_rules, &row.employee_id, &row.work_date, shift.as_deref(), late)
-                    .await?;
+            // بند ٤٥: تعديل الوقت بيعيد الحساب بلقطة البصمة (ورديتها وسماحها ومعدلها).
+            // تغيير الوردية نفسه قرار صريح من المراجع، فبيستخدم تعريفها الحالي.
+            let shift_changed = decision.shift_id.is_some();
+            let snapshot = snapshot_of(row);
+            let late = match (&snapshot, shift_changed) {
+                (Some(snapshot), false) => {
+                    match (snapshot.shift_start.as_deref(), parse_utc(&check_in)) {
+                        (Some(start), Some(check_in_secs)) => {
+                            match window_seconds(&row.work_date, start, &snapshot.rules) {
+                                Some((window_start, _, _)) => {
+                                    let minutes = ((check_in_secs - window_start) / 60).max(0);
+                                    if minutes > snapshot.rules.grace_minutes { minutes } else { 0 }
+                                }
+                                None => 0,
+                            }
+                        }
+                        _ => 0,
+                    }
+                }
+                _ => recompute_late(db, row, shift.as_deref(), &check_in).await?,
+            };
+            let late_deduction = match (&snapshot, shift_changed) {
+                (Some(snapshot), false) => late_deduction_from_snapshot(snapshot, late)?,
+                _ => {
+                    let (late_rules, _) =
+                        crate::parts::time::rules::resolve_rules(db, row.site_id.as_deref()).await?;
+                    late_deduction_for(
+                        db,
+                        &late_rules,
+                        &row.employee_id,
+                        &row.work_date,
+                        shift.as_deref(),
+                        late,
+                    )
+                    .await?
+                }
+            };
             statements.push((
                 "UPDATE attendance
                     SET status = CASE WHEN ?7 > 0 THEN 'late' ELSE 'present' END,
@@ -896,16 +950,23 @@ pub async fn apply_review(
             // الاعتماد بيثبّت خصم التأخير بقواعد الموقع السارية في نفس الجملة. من غير كده
             // الصف اللي اتعبّى بقواعد العام (٠٠٦١) بيفضل بقيمته الغلط بعد الاعتماد، ويدخل
             // حارس السقف بقيمة ناقصة فيسمح بطلبات زيادة.
-            let (late_rules, _) = crate::parts::time::rules::resolve_rules(db, row.site_id.as_deref()).await?;
-            let late_deduction = late_deduction_for(
-                db,
-                &late_rules,
-                &row.employee_id,
-                &row.work_date,
-                row.shift_id.as_deref(),
-                row.late_minutes,
-            )
-            .await?;
+            // بند ٤٥: اللقطة بتغلب — الاعتماد ما بيعيدش الحساب بقواعد أو وردية حالية.
+            let late_deduction = match snapshot_of(row) {
+                Some(snapshot) => late_deduction_from_snapshot(&snapshot, row.late_minutes)?,
+                None => {
+                    let (late_rules, _) =
+                        crate::parts::time::rules::resolve_rules(db, row.site_id.as_deref()).await?;
+                    late_deduction_for(
+                        db,
+                        &late_rules,
+                        &row.employee_id,
+                        &row.work_date,
+                        row.shift_id.as_deref(),
+                        row.late_minutes,
+                    )
+                    .await?
+                }
+            };
             statements.push((
                 "UPDATE attendance
                     SET status = CASE WHEN late_minutes > 0 THEN 'late' ELSE 'present' END,
@@ -932,6 +993,56 @@ pub async fn apply_review(
         }
     }
     Ok(statements)
+}
+
+/// لقطة قواعد وقت البصمة (بند ٤٥).
+///
+/// بتتحفظ على صف البصمة، وكل قرار مراجعة بعد كده بيحسب منها بدل ما يقرا الوردية
+/// والقواعد الحالية. كده تعديل بداية الوردية أو السماح أو معدل الخصم أو حذف الوردية
+/// ما يغيّرش حساب بصمة اتسجلت قبل التعديل.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct RulesSnapshot {
+    rules: Rules,
+    shift_start: Option<String>,
+    shift_duration_min: i64,
+    basic_salary: i64,
+}
+
+fn snapshot_of(row: &AttendanceRow) -> Option<RulesSnapshot> {
+    row.rules_snapshot
+        .as_deref()
+        .and_then(|text| serde_json::from_str::<RulesSnapshot>(text).ok())
+}
+
+/// نفس حساب `late_deduction_for` بس من اللقطة، من غير أي قراءة جديدة.
+fn late_deduction_from_snapshot(snapshot: &RulesSnapshot, minutes: i64) -> Result<i64, ApiError> {
+    if minutes <= 0 || snapshot.rules.late_deduction_enabled == 0 {
+        return Ok(0);
+    }
+    if snapshot.rules.late_deduction_tiers_json.is_some() {
+        return Ok(crate::parts::time::rules::late_amount_from_daily(
+            &snapshot.rules,
+            minutes,
+            0,
+            0,
+        ));
+    }
+    if snapshot.shift_duration_min <= 0 {
+        return Err(ApiError::Validation(
+            "مفيش وردية مربوطة بالبصمة — مش ممكن حساب خصم التأخير من يومية الموظف",
+        ));
+    }
+    if snapshot.basic_salary <= 0 {
+        return Err(ApiError::Validation(
+            "ملف الموظف مفيهوش أساسي — مش ممكن حساب خصم التأخير",
+        ));
+    }
+    Ok(crate::parts::time::rules::late_amount_from_daily(
+        &snapshot.rules,
+        minutes,
+        snapshot.basic_salary,
+        snapshot.shift_duration_min,
+    ))
 }
 
 /// التأخير من وقت البصمة والوردية والقواعد السارية (بعد السماحية).

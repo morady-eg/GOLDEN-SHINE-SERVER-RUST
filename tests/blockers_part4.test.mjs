@@ -17,6 +17,15 @@ const JOB = "11111111-1111-4111-8111-111111111111";
 // اللاحقة في الموبايل والرقم القومي = كود السويت + رقم الحالة، فالسويتات ما بتتصادمش مع
 // بعض في نفس القاعدة (كانت بتتصادم لأن كلها كانت بتاخد نفس رقم الوقت)، والتشغيل بقى حتمي.
 const RUN = String(10 + Math.floor(Math.random() * 90));
+// بند ٤٥/استقلال الاختبارات: موبايل ورقم قومي فريدين لكل تشغيل **ولكل تمريرة**.
+// السكربت بيشغّل المجموعة مرتين على نفس القاعدة، فأي رقم ثابت بيتصادم في التمريرة التانية.
+const TOKEN = String(Date.now()).slice(-4);
+let uniqueSeq = 0;
+const uniqueMobile = () => {
+  uniqueSeq += 1;
+  return `01${TOKEN}${String(uniqueSeq).padStart(5, "0")}`;
+};
+const uniqueNationalId = () => `29${TOKEN}${String(uniqueSeq).padStart(8, "0")}`;
 
 const __clientIp = () => `10.${Math.floor(Math.random() * 250) + 1}.${Math.floor(Math.random() * 250) + 1}.${Math.floor(Math.random() * 250) + 1}`;
 const call = (method, path, body, headers = {}) =>
@@ -61,7 +70,9 @@ async function makeShift(headers, label, start) {
 }
 
 /** موقع + وردية (أو أكتر) + موظف + مستخدم. نفس نمط اختبارات البصمة المجرّبة. */
-async function makeWorker(suffix, options = {}) {
+async function makeWorker(rawSuffix, options = {}) {
+  // بادئة فريدة لكل تمريرة: أسماء المواقع والورديات والموظفين ما تتصادمش بين التمريرتين.
+  const suffix = `${TOKEN.slice(-2)}${rawSuffix}`;
   const headers = await ops();
   const start = options.start ?? hhmmOffset(-20);
   const shift = await makeShift(headers, suffix, start);
@@ -82,8 +93,8 @@ async function makeWorker(suffix, options = {}) {
   assert.equal(attached.status, 200, `ربط الورديات فشل: ${attached.status}`);
   const employee = await (await post("/v1/employees", {
     name_ar: `موظف ${suffix}`,
-    mobile: `0100006${suffix}`,
-    national_id: `2900101666${suffix}`,
+    mobile: uniqueMobile(),
+    national_id: uniqueNationalId(),
     job_id: JOB,
     shift_id: shift.id,
     site_id: site.id,
@@ -98,18 +109,19 @@ async function makeWorker(suffix, options = {}) {
   if (options.skipUser) {
     return { token: null, employee, site, shifts, lat, lng, start };
   }
+  const userMobile = uniqueMobile();
   const userRes = await post("/v1/users", {
-    mobile: `0100005${suffix}`, role_code: "employee", password: PASSWORD, employee_id: employee.id,
+    mobile: userMobile, role_code: "employee", password: PASSWORD, employee_id: employee.id,
   }, headers);
   assert.equal(userRes.status, 201, `إنشاء مستخدم الموظف فشل: ${userRes.status} ${await userRes.clone().text()}`);
   const first = await post("/v1/auth/login", {
-    mobile: `0100005${suffix}`, password: PASSWORD, device_fingerprint: `device-emp-blockers-${suffix}`,
+    mobile: userMobile, password: PASSWORD, device_fingerprint: `device-emp-blockers-${suffix}`,
   });
   const temp = (await first.json()).token;
   const final = `Emp-Block-${suffix}!`;
   await post("/v1/auth/password", { current_password: PASSWORD, new_password: final }, { authorization: `Bearer ${temp}` });
   const login = await post("/v1/auth/login", {
-    mobile: `0100005${suffix}`, password: final, device_fingerprint: `device-emp-blockers-${suffix}`,
+    mobile: userMobile, password: final, device_fingerprint: `device-emp-blockers-${suffix}`,
   });
   assert.equal(login.status, 200, `دخول الموظف فشل: ${login.status}`);
   return { token: (await login.json()).token, employee, site, shifts, lat, lng, start };
@@ -242,11 +254,11 @@ test("مانع ٥: اعتماد المشرف ثم ops بينفّذ نفس الم
   const admin = await ops();
   const seat = await makeWorker(`${RUN}75s`, { skipUser: true });
   const userRes = await post("/v1/users", {
-    mobile: `0100008${RUN}75`, role_code: "gs", password: PASSWORD, employee_id: seat.employee.id,
+    mobile: `01${TOKEN}0${RUN}75`, role_code: "gs", password: PASSWORD, employee_id: seat.employee.id,
   }, admin);
   assert.equal(userRes.status, 201, `إنشاء مشرف فشل: ${userRes.status}`);
   const firstRes = await post("/v1/auth/login", {
-    mobile: `0100008${RUN}75`, password: PASSWORD, device_fingerprint: `device-gs-blockers-${RUN}75`,
+    mobile: `01${TOKEN}0${RUN}75`, password: PASSWORD, device_fingerprint: `device-gs-blockers-${RUN}75`,
   });
   assert.equal(firstRes.status, 200, `دخول المشرف الأول فشل: ${firstRes.status} ${await firstRes.clone().text()}`);
   const first = await firstRes.json();
@@ -254,7 +266,7 @@ test("مانع ٥: اعتماد المشرف ثم ops بينفّذ نفس الم
     { authorization: `Bearer ${first.token}` });
   assert.equal(rotated.status, 200, `تغيير كلمة المشرف فشل: ${rotated.status} ${await rotated.clone().text()}`);
   const gsLogin = await (await post("/v1/auth/login", {
-    mobile: `0100008${RUN}75`, password: "Gs-Block-2026!", device_fingerprint: `device-gs-blockers-${RUN}75`,
+    mobile: `01${TOKEN}0${RUN}75`, password: "Gs-Block-2026!", device_fingerprint: `device-gs-blockers-${RUN}75`,
   })).json();
   assert.ok(gsLogin.token, `دخول المشرف فشل: ${JSON.stringify(gsLogin)}`);
   const gs = { authorization: `Bearer ${gsLogin.token}` };
@@ -309,18 +321,18 @@ test("مانع ٣: طلب الراحة اللي عليه موافقة معلّق
   const admin = await ops();
   const seat = await makeWorker(`${RUN}81s`, { skipUser: true });
   const userRes = await post("/v1/users", {
-    mobile: `0100008${RUN}81`, role_code: "gs", password: PASSWORD, employee_id: seat.employee.id,
+    mobile: `01${TOKEN}0${RUN}81`, role_code: "gs", password: PASSWORD, employee_id: seat.employee.id,
   }, admin);
   assert.equal(userRes.status, 201, `إنشاء مشرف فشل: ${userRes.status} ${await userRes.clone().text()}`);
   const firstRes = await post("/v1/auth/login", {
-    mobile: `0100008${RUN}81`, password: PASSWORD, device_fingerprint: `device-gs-blockers-${RUN}81`,
+    mobile: `01${TOKEN}0${RUN}81`, password: PASSWORD, device_fingerprint: `device-gs-blockers-${RUN}81`,
   });
   assert.equal(firstRes.status, 200, `دخول المشرف فشل: ${firstRes.status}`);
   const first = await firstRes.json();
   await post("/v1/auth/password", { current_password: PASSWORD, new_password: "Gs-Snap-2026!" },
     { authorization: `Bearer ${first.token}` });
   const gsLogin = await (await post("/v1/auth/login", {
-    mobile: `0100008${RUN}81`, password: "Gs-Snap-2026!", device_fingerprint: `device-gs-blockers-${RUN}81`,
+    mobile: `01${TOKEN}0${RUN}81`, password: "Gs-Snap-2026!", device_fingerprint: `device-gs-blockers-${RUN}81`,
   })).json();
   const gs = { authorization: `Bearer ${gsLogin.token}` };
 
@@ -377,17 +389,17 @@ test("مانع ٢: فشل محقون في معاملة الاعتماد مابي
   const admin = await ops();
   const seat = await makeWorker(`${RUN}95s`, { skipUser: true });
   const userRes = await post("/v1/users", {
-    mobile: `0100008${RUN}95`, role_code: "gs", password: PASSWORD, employee_id: seat.employee.id,
+    mobile: `01${TOKEN}0${RUN}95`, role_code: "gs", password: PASSWORD, employee_id: seat.employee.id,
   }, admin);
   assert.equal(userRes.status, 201, `إنشاء مشرف فشل: ${userRes.status}`);
   const firstRes = await post("/v1/auth/login", {
-    mobile: `0100008${RUN}95`, password: PASSWORD, device_fingerprint: `device-gs-blockers-${RUN}95`,
+    mobile: `01${TOKEN}0${RUN}95`, password: PASSWORD, device_fingerprint: `device-gs-blockers-${RUN}95`,
   });
   const first = await firstRes.json();
   await post("/v1/auth/password", { current_password: PASSWORD, new_password: "Gs-Fault-2026!" },
     { authorization: `Bearer ${first.token}` });
   const gs = { authorization: `Bearer ${(await (await post("/v1/auth/login", {
-    mobile: `0100008${RUN}95`, password: "Gs-Fault-2026!", device_fingerprint: `device-gs-blockers-${RUN}95`,
+    mobile: `01${TOKEN}0${RUN}95`, password: "Gs-Fault-2026!", device_fingerprint: `device-gs-blockers-${RUN}95`,
   })).json()).token}` };
 
   const day = today();
@@ -471,7 +483,7 @@ test("مراجعة الإغلاق ٢ — مانع ٢: اعتماد نقل موق
   const admin = await ops();
   const seat = await makeWorker(`${RUN}98s`, { skipUser: true });
   const userRes = await post("/v1/users", {
-    mobile: `0100008${RUN}98`, role_code: "gs", password: PASSWORD, employee_id: seat.employee.id,
+    mobile: `01${TOKEN}0${RUN}98`, role_code: "gs", password: PASSWORD, employee_id: seat.employee.id,
   }, admin);
   assert.equal(userRes.status, 201, `إنشاء مشرف فشل: ${userRes.status}`);
   const gsUserId = (await userRes.json()).user_id;
@@ -479,13 +491,13 @@ test("مراجعة الإغلاق ٢ — مانع ٢: اعتماد نقل موق
   const grant = await put(`/v1/users/${gsUserId}/permissions`, { key: "employees.edit", effect: "grant" }, await ops());
   assert.equal(grant.status, 200, `منح employees.edit فشل: ${grant.status} ${await grant.clone().text()}`);
   const firstRes = await post("/v1/auth/login", {
-    mobile: `0100008${RUN}98`, password: PASSWORD, device_fingerprint: `device-gs-blockers-${RUN}98`,
+    mobile: `01${TOKEN}0${RUN}98`, password: PASSWORD, device_fingerprint: `device-gs-blockers-${RUN}98`,
   });
   const first = await firstRes.json();
   await post("/v1/auth/password", { current_password: PASSWORD, new_password: "Gs-Close-2026!" },
     { authorization: `Bearer ${first.token}` });
   const gs = { authorization: `Bearer ${(await (await post("/v1/auth/login", {
-    mobile: `0100008${RUN}98`, password: "Gs-Close-2026!", device_fingerprint: `device-gs-blockers-${RUN}98`,
+    mobile: `01${TOKEN}0${RUN}98`, password: "Gs-Close-2026!", device_fingerprint: `device-gs-blockers-${RUN}98`,
   })).json()).token}` };
 
   const headers = await ops();

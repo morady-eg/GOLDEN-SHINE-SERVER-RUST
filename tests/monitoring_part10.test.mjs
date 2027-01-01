@@ -979,3 +979,18 @@ test("بند ٦٦: نسختان متداخلتان — التانية تبدأ �
   const row = sql(`SELECT status, verified_at FROM backup_runs WHERE id = '${firstId}'`);
   assert.match(row, /"status":\s*"done"/, `صف الأولى: ${row}`);
 });
+
+test("بند ٦٦: db-check للقراءة فقط — GET مابيكتبش أي حاجة وبيرجّع تكامل القاعدة", async () => {
+  const before = one(sql("SELECT count(*) AS c FROM sqlite_master WHERE type = 'table'"));
+  const res = await get("/v1/admin/db-check", { "x-migrate-token": MIGRATE });
+  assert.equal(res.status, 200, `فحص القراءة فقط: ${res.status} ${await res.clone().text()}`);
+  const body = await res.json();
+  assert.equal(body.readonly, true, `الرد لازم يعلن إنه قراءة فقط: ${JSON.stringify(body)}`);
+  assert.equal(body.failed, 0, `مفيش فحص فاشل: ${JSON.stringify(body)}`);
+  const names = body.checks.map((check) => check.name);
+  assert.ok(names.includes("quick_check"), `فحص السلامة: ${names}`);
+  assert.ok(names.includes("foreign_keys"), `فحص الـFK: ${names}`);
+  const after = one(sql("SELECT count(*) AS c FROM sqlite_master WHERE type = 'table'"));
+  assert.equal(after, before, "وضع القراءة فقط ما بيعملش أي جدول");
+  assert.equal(one(sql("SELECT count(*) AS c FROM sqlite_master WHERE name = 'd1_check_scratch'")), 0, "مفيش جدول مؤقت");
+});

@@ -878,7 +878,7 @@ async fn claim(
         let row = bound(
             database,
             "SELECT count(*) AS attempts,
-                    sum(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failures,
+                    coalesce(sum(CASE WHEN status = 'failed' THEN 1 ELSE 0 END), 0) AS failures,
                     max(at) AS last_at
                FROM backup_runs
               WHERE env = ?1 AND substr(at, 1, 10) = ?2 AND forced = 0",

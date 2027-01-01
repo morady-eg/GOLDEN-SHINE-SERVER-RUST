@@ -19,6 +19,9 @@ const JOB = "11111111-1111-4111-8111-111111111111";
 const RUN = String(10 + Math.floor(Math.random() * 90));
 // ملح فريد لكل تحميل للملف: أسماء الورديات والمواقع ما تتصادمش لو الملف اتنفّذ أكتر من مرة.
 const SALT = String(Date.now()).slice(-6);
+/** يوم بداية الوردية بتوقيت القاهرة: البصمة بتتحسب على اليوم ده، ولو الوردية بدأت قبل
+ * نص الليل يبقى اليوم اللي فات — الاختبار ما يعتمدش على تاريخ «دلوقتي» وقت منتصف الليل. */
+const shiftDay = () => new Date(cairoNow().getTime() - 20 * 60 * 1000).toISOString().slice(0, 10);
 // موبايلات وأرقام قومية فريدة لكل تحميل: رقم التشغيل المكوّن من رقمين بيتكرر بين
 // التمريرات والمراحل، والتصادم بيوقف الاختبارات اللي بعدها.
 const TOKEN = String(Date.now()).slice(-4);
@@ -130,7 +133,7 @@ async function makeWorker(suffix, options = {}) {
 test("بند ٣: بصمة في الموقع والوردية = حضور، والتأخير محسوب", async () => {
   const worker = await makeWorker(`${RUN}31`);
   const emp = { authorization: `Bearer ${worker.token}` };
-  const today = cairoNow().toISOString().slice(0, 10);
+  const today = shiftDay();
 
   const res = await post("/v1/attendance/check-in", {
     lat: worker.lat, lng: worker.lng, accuracy_m: 15, captured_at: isoUtc(),
@@ -239,7 +242,7 @@ test("بند ٣: «لم يسجل بعد» قبل قفل الوردية و«غي�
 test("بند ٣: بصمة في يوم راحة معتمد = حضور + راحة حضرها + رصيد بديل", async () => {
   const worker = await makeWorker(`${RUN}37`);
   const emp = { authorization: `Bearer ${worker.token}` };
-  const today = cairoNow().toISOString().slice(0, 10);
+  const today = shiftDay();
 
   const created = await post("/v1/leaves", { date: today }, emp);
   assert.equal(created.status, 201, `طلب الراحة فشل: ${created.status}`);

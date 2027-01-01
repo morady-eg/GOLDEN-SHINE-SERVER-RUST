@@ -200,18 +200,26 @@ test("إعادة التعيين لمدير التشغيل بس", async () => {
   assert.equal(anonymous.status, 401, `من غير توكن = ٤٠١: ${anonymous.status}`);
 });
 
-test("security.password_iterations ملغي: التكرارات ثابتة في الكود (٥٠٠٠)", async () => {
+test("security.password_iterations بقى حي: بيتعدل ويتعاد تعيينه، والقيمة الحالية ٥٠٠٠", async () => {
   const headers = await ops();
   const row = byKey(await readSettings(), "security.password_iterations");
   assert.ok(row, "صف تكرارات التشفير مش موجود");
-  assert.equal(row.deprecated, true, "الإعداد معلّم ملغي");
-  assert.equal(row.value, 5000, "القيمة بتعكس ثابت الكود في hash.rs");
+  // اتوصّل بالتنفيذ في الترحيل 0077، فخرج من «ملغي» وبقى بيتحكم في كل هاش جديد.
+  assert.equal(row.deprecated, false, "الإعداد مش ملغي — بيتحكم في الهاش");
+  assert.equal(row.value, 5000, "القيمة الحالية ٥٠٠٠ (نفس اللي الكود بيعمله)");
 
   const edit = await put("/v1/settings/security.password_iterations", { value: 6000 }, headers);
-  assert.equal(edit.status, 422, `تعديل إعداد ملغي = ٤٢٢: ${edit.status}`);
+  assert.equal(edit.status, 200, `تعديل الإعداد الحي = ٢٠٠: ${edit.status}`);
+  assert.equal(await valueOf("security.password_iterations"), 6000, "التعديل سري");
+
   const reset = await post("/v1/settings/security.password_iterations/reset", {}, headers);
-  assert.equal(reset.status, 422, `إعادة تعيين إعداد ملغي = ٤٢٢: ${reset.status}`);
-  assert.equal(await valueOf("security.password_iterations"), 5000, "القيمة ماتغيرتش");
+  assert.equal(reset.status, 200, `إعادة التعيين = ٢٠٠: ${reset.status}`);
+  assert.equal(await valueOf("security.password_iterations"), 5000, "رجعت للافتراضي ٥٠٠٠");
+
+  // أقل من الحد الأدنى (١٠٠٠) مرفوض.
+  const tooLow = await put("/v1/settings/security.password_iterations", { value: 500 }, headers);
+  assert.equal(tooLow.status, 422, `أقل من الحد الأدنى = ٤٢٢: ${tooLow.status}`);
+  assert.equal(await valueOf("security.password_iterations"), 5000, "القيمة ماتغيرتش بعد الرفض");
 });
 
 test("إعادة التعيين بترفض افتراضي تالف (٥٠٠) من غير أي كتابة ولا تدقيق", async () => {

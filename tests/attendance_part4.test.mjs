@@ -404,3 +404,55 @@ test("بند ٤٥: تعديل الوردية والسماح والمعدل بع�
 
   restore();
 });
+
+test("بند ٤٥: تعديل وقت البصمة بعد تغيير الوردية/السماح/المعدل بيتحسب من اللقطة", async () => {
+  const worker = await makeWorker(`${RUN}40`);
+  const emp = { authorization: `Bearer ${worker.token}` };
+  const headers = await ops();
+
+  // بصمة معلّقة (موقع تاني = مراجعة)، والوردية بدأت قبل ٢٠ دقيقة.
+  const created = await (await post("/v1/attendance/check-in", {
+    lat: worker.otherLat, lng: worker.otherLng, accuracy_m: 15, captured_at: isoUtc(),
+  }, emp)).json();
+  assert.equal(created.needs_review, true, `لازم مراجعة: ${JSON.stringify(created)}`);
+
+  const snap = (statement) => {
+    const parsed = JSON.parse(sql(statement));
+    return (Array.isArray(parsed) ? parsed[0] : parsed).results[0];
+  };
+  const row = snap(`SELECT late_minutes, rules_snapshot FROM attendance WHERE id = '${created.id}'`);
+  const snapshot = JSON.parse(row.rules_snapshot);
+  const originalLate = Number(row.late_minutes);
+  assert.ok(snapshot.shift_start, `بداية الوردية في اللقطة: ${row.rules_snapshot}`);
+
+  // بنغيّر كل حاجة بعد البصمة: بداية الوردية، السماح، ومعدل الخصم.
+  const rulesBefore = snap("SELECT grace_minutes, late_minute_rate_piasters, late_deduction_enabled FROM attendance_rules WHERE id = 'global'");
+  const restore = () => {
+    sql(`UPDATE shifts SET start_time = '${worker.start}' WHERE id = '${worker.shift.id}'`);
+    sql(`UPDATE attendance_rules SET grace_minutes = ${Number(rulesBefore.grace_minutes)},
+         late_minute_rate_piasters = ${Number(rulesBefore.late_minute_rate_piasters)},
+         late_deduction_enabled = ${Number(rulesBefore.late_deduction_enabled)} WHERE id = 'global'`);
+  };
+  try {
+    sql(`UPDATE shifts SET start_time = '23:30' WHERE id = '${worker.shift.id}'`);
+    sql("UPDATE attendance_rules SET grace_minutes = 0");
+    sql("UPDATE attendance_rules SET late_minute_rate_piasters = 999, late_deduction_enabled = 1");
+
+    // تعديل وقت البصمة ليكون بعد بداية وردية اللقطة بـ٣٠ دقيقة.
+    const [hh, mm] = snapshot.shift_start.split(":").map(Number);
+    const startMs = Date.parse(`${created.work_date}T${String(hh).padStart(2,"0")}:${String(mm).padStart(2,"0")}:00+02:00`);
+    const newCheckIn = new Date(startMs + 30 * 60 * 1000).toISOString().replace(/\.\d+Z$/, "Z");
+    const edited = await post(`/v1/attendance/${created.id}/review/edit`,
+      { check_in_at: newCheckIn, reason: "تعديل بعد تغيير الوردية" }, headers);
+    assert.equal(edited.status, 200, `التعديل فشل: ${edited.status} ${await edited.clone().text()}`);
+
+    const after = snap(`SELECT late_minutes FROM attendance WHERE id = '${created.id}'`);
+    assert.equal(
+      Number(after.late_minutes),
+      30,
+      `التأخير لازم يتحسب من بداية وردية اللقطة (٣٠ دقيقة) مش من الوردية الجديدة: ${after.late_minutes} (كان ${originalLate})`,
+    );
+  } finally {
+    restore();
+  }
+});

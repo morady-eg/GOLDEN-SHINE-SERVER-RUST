@@ -959,7 +959,6 @@ async fn finish_with_counter(
     id: &str,
     lease: &str,
     start: i64,
-    started_at: &str,
     file_key: Option<&str>,
     bytes: i64,
     row_counts: &str,
@@ -988,7 +987,6 @@ async fn finish_with_counter(
             text(file_key),
             wasm_bindgen::JsValue::from_f64(bytes as f64),
             wasm_bindgen::JsValue::from_str(row_counts),
-            wasm_bindgen::JsValue::from_str(started_at),
         ],
     )?
     .run()
@@ -1252,7 +1250,6 @@ pub async fn run(
             &id,
             &id,
             counter_start,
-            &at,
             Some(&manifest_key),
             total_bytes,
             &row_counts.to_string(),

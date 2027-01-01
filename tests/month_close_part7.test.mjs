@@ -28,6 +28,16 @@ const post = (path, body, headers = {}) => call("POST", path, body, headers);
 const get = (path, headers = {}) => call("GET", path, undefined, headers);
 
 const RUN = String(10 + Math.floor(Math.random() * 90));
+
+// هذا الملف بيزرع بيانات مباشرة في القاعدة (بصمات ورواتب لشهر بيقفله في نفس الاختبار)،
+// فبيعلّم استثناء الصيانة في التريجرز (ترحيل 0075). مسارات التطبيق ما بتلمسش الجدول ده،
+// والحارس نفسه متحقَّق منه في tests/month_guard_p1.test.mjs.
+test.beforeEach(() => {
+  sql("INSERT OR IGNORE INTO month_guard_bypass (id) VALUES (1)");
+});
+test.afterEach(() => {
+  sql("DELETE FROM month_guard_bypass");
+});
 /** الشهر اللي بنقفله: الشهر اللي فات كامل (كل أيامه عدّت)، مش شهر ثابت. */
 const MONTH = (() => {
   const d = new Date(Date.now() + 2 * 60 * 60 * 1000);

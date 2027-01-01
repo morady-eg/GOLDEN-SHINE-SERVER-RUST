@@ -251,8 +251,8 @@ test("مانع ٥: اعتماد المشرف ثم ops بينفّذ نفس الم
   const supervisorWorker = await makeWorker(`${RUN}75`);
   const target = await makeWorker(`${RUN}76`, { supervisorId: supervisorWorker.employee.id });
   // الجلسة النشطة واحدة لكل حساب: توكن ops اللي فوق اتلغى بدخول تاني، فبنجيب واحد جديد.
-  const admin = await ops();
   const seat = await makeWorker(`${RUN}70`, { skipUser: true });
+  const admin = await ops();
   const userRes = await post("/v1/users", {
     mobile: `01${TOKEN}0${RUN}75`, role_code: "gs", password: PASSWORD, employee_id: seat.employee.id,
   }, admin);
@@ -318,8 +318,8 @@ test("مانع ٨: اليوم الثابت في الملف يمنع الطلب �
 test("مانع ٣: طلب الراحة اللي عليه موافقة معلّقة مايتعدلش، ومفيش موافقة مكررة", async () => {
   const supervisorWorker = await makeWorker(`${RUN}81`);
   const target = await makeWorker(`${RUN}82`, { supervisorId: supervisorWorker.employee.id });
-  const admin = await ops();
   const seat = await makeWorker(`${RUN}80`, { skipUser: true });
+  const admin = await ops();
   const userRes = await post("/v1/users", {
     mobile: `01${TOKEN}0${RUN}81`, role_code: "gs", password: PASSWORD, employee_id: seat.employee.id,
   }, admin);
@@ -386,8 +386,8 @@ test("مانع ٧: طلبين راحة متزامنين ما يعدّوش الح
 test("مانع ٢: فشل محقون في معاملة الاعتماد مابيسيبش أثر جزئي", async () => {
   const supervisorWorker = await makeWorker(`${RUN}95`);
   const target = await makeWorker(`${RUN}96`, { supervisorId: supervisorWorker.employee.id });
-  const admin = await ops();
   const seat = await makeWorker(`${RUN}90`, { skipUser: true });
+  const admin = await ops();
   const userRes = await post("/v1/users", {
     mobile: `01${TOKEN}0${RUN}95`, role_code: "gs", password: PASSWORD, employee_id: seat.employee.id,
   }, admin);
@@ -480,8 +480,8 @@ test("سباق غير حتمي (توثيقي — مش دليل الحسم): اع
 test("مراجعة الإغلاق ٢ — مانع ٢: اعتماد نقل موقع مقفول = ٤٠٩ والملف مايتغيّرش", async () => {
   const supervisorWorker = await makeWorker(`${RUN}98`);
   const target = await makeWorker(`${RUN}99`, { supervisorId: supervisorWorker.employee.id });
-  const admin = await ops();
   const seat = await makeWorker(`${RUN}89`, { skipUser: true });
+  const admin = await ops();
   const userRes = await post("/v1/users", {
     mobile: `01${TOKEN}0${RUN}98`, role_code: "gs", password: PASSWORD, employee_id: seat.employee.id,
   }, admin);

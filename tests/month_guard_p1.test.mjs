@@ -29,6 +29,8 @@ const insertPunch = (id, workDate) =>
 
 test("بند ٤٩: التريجر بيرفض الكتابة في شهر مقفول حتى لو الفحص المسبق عدّى", () => {
   assert.ok(employeeId(), "لازم يكون فيه موظف في القاعدة");
+  // الحارس بيشتغل لما استثناء الصيانة مقفول (الافتراضي في الإنتاج).
+  sql("DELETE FROM month_guard_bypass");
   sql(`INSERT INTO payroll_months (month, status) VALUES ('${CLOSED}', 'locked')
        ON CONFLICT(month) DO UPDATE SET status = 'locked'`);
   sql(`DELETE FROM attendance WHERE id IN ('guard-closed-1', 'guard-open-1', 'guard-moved-1')`);

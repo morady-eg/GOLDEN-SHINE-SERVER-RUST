@@ -17,6 +17,8 @@ const JOB = "11111111-1111-4111-8111-111111111111";
 // اللاحقة في الموبايل والرقم القومي = كود السويت + رقم الحالة، فالسويتات ما بتتصادمش مع
 // بعض في نفس القاعدة (كانت بتتصادم لأن كلها كانت بتاخد نفس رقم الوقت)، والتشغيل بقى حتمي.
 const RUN = String(10 + Math.floor(Math.random() * 90));
+// ملح فريد لكل تحميل للملف: أسماء الورديات والمواقع ما تتصادمش لو الملف اتنفّذ أكتر من مرة.
+const SALT = String(Date.now()).slice(-6);
 
 const __clientIp = () => `10.${Math.floor(Math.random() * 250) + 1}.${Math.floor(Math.random() * 250) + 1}.${Math.floor(Math.random() * 250) + 1}`;
 const call = (method, path, body, headers = {}) =>
@@ -58,7 +60,7 @@ async function makeWorker(suffix, options = {}) {
   const headers = await ops();
   const start = hhmm(new Date(cairoNow().getTime() - 20 * 60 * 1000));
   const shift = await (await post("/v1/shifts", {
-    name_ar: `وردية بصمة ${suffix}`, start_time: start, duration_min: 480,
+    name_ar: `وردية بصمة ${suffix}-${SALT}`, start_time: start, duration_min: 480,
   }, headers)).json();
   caseSeq += 1;
   const lat = 31.05 + caseSeq * 0.05;
@@ -66,10 +68,10 @@ async function makeWorker(suffix, options = {}) {
   const otherLat = lat + 0.004;
   const otherLng = lng + 0.004;
   const site = await (await post("/v1/sites", {
-    name_ar: `موقع بصمة ${suffix}`, lat, lng,
+    name_ar: `موقع بصمة ${suffix}-${SALT}`, lat, lng,
   }, headers)).json();
   const other = await (await post("/v1/sites", {
-    name_ar: `موقع تاني ${suffix}`, lat: otherLat, lng: otherLng,
+    name_ar: `موقع تاني ${suffix}-${SALT}`, lat: otherLat, lng: otherLng,
   }, headers)).json();
   assert.ok(shift.id, `الوردية ما اتخلقتش: ${JSON.stringify(shift)}`);
   assert.ok(site.id, `الموقع ما اتخلقش: ${JSON.stringify(site)}`);

@@ -1673,8 +1673,11 @@ pub async fn import_employees(mut req: Request, env: &Env, cfg: &Config) -> Resu
                     || text.contains("UNIQUE constraint failed: employees.code");
                 if !code_conflict {
                     worker::console_error!("import failed: {text}");
-                    // حارس الصفوف بيرمي صف تدقيق بلا action عمدًا؛ الرد يقول السبب (٤٠٩).
-                    if text.contains("NOT NULL constraint failed: audit_log.action") {
+                    // حارس الصفوف بيرمي صف تدقيق بلا action عمدًا. لو العطل ده محقون
+                    // من الاختبار (x-fault: audit) فالمتوقع ٥٠٠ زي ما هو؛ لو مش محقون
+                    // فالسبب الحقيقي إن وردية/موقع اتغيّروا — والرد ٤٠٩ بسبب واضح.
+                    let injected_audit_fault = crate::parts::security::routes::fault(&req, cfg, "audit")?;
+                    if !injected_audit_fault && text.contains("NOT NULL constraint failed: audit_log.action") {
                         return Err(ApiError::Conflict(
                             "وردية أو موقع اتغيّر أثناء الاستيراد — أعد المحاولة",
                         ));

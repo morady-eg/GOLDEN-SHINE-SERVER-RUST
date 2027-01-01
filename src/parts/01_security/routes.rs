@@ -349,12 +349,6 @@ pub(crate) async fn run_batch_n(
         if text.contains("month_closed") {
             return ApiError::Conflict("الشهر ده مقفول — مينفعش تتسجل فيه حركة");
         }
-        // حارس «حالة اتغيّرت في نفس اللحظة»: بعض المسارات بترمي عمدًا صف تدقيق بلا `action`
-        // عشان تفشّل المعاملة (النمط ده قائم في 02_people). الفشل مقصود، بس الرد لازم
-        // يقول السبب (٤٠٩) مش ٥٠٠ «transaction failed».
-        if text.contains("NOT NULL constraint failed: audit_log.action") {
-            return ApiError::Conflict("الحالة اتغيّرت في نفس اللحظة (موظف/وردية/موقع) — أعد المحاولة");
-        }
         // بند ٣٨: تصادم قيد فريد (زي موظف واحد = حساب واحد) سباق حقيقي مش خطأ سيرفر.
         if text.contains("UNIQUE constraint failed") {
             return ApiError::Conflict("القيمة مكررة — في سجل تاني بنفس البيانات");

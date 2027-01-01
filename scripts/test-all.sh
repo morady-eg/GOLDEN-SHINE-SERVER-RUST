@@ -644,6 +644,49 @@ run_suite "المراقبة وسجل الأخطاء (الجزء ١٠)" tests/mon
 run_suite "مراجعة P1 — الدفعة الأولى" tests/review_p1_part11.test.mjs || true
 kill_all; wait_gone || true
 
+say "٤ي) pepper: من غير مفتاح أو بمفتاح فاضي = مفيش تأسيس ولا دخول"
+# التعويض الأساسي على الخطة المجانية هو الـpepper. لازم يثبت إن غيابه **بيوقف** مسار
+# كلمات السر (٥٠٠) مش بيشتغل بمفتاح افتراضي، وإن السيرفر نفسه لسه شغال (health = ٢٠٠).
+PEPPER_PORT=$((PORT + 40))
+cp .dev.vars /tmp/dev.vars.keep
+for pepper_mode in missing empty; do
+  wipe_state || { note "المسح فشل"; exit 1; }
+  if [ "$pepper_mode" = "missing" ]; then
+    grep -v '^PASSWORD_PEPPER=' /tmp/dev.vars.keep > .dev.vars
+  else
+    sed 's/^PASSWORD_PEPPER=.*/PASSWORD_PEPPER=""/' /tmp/dev.vars.keep > .dev.vars
+  fi
+  start_server wrangler.test.toml "$PEPPER_PORT" "/tmp/server-pepper-$pepper_mode.log"
+  if ! wait_health "$PEPPER_PORT" 60 "/tmp/server-pepper-$pepper_mode.log"; then
+    cp /tmp/dev.vars.keep .dev.vars
+    note "السيرفر ما ردّش (pepper: $pepper_mode)"; exit 1
+  fi
+  curl -s -m 60 -o /dev/null -X POST -H "x-migrate-token: $MIGRATE_TOKEN" \
+    -H 'content-type: application/json' -d '{}' "http://127.0.0.1:$PEPPER_PORT/v1/admin/migrate"
+  boot_code=$(curl -s -m 30 -o /dev/null -w '%{http_code}' -X POST \
+    -H 'content-type: application/json' -H 'x-bootstrap-token: '"$BOOTSTRAP_TOKEN" \
+    -H 'cf-connecting-ip: 10.44.1.1' \
+    -d '{"mobile":"01000000001","password":"Temp-Pass-2026!"}' \
+    "http://127.0.0.1:$PEPPER_PORT/v1/bootstrap")
+  login_code=$(curl -s -m 30 -o /dev/null -w '%{http_code}' -X POST \
+    -H 'content-type: application/json' -H 'cf-connecting-ip: 10.44.1.1' \
+    -d '{"mobile":"01000000001","password":"Temp-Pass-2026!","device_fingerprint":"device-pepper-000001"}' \
+    "http://127.0.0.1:$PEPPER_PORT/v1/auth/login")
+  health_code=$(curl -s -m 10 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PEPPER_PORT/v1/health")
+  kill_all; wait_gone || true
+  if [ "$boot_code" = "500" ] && [ "$login_code" = "500" ] && [ "$health_code" = "200" ]; then
+    PASS=$((PASS+1)); GROUP_ROWS="${GROUP_ROWS}| pepper ($pepper_mode) | 1 | 0 |
+"
+    note "pepper ($pepper_mode): تأسيس ٥٠٠، دخول ٥٠٠، والسيرفر شغال ٢٠٠"
+  else
+    FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES
+- pepper ($pepper_mode): تأسيس $boot_code، دخول $login_code، health $health_code"
+    note "pepper ($pepper_mode) فشل: تأسيس $boot_code، دخول $login_code، health $health_code"
+  fi
+done
+cp /tmp/dev.vars.keep .dev.vars
+rm -f /tmp/dev.vars.keep
+
 say "٥) بناء الإنتاج (بدون ميزة حقن الأعطال) وإثبات إن الهيدر مش موجود في الملف"
 worker-build --release >/tmp/build-prod.log 2>&1 || { tail -20 /tmp/build-prod.log; exit 1; }
 ensure_snippets || { note "ملفات snippet لسه ناقصة في بناء الإنتاج"; FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES

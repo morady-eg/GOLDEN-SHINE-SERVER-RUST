@@ -973,11 +973,11 @@ async fn finish_with_counter(
         "UPDATE backup_runs
             SET status = CASE WHEN (SELECT value FROM write_counter WHERE id = 1) = ?3
                                AND NOT EXISTS (SELECT 1 FROM backup_runs
-                                                WHERE id <> ?1 AND at >= ?7)
+                                                WHERE rowid > (SELECT rowid FROM backup_runs WHERE id = ?1))
                               THEN 'verified' ELSE 'done' END,
                 verified_at = CASE WHEN (SELECT value FROM write_counter WHERE id = 1) = ?3
                                     AND NOT EXISTS (SELECT 1 FROM backup_runs
-                                                     WHERE id <> ?1 AND at >= ?7)
+                                                     WHERE rowid > (SELECT rowid FROM backup_runs WHERE id = ?1))
                                    THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE NULL END,
                 file_key = ?4, bytes = ?5, row_counts_json = ?6, locked_until = NULL
           WHERE id = ?1 AND lease = ?2",

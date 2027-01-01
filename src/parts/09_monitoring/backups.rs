@@ -877,16 +877,23 @@ async fn claim(
     Ok(owned.map(|_| ()))
 }
 
+#[derive(serde::Deserialize)]
+struct CounterRow {
+    value: i64,
+}
+
+#[derive(serde::Deserialize)]
+struct StatusRow {
+    status: String,
+}
+
 /// قراءة عدّاد الكتابة العام (بند ٦٦، خيار المراجع أ).
 async fn read_write_counter(database: &worker::D1Database) -> Result<i64, ApiError> {
-    let rows = bound(database, "SELECT value FROM write_counter WHERE id = 1", &[])
-        .await?
-        .results::<serde_json::Value>()
-        .map_err(|error| ApiError::Internal(&format!("failed to read write counter: {error}")))?;
-    Ok(rows
-        .first()
-        .and_then(|row| row.get("value"))
-        .and_then(|value| value.as_i64())
+    Ok(bound(database, "SELECT value FROM write_counter WHERE id = 1", &[])?
+        .first::<CounterRow>(None)
+        .await
+        .map_err(|_| ApiError::Internal("failed to read write counter"))?
+        .map(|row| row.value)
         .unwrap_or(0))
 }
 
@@ -922,20 +929,20 @@ async fn finish_with_counter(
             wasm_bindgen::JsValue::from_f64(bytes as f64),
             wasm_bindgen::JsValue::from_str(row_counts),
         ],
-    )
-    .await?;
-    let rows = bound(database, "SELECT status FROM backup_runs WHERE id = ?1", &[
-        wasm_bindgen::JsValue::from_str(id),
-    ])
-    .await?
-    .results::<serde_json::Value>()
-    .map_err(|error| ApiError::Internal(&format!("failed to read backup status: {error}")))?;
-    Ok(rows
-        .first()
-        .and_then(|row| row.get("status"))
-        .and_then(|value| value.as_str())
-        .unwrap_or("done")
-        .to_string())
+    )?
+    .run()
+    .await
+    .map_err(|_| ApiError::Internal("failed to finish backup"))?;
+    Ok(bound(
+        database,
+        "SELECT status FROM backup_runs WHERE id = ?1",
+        &[wasm_bindgen::JsValue::from_str(id)],
+    )?
+    .first::<StatusRow>(None)
+    .await
+    .map_err(|_| ApiError::Internal("failed to read backup status"))?
+    .map(|row| row.status)
+    .unwrap_or_else(|| "done".to_string()))
 }
 
 async fn finish(

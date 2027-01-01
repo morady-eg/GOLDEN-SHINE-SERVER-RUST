@@ -128,6 +128,14 @@ test("بند ٨: أول مرتب بيسري من أول الشهر الحالي�
   });
   assert.equal(employeeLogin.status, 200);
   const employeeToken = (await employeeLogin.json()).token;
+  // تاريخ السريان من الجسم: مرفوض صراحةً (٤٢٢) مش متجاهَل بصمت.
+  const dated = await post(`/v1/employees/${employee.id}/salary`,
+    { basic_piasters: 800000, effective_from: "2026-12-01" }, headers);
+  assert.equal(dated.status, 422, `effective_from في الجسم لازم ٤٢٢: ${dated.status}`);
+  const datedBody = await dated.text();
+  assert.match(datedBody, /تاريخ سريان المرتب بيتحدد من السيرفر/,
+    `الرسالة توضح إن التاريخ من السيرفر: ${datedBody.slice(0, 200)}`);
+
   const forbidden = await post(`/v1/employees/${employee.id}/salary`,
     { basic_piasters: 900000 }, { authorization: `Bearer ${employeeToken}` });
   assert.equal(forbidden.status, 403, `الموظف لازم يترفض: ${forbidden.status}`);

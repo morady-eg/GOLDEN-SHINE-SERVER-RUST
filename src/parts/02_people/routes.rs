@@ -955,9 +955,19 @@ pub async fn set_salary(mut req: Request, env: &Env, id: &str) -> Result<Respons
         return Err(ApiError::Forbidden("ممنوع تعدّل مرتبك بنفسك"));
     }
 
-    let body: SalaryBody = req
+    // تاريخ السريان بيتحدد من السيرفر (أول مرتب = الشهر الحالي، وأي تعديل = الشهر اللي بعده)،
+    // فأي محاولة تحديده من الجسم بترفض صراحةً. قبل كده كان الحقل بيتجاهَل بصمت، وده فخ:
+    // اللي بيبعت تاريخ قديم كان بيفتكر إنه اتسجّل وهو ما اتسجّلش.
+    let raw: serde_json::Value = req
         .json()
         .await
+        .map_err(|_| ApiError::Validation("بيانات المرتب غير صحيحة"))?;
+    if raw.get("effective_from").is_some() || raw.get("effective_date").is_some() {
+        return Err(ApiError::Validation(
+            "تاريخ سريان المرتب بيتحدد من السيرفر (أول مرتب = الشهر الحالي، وأي تعديل = الشهر اللي بعده) — مينفعش يتحدد من الطلب",
+        ));
+    }
+    let body: SalaryBody = serde_json::from_value(raw)
         .map_err(|_| ApiError::Validation("بيانات المرتب غير صحيحة"))?;
     if body.basic_piasters < 0 || body.extra_shift_price_piasters.unwrap_or(0) < 0 {
         return Err(ApiError::Validation("قيم المرتب لازم تكون موجبة"));

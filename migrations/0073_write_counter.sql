@@ -1,4 +1,4 @@
--- بند ٦٦ (حكم المراجع): عدّاد كتابة عام + trigger على كل جدول.
+-- بند ٦٦ (حكم المراجع): عدّاد كتابة عام + trigger على كل جدول موجود بعد الترحيلات.
 -- verified معناها: مفيش أي كتابة (INSERT/UPDATE/DELETE) حصلت في أي جدول خلال التشغيل كله.
 -- العدّاد بيتقرا في بداية التشغيل، والاعتماد بيتكتب في جملة واحدة بتقارن قيمته — مفيش نافذة بين الفحص والكتابة.
 CREATE TABLE IF NOT EXISTS write_counter (
@@ -6,21 +6,6 @@ CREATE TABLE IF NOT EXISTS write_counter (
   value INTEGER NOT NULL DEFAULT 0
 );
 INSERT OR IGNORE INTO write_counter (id, value) VALUES (1, 0);
-CREATE TRIGGER IF NOT EXISTS write_counter__migration_0049_kept_insert
-AFTER INSERT ON "_migration_0049_kept"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
-CREATE TRIGGER IF NOT EXISTS write_counter__migration_0049_kept_update
-AFTER UPDATE ON "_migration_0049_kept"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
-CREATE TRIGGER IF NOT EXISTS write_counter__migration_0049_kept_delete
-AFTER DELETE ON "_migration_0049_kept"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
 CREATE TRIGGER IF NOT EXISTS write_counter_approval_requests_insert
 AFTER INSERT ON "approval_requests"
 BEGIN
@@ -216,21 +201,6 @@ AFTER DELETE ON "employee_profile_events"
 BEGIN
   UPDATE write_counter SET value = value + 1 WHERE id = 1;
 END;
-CREATE TRIGGER IF NOT EXISTS write_counter_employee_profile_events_new_insert
-AFTER INSERT ON "employee_profile_events_new"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
-CREATE TRIGGER IF NOT EXISTS write_counter_employee_profile_events_new_update
-AFTER UPDATE ON "employee_profile_events_new"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
-CREATE TRIGGER IF NOT EXISTS write_counter_employee_profile_events_new_delete
-AFTER DELETE ON "employee_profile_events_new"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
 CREATE TRIGGER IF NOT EXISTS write_counter_employee_salaries_insert
 AFTER INSERT ON "employee_salaries"
 BEGIN
@@ -276,21 +246,6 @@ AFTER DELETE ON "employees"
 BEGIN
   UPDATE write_counter SET value = value + 1 WHERE id = 1;
 END;
-CREATE TRIGGER IF NOT EXISTS write_counter_employees_new_insert
-AFTER INSERT ON "employees_new"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
-CREATE TRIGGER IF NOT EXISTS write_counter_employees_new_update
-AFTER UPDATE ON "employees_new"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
-CREATE TRIGGER IF NOT EXISTS write_counter_employees_new_delete
-AFTER DELETE ON "employees_new"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
 CREATE TRIGGER IF NOT EXISTS write_counter_error_log_insert
 AFTER INSERT ON "error_log"
 BEGIN
@@ -321,21 +276,6 @@ AFTER DELETE ON "expenses"
 BEGIN
   UPDATE write_counter SET value = value + 1 WHERE id = 1;
 END;
-CREATE TRIGGER IF NOT EXISTS write_counter_expenses_new_insert
-AFTER INSERT ON "expenses_new"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
-CREATE TRIGGER IF NOT EXISTS write_counter_expenses_new_update
-AFTER UPDATE ON "expenses_new"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
-CREATE TRIGGER IF NOT EXISTS write_counter_expenses_new_delete
-AFTER DELETE ON "expenses_new"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
 CREATE TRIGGER IF NOT EXISTS write_counter_extra_shifts_insert
 AFTER INSERT ON "extra_shifts"
 BEGIN
@@ -348,21 +288,6 @@ BEGIN
 END;
 CREATE TRIGGER IF NOT EXISTS write_counter_extra_shifts_delete
 AFTER DELETE ON "extra_shifts"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
-CREATE TRIGGER IF NOT EXISTS write_counter_extra_shifts_new_insert
-AFTER INSERT ON "extra_shifts_new"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
-CREATE TRIGGER IF NOT EXISTS write_counter_extra_shifts_new_update
-AFTER UPDATE ON "extra_shifts_new"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
-CREATE TRIGGER IF NOT EXISTS write_counter_extra_shifts_new_delete
-AFTER DELETE ON "extra_shifts_new"
 BEGIN
   UPDATE write_counter SET value = value + 1 WHERE id = 1;
 END;
@@ -426,21 +351,6 @@ AFTER DELETE ON "login_attempts"
 BEGIN
   UPDATE write_counter SET value = value + 1 WHERE id = 1;
 END;
-CREATE TRIGGER IF NOT EXISTS write_counter_migration_guards_insert
-AFTER INSERT ON "migration_guards"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
-CREATE TRIGGER IF NOT EXISTS write_counter_migration_guards_update
-AFTER UPDATE ON "migration_guards"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
-CREATE TRIGGER IF NOT EXISTS write_counter_migration_guards_delete
-AFTER DELETE ON "migration_guards"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
 CREATE TRIGGER IF NOT EXISTS write_counter_notifications_insert
 AFTER INSERT ON "notifications"
 BEGIN
@@ -453,51 +363,6 @@ BEGIN
 END;
 CREATE TRIGGER IF NOT EXISTS write_counter_notifications_delete
 AFTER DELETE ON "notifications"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
-CREATE TRIGGER IF NOT EXISTS write_counter_notifications_v2_insert
-AFTER INSERT ON "notifications_v2"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
-CREATE TRIGGER IF NOT EXISTS write_counter_notifications_v2_update
-AFTER UPDATE ON "notifications_v2"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
-CREATE TRIGGER IF NOT EXISTS write_counter_notifications_v2_delete
-AFTER DELETE ON "notifications_v2"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
-CREATE TRIGGER IF NOT EXISTS write_counter_notifications_v3_insert
-AFTER INSERT ON "notifications_v3"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
-CREATE TRIGGER IF NOT EXISTS write_counter_notifications_v3_update
-AFTER UPDATE ON "notifications_v3"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
-CREATE TRIGGER IF NOT EXISTS write_counter_notifications_v3_delete
-AFTER DELETE ON "notifications_v3"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
-CREATE TRIGGER IF NOT EXISTS write_counter_notifications_v4_insert
-AFTER INSERT ON "notifications_v4"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
-CREATE TRIGGER IF NOT EXISTS write_counter_notifications_v4_update
-AFTER UPDATE ON "notifications_v4"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
-CREATE TRIGGER IF NOT EXISTS write_counter_notifications_v4_delete
-AFTER DELETE ON "notifications_v4"
 BEGIN
   UPDATE write_counter SET value = value + 1 WHERE id = 1;
 END;
@@ -546,21 +411,6 @@ AFTER DELETE ON "payroll_months"
 BEGIN
   UPDATE write_counter SET value = value + 1 WHERE id = 1;
 END;
-CREATE TRIGGER IF NOT EXISTS write_counter_payroll_months_new_insert
-AFTER INSERT ON "payroll_months_new"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
-CREATE TRIGGER IF NOT EXISTS write_counter_payroll_months_new_update
-AFTER UPDATE ON "payroll_months_new"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
-CREATE TRIGGER IF NOT EXISTS write_counter_payroll_months_new_delete
-AFTER DELETE ON "payroll_months_new"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
 CREATE TRIGGER IF NOT EXISTS write_counter_payslip_lines_insert
 AFTER INSERT ON "payslip_lines"
 BEGIN
@@ -573,21 +423,6 @@ BEGIN
 END;
 CREATE TRIGGER IF NOT EXISTS write_counter_payslip_lines_delete
 AFTER DELETE ON "payslip_lines"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
-CREATE TRIGGER IF NOT EXISTS write_counter_payslip_lines_new_insert
-AFTER INSERT ON "payslip_lines_new"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
-CREATE TRIGGER IF NOT EXISTS write_counter_payslip_lines_new_update
-AFTER UPDATE ON "payslip_lines_new"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
-CREATE TRIGGER IF NOT EXISTS write_counter_payslip_lines_new_delete
-AFTER DELETE ON "payslip_lines_new"
 BEGIN
   UPDATE write_counter SET value = value + 1 WHERE id = 1;
 END;
@@ -648,21 +483,6 @@ BEGIN
 END;
 CREATE TRIGGER IF NOT EXISTS write_counter_penalty_catalog_history_delete
 AFTER DELETE ON "penalty_catalog_history"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
-CREATE TRIGGER IF NOT EXISTS write_counter_penalty_catalog_v2_insert
-AFTER INSERT ON "penalty_catalog_v2"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
-CREATE TRIGGER IF NOT EXISTS write_counter_penalty_catalog_v2_update
-AFTER UPDATE ON "penalty_catalog_v2"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
-CREATE TRIGGER IF NOT EXISTS write_counter_penalty_catalog_v2_delete
-AFTER DELETE ON "penalty_catalog_v2"
 BEGIN
   UPDATE write_counter SET value = value + 1 WHERE id = 1;
 END;
@@ -771,21 +591,6 @@ AFTER DELETE ON "role_permissions"
 BEGIN
   UPDATE write_counter SET value = value + 1 WHERE id = 1;
 END;
-CREATE TRIGGER IF NOT EXISTS write_counter_role_permissions_v2_insert
-AFTER INSERT ON "role_permissions_v2"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
-CREATE TRIGGER IF NOT EXISTS write_counter_role_permissions_v2_update
-AFTER UPDATE ON "role_permissions_v2"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
-CREATE TRIGGER IF NOT EXISTS write_counter_role_permissions_v2_delete
-AFTER DELETE ON "role_permissions_v2"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
 CREATE TRIGGER IF NOT EXISTS write_counter_roles_insert
 AFTER INSERT ON "roles"
 BEGIN
@@ -798,21 +603,6 @@ BEGIN
 END;
 CREATE TRIGGER IF NOT EXISTS write_counter_roles_delete
 AFTER DELETE ON "roles"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
-CREATE TRIGGER IF NOT EXISTS write_counter_roles_v2_insert
-AFTER INSERT ON "roles_v2"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
-CREATE TRIGGER IF NOT EXISTS write_counter_roles_v2_update
-AFTER UPDATE ON "roles_v2"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
-CREATE TRIGGER IF NOT EXISTS write_counter_roles_v2_delete
-AFTER DELETE ON "roles_v2"
 BEGIN
   UPDATE write_counter SET value = value + 1 WHERE id = 1;
 END;
@@ -843,21 +633,6 @@ BEGIN
 END;
 CREATE TRIGGER IF NOT EXISTS write_counter_rule_overrides_delete
 AFTER DELETE ON "rule_overrides"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
-CREATE TRIGGER IF NOT EXISTS write_counter_rule_overrides_new_insert
-AFTER INSERT ON "rule_overrides_new"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
-CREATE TRIGGER IF NOT EXISTS write_counter_rule_overrides_new_update
-AFTER UPDATE ON "rule_overrides_new"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
-CREATE TRIGGER IF NOT EXISTS write_counter_rule_overrides_new_delete
-AFTER DELETE ON "rule_overrides_new"
 BEGIN
   UPDATE write_counter SET value = value + 1 WHERE id = 1;
 END;
@@ -1038,36 +813,6 @@ BEGIN
 END;
 CREATE TRIGGER IF NOT EXISTS write_counter_users_delete
 AFTER DELETE ON "users"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
-CREATE TRIGGER IF NOT EXISTS write_counter_users_new_insert
-AFTER INSERT ON "users_new"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
-CREATE TRIGGER IF NOT EXISTS write_counter_users_new_update
-AFTER UPDATE ON "users_new"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
-CREATE TRIGGER IF NOT EXISTS write_counter_users_new_delete
-AFTER DELETE ON "users_new"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
-CREATE TRIGGER IF NOT EXISTS write_counter_users_v2_insert
-AFTER INSERT ON "users_v2"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
-CREATE TRIGGER IF NOT EXISTS write_counter_users_v2_update
-AFTER UPDATE ON "users_v2"
-BEGIN
-  UPDATE write_counter SET value = value + 1 WHERE id = 1;
-END;
-CREATE TRIGGER IF NOT EXISTS write_counter_users_v2_delete
-AFTER DELETE ON "users_v2"
 BEGIN
   UPDATE write_counter SET value = value + 1 WHERE id = 1;
 END;

@@ -1062,34 +1062,41 @@ test("بند ٣٥: نائب المدير ما يعتمدش جزاء هو الل�
          VALUES ('${deputyUserId}', '${key}', 'grant')`);
   }
 
+  // (١) النائب بيعمل جزاء بنفسه: نافذ على طول زي ops — الاعتماد مش مطلوب منه.
   const item = await makeCatalogItem(`جزاء نائب اعتماد ذاتي ${RUN}297`, 1);
   const created = await post("/v1/penalties",
     { employee_id: worker.employee.id, catalog_id: item.id, reason: "جزاء نائب" }, deputyHeaders);
   assert.ok([200, 201].includes(created.status), `إنشاء جزاء النائب فشل: ${created.status} ${await created.clone().text()}`);
   const penalty = await created.json();
-  // جزاء النائب مش نافذ على طول زي جزاء ops: لازم اعتماد.
-  assert.equal(penalty.ops_approval_status, "pending",
-    `جزاء النائب لازم يستنى اعتماد: ${JSON.stringify(penalty)}`);
+  assert.equal(penalty.ops_approval_status, "not_required",
+    `جزاء النائب نافذ على طول: ${JSON.stringify(penalty)}`);
 
-  const self = await post(`/v1/penalties/${penalty.id}/approve`, {}, deputyHeaders);
+  // (٢) الحارس: جزاء مستني اعتماد والنائب هو اللي أنشأه ⇒ ٤٠٣ والجزاء يفضل معلّق.
+  const day = today();
+  const selfItem = await makeCatalogItem(`جزاء نائب اعتماد ذاتي ٢ ${RUN}297`, 1);
+  const selfPenaltyId = crypto.randomUUID();
+  sql(`INSERT INTO penalties (id, employee_id, catalog_id, amount_piasters, work_date, reason,
+                              status, ops_approval_status, created_by_user_id)
+       VALUES ('${selfPenaltyId}', '${worker.employee.id}', '${selfItem.id}', 1000, '${day}',
+               'جزاء نائب معلّق', 'active', 'pending', '${deputyUserId}')`);
+  const self = await post(`/v1/penalties/${selfPenaltyId}/approve`, {}, deputyHeaders);
   assert.equal(self.status, 403, `النائب ما يعتمدش اللي أنشأه: ${self.status} ${await self.clone().text()}`);
-  const still = sql(`SELECT ops_approval_status FROM penalties WHERE id = '${penalty.id}'`);
+  const still = sql(`SELECT ops_approval_status FROM penalties WHERE id = '${selfPenaltyId}'`);
   assert.match(still, /"ops_approval_status":\s*"pending"/, `الجزاء لازم يفضل معلّق: ${still}`);
 
-  // والتأكيد إن السبب مش نقص صلاحية: بند تاني أنشأه ops، والنائب بيعتمده فعلاً.
-  const opsItem = await makeCatalogItem(`جزاء يعتمده النائب ${RUN}297`, 1);
-  const opsCreated = await post("/v1/penalties",
-    { employee_id: worker.employee.id, catalog_id: opsItem.id, reason: "جزاء ops" }, admin);
-  assert.ok([200, 201].includes(opsCreated.status), `إنشاء جزاء ops فشل: ${opsCreated.status} ${await opsCreated.clone().text()}`);
-  const opsPenalty = await opsCreated.json();
+  // (٣) ونفس النائب بيعتمد جزاء عمله حد تاني — يعني الرفض سببه الاعتماد الذاتي مش نقص صلاحية.
   const opsUserId = JSON.parse(sql(`SELECT id FROM users WHERE role_id = 'role-ops' LIMIT 1`))[0].results[0].id;
-  // جزاء ops نافذ على طول، فبنحوّله لمعلّق عشان نجرّب الاعتماد من النائب.
-  sql(`UPDATE penalties SET ops_approval_status = 'pending', created_by_user_id = '${opsUserId}' WHERE id = '${opsPenalty.id}'`);
-  const approved = await post(`/v1/penalties/${opsPenalty.id}/approve`, {}, deputyHeaders);
+  const otherItem = await makeCatalogItem(`جزاء يعتمده النائب ${RUN}297`, 1);
+  const otherPenaltyId = crypto.randomUUID();
+  sql(`INSERT INTO penalties (id, employee_id, catalog_id, amount_piasters, work_date, reason,
+                              status, ops_approval_status, created_by_user_id)
+       VALUES ('${otherPenaltyId}', '${worker.employee.id}', '${otherItem.id}', 1000, '${day}',
+               'جزاء ops معلّق', 'active', 'pending', '${opsUserId}')`);
+  const approved = await post(`/v1/penalties/${otherPenaltyId}/approve`, {}, deputyHeaders);
   assert.ok([200, 204].includes(approved.status),
     `النائب لازم يعتمد جزاء غيره: ${approved.status} ${await approved.clone().text()}`);
 
-  sql(`DELETE FROM penalties WHERE id IN ('${penalty.id}', '${opsPenalty.id}')`);
+  sql(`DELETE FROM penalties WHERE id IN ('${penalty.id}', '${selfPenaltyId}', '${otherPenaltyId}')`);
   for (const key of deputyGrants) {
     sql(`DELETE FROM user_permissions WHERE user_id = '${deputyUserId}' AND permission_key = '${key}'`);
   }

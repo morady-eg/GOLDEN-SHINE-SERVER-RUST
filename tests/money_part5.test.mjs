@@ -1053,11 +1053,13 @@ test("بند ٣٥: نائب المدير ما يعتمدش جزاء هو الل�
   assert.equal(deputyLogin.status, 200, `دخول النائب فشل: ${deputyLogin.status}`);
   const deputyHeaders = { authorization: `Bearer ${(await deputyLogin.json()).token}` };
 
-  // الصلاحيات الثلاث بمنح صريح، عشان الاختبار يقيس حارس الاعتماد الذاتي نفسه
-  // مش صلاحيات الدور الافتراضية.
-  for (const key of ["penalties.create", "penalties.approve", "penalties.cancel"]) {
-    const granted = await put(`/v1/users/${deputyUserId}/permissions`, { key, effect: "grant" }, admin);
-    assert.equal(granted.status, 200, `منح ${key} للنائب فشل: ${granted.status} ${await granted.clone().text()}`);
+  // الصلاحيات الثلاث بمنح شخصي مباشر في القاعدة: دور GM مش معاه صلاحيات الجزاء،
+  // وواجهة المنح بترفض المنح لرتبة النائب (٤٠٣ «المنح مرفوض»). الاختبار هنا بيقيس
+  // حارس الاعتماد الذاتي، مش مسار المنح.
+  const deputyGrants = ["penalties.create", "penalties.approve", "penalties.cancel"];
+  for (const key of deputyGrants) {
+    sql(`INSERT OR IGNORE INTO user_permissions (user_id, permission_key, effect)
+         VALUES ('${deputyUserId}', '${key}', 'grant')`);
   }
 
   const item = await makeCatalogItem(`جزاء نائب اعتماد ذاتي ${RUN}297`, 1);
@@ -1088,6 +1090,9 @@ test("بند ٣٥: نائب المدير ما يعتمدش جزاء هو الل�
     `النائب لازم يعتمد جزاء غيره: ${approved.status} ${await approved.clone().text()}`);
 
   sql(`DELETE FROM penalties WHERE id IN ('${penalty.id}', '${opsPenalty.id}')`);
+  for (const key of deputyGrants) {
+    sql(`DELETE FROM user_permissions WHERE user_id = '${deputyUserId}' AND permission_key = '${key}'`);
+  }
 });
 
 test("بند ٩ (حكم المراجع): بصمة متأخرة من غير وردية = رفض واضح، مش خصم صفر", async () => {

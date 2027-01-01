@@ -1261,7 +1261,28 @@ async fn can_view(
         return Ok(true);
     }
     if gs_owns_supervisor(actor, supervisor) {
-        return Ok(true);
+        // بند ٥٦: تطابق المعرّف لوحده مش كفاية — المشرف الموقوف/الخارج أو اللي وظيفته
+        // ما بقتش تسمح بالإشراف ما يقدرش يقرا حضور موظفينه.
+        let database = db(env)?;
+        #[derive(Deserialize)]
+        struct EligibilityRow {
+            status: String,
+            can_supervise: i64,
+        }
+        let eligible = bound(
+            &database,
+            "SELECT e.status AS status,
+                    COALESCE((SELECT f.can_supervise FROM job_title_flags f WHERE f.job_id = e.job_id), 0)
+                      AS can_supervise
+               FROM employees e WHERE e.id = ?1",
+            &[wasm_bindgen::JsValue::from_str(actor.employee_id.as_deref().unwrap_or_default())],
+        )?
+        .first::<EligibilityRow>(None)
+        .await
+        .map_err(|_| ApiError::Internal("failed to read supervisor eligibility"))?
+        .map(|row| row.status == "active" && row.can_supervise == 1)
+        .unwrap_or(false);
+        return Ok(eligible);
     }
     if actor.employee_id.as_deref() == Some(employee_id) {
         let permissions = crate::parts::security::routes::permissions_of(env, &actor.id).await?;

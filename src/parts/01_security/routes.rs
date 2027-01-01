@@ -336,6 +336,10 @@ pub(crate) async fn run_batch_n(
         if text.contains("month_closed") {
             return ApiError::Conflict("الشهر ده مقفول — مينفعش تتسجل فيه حركة");
         }
+        // بند ٣٨: تصادم قيد فريد (زي موظف واحد = حساب واحد) سباق حقيقي مش خطأ سيرفر.
+        if text.contains("UNIQUE constraint failed") {
+            return ApiError::Conflict("القيمة مكررة — في سجل تاني بنفس البيانات");
+        }
         worker::console_error!("batch failed: {error}");
         ApiError::Internal("transaction failed")
     })?;

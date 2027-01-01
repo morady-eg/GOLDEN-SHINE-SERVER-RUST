@@ -349,7 +349,36 @@ pub async fn get_employee(req: &Request, env: &Env, id: &str) -> Result<Response
     let is_full = matches!(actor.role_code.as_str(), "ops" | "deputy");
     let supervises = actor.employee_id.as_deref().is_some()
         && row.supervisor_id.as_deref() == actor.employee_id.as_deref();
-    let can_view = is_full || is_self || (actor.role_code == "gs" && supervises);
+    // بند ٥٦: تطابق المعرّف لوحده مش كفاية — المشرف لازم يكون نشط ووظيفته لسه بتسمح بالإشراف.
+    // من غير الفحص ده، مشرف اتحوّل suspended/left (أو وظيفته اتغيّرت) كان لسه بيقرا ملفات موظفينه.
+    let supervisor_eligible = if actor.role_code == "gs" {
+        match actor.employee_id.as_deref() {
+            Some(own) => {
+                #[derive(Deserialize)]
+                struct EligibilityRow {
+                    status: String,
+                    can_supervise: i64,
+                }
+                bound(
+                    &db,
+                    "SELECT e.status AS status,
+                            COALESCE((SELECT f.can_supervise FROM job_title_flags f WHERE f.job_id = e.job_id), 0)
+                              AS can_supervise
+                       FROM employees e WHERE e.id = ?1",
+                    &[wasm_bindgen::JsValue::from_str(own)],
+                )?
+                .first::<EligibilityRow>(None)
+                .await
+                .map_err(|_| ApiError::Internal("failed to read supervisor eligibility"))?
+                .map(|value| value.status == "active" && value.can_supervise == 1)
+                .unwrap_or(false)
+            }
+            None => false,
+        }
+    } else {
+        true
+    };
+    let can_view = is_full || is_self || (actor.role_code == "gs" && supervises && supervisor_eligible);
     if !can_view {
         return Err(ApiError::Forbidden("مش مسموح تشوف ملف الموظف ده"));
     }

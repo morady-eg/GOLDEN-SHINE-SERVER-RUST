@@ -198,10 +198,14 @@ pub async fn deliver(
 /// غير كده الفشل مؤقت (شبكة، ٥٠٠، حد معدل) والتوكن بيفضل شغال.
 fn permanent_token_failure(message: &str) -> bool {
     let upper = message.to_uppercase();
-    upper.contains("UNREGISTERED")
-        || upper.contains("NOT_FOUND")
-        || upper.contains("NOT REGISTERED")
-        || upper.contains("INVALID_ARGUMENT")
+    // `UNREGISTERED` / `NOT_FOUND` معناهم التوكن نفسه مات (التطبيق اتحذف/اتعاد تثبيته).
+    if upper.contains("UNREGISTERED") || upper.contains("NOT REGISTERED") || upper.contains("NOT_FOUND") {
+        return true;
+    }
+    // `INVALID_ARGUMENT` لوحده **مش** دليل: FCM بيستخدمه لأخطاء في حمولة الرسالة كمان،
+    // فتوكن سليم كان بيتعطّل بسبب رسالة غلط. بنعطّله بس لو الرد نفسه بيقول إن التوكن مش صالح.
+    upper.contains("INVALID_ARGUMENT")
+        && (upper.contains("REGISTRATION TOKEN") || upper.contains("TOKEN IS NOT VALID") || upper.contains("INVALID REGISTRATION"))
 }
 
 /// تعطيل توكن بعد رد دائم من FCM (بند ٤٦). التعطيل بيتم مرة واحدة، وبعدها الإرسال

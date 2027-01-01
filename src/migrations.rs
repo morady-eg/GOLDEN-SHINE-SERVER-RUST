@@ -79,4 +79,5 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: "0071_push_tokens_device", sql: include_str!("../migrations/0071_push_tokens_device.sql") },
     Migration { version: "0072_payroll_fixed_month", sql: include_str!("../migrations/0072_payroll_fixed_month.sql") },
     Migration { version: "0073_write_counter", sql: include_str!("../migrations/0073_write_counter.sql") },
+    Migration { version: "0074_users_employee_unique", sql: include_str!("../migrations/0074_users_employee_unique.sql") },
 ];

@@ -1437,17 +1437,22 @@ pub async fn run_now(req: &Request, env: &Env, cfg: &Config) -> Result<Response,
     if !crate::secure::ct_eq(&provided, expected) {
         return Err(ApiError::Forbidden("bad admin token"));
     }
-    let force = req
-        .url()
-        .ok()
-        .and_then(|url| {
-            url.query_pairs()
-                .find(|(key, _)| key == "force")
-                .map(|(_, value)| value.to_string())
-        })
-        // الافتراضي **مش** قسري: التشغيل القسري لازم طلب صريح `?force=1`.
-        .map(|value| value != "0")
-        .unwrap_or(false);
+    // الافتراضي **مش** قسري، والقيمة لازم تكون ٠ أو ١ بالظبط. أي حاجة تانية (abc، 2، فراغ)
+    // خطأ ٤٢٢ واضح — مش «قسري» ومش «متخطّى» بالغلط.
+    let force_param = req.url().ok().and_then(|url| {
+        url.query_pairs()
+            .find(|(key, _)| key == "force")
+            .map(|(_, value)| value.to_string())
+    });
+    let force = match force_param.as_deref() {
+        None | Some("0") => false,
+        Some("1") => true,
+        Some(_) => {
+            return Err(ApiError::Validation(
+                "قيمة force لازم تكون 0 أو 1",
+            ))
+        }
+    };
     let outcome = run(env, cfg, force, Some(req)).await?;
     http::json(
         &serde_json::json!({
@@ -1539,7 +1544,11 @@ mod tests {
         ] {
             assert!(!is_data_table(name), "{name} لازم يتستثنى من النسخة");
         }
-        for name in ["users", "backup_runs", "settings", "attendance", "employee_photos"] {
+        // `backup_runs` بقى metadata تشغيل (سجل النسخ نفسه) — مستبعد من النسخة.
+        for name in ["backup_runs", "write_counter"] {
+            assert!(!is_data_table(name), "{name} metadata تشغيل ولازم يتستثنى من النسخة");
+        }
+        for name in ["users", "settings", "attendance", "employee_photos"] {
             assert!(is_data_table(name), "{name} بيانات عمل ولازم تتصدّر");
         }
     }

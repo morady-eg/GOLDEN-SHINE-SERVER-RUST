@@ -423,3 +423,28 @@ test("قفل بحاجز: الشهر بيتغيّر أثناء السباق = ٤�
   assert.equal(readState(sql(`SELECT status FROM payroll_months WHERE month = '${MONTH}'`)).status, "locked",
     "حالة الشهر ما تتغيّرش من الطلب الخاسر");
 });
+
+test("بند ٤٤: نائب المدير ما يقفلش الشهر ولا يعيد فتحه — Ops بس", async () => {
+  const headers = await ops();
+  const mobile = `011${RUN}44${String(Date.now()).slice(-5)}`.slice(0, 11);
+  const created = await post("/v1/users", { mobile, role_code: "deputy", password: "Deputy-Close-44!" }, headers);
+  assert.ok([201, 409].includes(created.status), `إنشاء نائب المدير: ${created.status} ${await created.clone().text()}`);
+  const login = await post("/v1/auth/login", {
+    mobile, password: "Deputy-Close-44!", device_fingerprint: `device-p7-deputy-${RUN}`,
+  });
+  assert.equal(login.status, 200, `دخول نائب المدير: ${login.status} ${await login.clone().text()}`);
+  const deputy = { authorization: `Bearer ${(await login.json()).token}` };
+
+  const deputyClose = await post(`/v1/payroll/months/${MONTH}/close`, {}, deputy);
+  assert.equal(deputyClose.status, 403, `نائب المدير ما يقفلش: ${deputyClose.status} ${await deputyClose.clone().text()}`);
+  const closeBody = await deputyClose.json();
+  assert.equal(closeBody.error.code, "forbidden", `كود الرفض: ${JSON.stringify(closeBody)}`);
+
+  const deputyReopen = await post(`/v1/payroll/months/${MONTH}/reopen`, { reason: "محاولة نائب المدير" }, deputy);
+  assert.equal(deputyReopen.status, 403, `نائب المدير ما يعيدش الفتح: ${deputyReopen.status}`);
+
+  // Ops بيعدّي بوابة الصلاحية: الشهر ده مش مستني اعتماد، فالرد ٤٠٩ مش ٤٠٣.
+  const opsClose = await post(`/v1/payroll/months/${MONTH}/close`, {}, headers);
+  assert.notEqual(opsClose.status, 403, `Ops لازم يعدّي بوابة الصلاحية: ${opsClose.status}`);
+  assert.ok([200, 409].includes(opsClose.status), `رد Ops: ${opsClose.status} ${await opsClose.clone().text()}`);
+});

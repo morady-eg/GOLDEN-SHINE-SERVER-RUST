@@ -359,6 +359,10 @@ pub async fn readiness(req: Request, env: &Env, month: &str) -> Result<Response,
 /// `POST /v1/payroll/months/:month/close` — حساب + تجميد + انتظار الاعتماد.
 pub async fn close_month(mut req: Request, env: &Env, month: &str) -> Result<Response, ApiError> {
     let actor = require(&req, env, "payroll.lock").await?;
+    // بند ٤٤: القفل تنفيذ Ops. نائب المدير بيعتمد القفل، مش بينفّذه.
+    if actor.role_code != "ops" {
+        return Err(ApiError::Forbidden("قفل الشهر لمدير التشغيل بس"));
+    }
     check_month(month)?;
     let current = today_cairo()?;
     // ما يتقفلش قبل أول يوم من الشهر اللي بعده (بتوقيت القاهرة).
@@ -460,6 +464,10 @@ pub async fn approve_month(mut req: Request, env: &Env, month: &str) -> Result<R
 /// `POST /v1/payroll/months/:month/reopen` — إعادة فتح بسبب مسجل.
 pub async fn reopen_month(mut req: Request, env: &Env, month: &str) -> Result<Response, ApiError> {
     let actor = require(&req, env, "payroll.lock").await?;
+    // بند ٤٤: إعادة فتح الشهر صلاحية Ops بس — نائب المدير بيعتمد، مش بيفتح.
+    if actor.role_code != "ops" {
+        return Err(ApiError::Forbidden("إعادة فتح الشهر لمدير التشغيل بس"));
+    }
     check_month(month)?;
     let body: ReopenBody = req
         .json()

@@ -1013,13 +1013,13 @@ test("بند ٣٥: جزاء ops نافذ على طول، والاعتماد ال
 test("بند ٣٥: نائب المدير ما يعتمدش جزاء هو اللي أنشأه، والجزاء يفضل معلّق", async () => {
   await opsSession();
   const admin = await ops();
-  const worker = await makeEmployee(296);
+  const worker = await makeEmployee(302);
   await setSalary(worker.employee.id, 900000);
-  const deputyEmployee = await makeEmployee(297);
+  const deputyEmployee = await makeEmployee(303);
 
   // حساب نائب المدير: أول دخول بيطلب تغيير كلمة السر، فبنلف الدورة كاملة.
   const deputyPassword = "Deputy-Money-2026!";
-  const deputyMobile = `0100009${tail4(297)}`;
+  const deputyMobile = `0100009${tail4(303)}`;
   const createdUser = await post("/v1/users", {
     mobile: deputyMobile, role_code: "deputy", password: deputyPassword,
     employee_id: deputyEmployee.employee.id,

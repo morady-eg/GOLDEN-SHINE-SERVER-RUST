@@ -639,7 +639,8 @@ test("بند ٤٦: رد FCM دائم (UNREGISTERED) بيعطّل التوكن ت
        VALUES ('notifications.fcm_test_mode', 'unregistered', 'text', 'notifications', 'وضع محاكاة FCM')
        ON CONFLICT(key) DO UPDATE SET value = 'unregistered'`);
   try {
-    const userId = rows(sql("SELECT id FROM users WHERE mobile = '01000000001'"))[0].id;
+    // صاحب التوكن اللي سجلناه فوق (الموبايل مخزّن بصمة/تشفير، مش نص).
+    const userId = rows(sql(`SELECT user_id FROM push_tokens WHERE token = '${token}'`))[0].user_id;
     const noteId = `note-unreg-${RUN}`;
     sql(`INSERT INTO notifications (id, user_id, kind, title_ar, body_ar, data_json, status, dedupe_key)
          VALUES ('${noteId}', '${userId}', 'checkin_reminder', 'اختبار', 'اختبار', '{}', 'queued', 'dedupe-unreg-${RUN}')`);

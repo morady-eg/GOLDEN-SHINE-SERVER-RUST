@@ -1032,7 +1032,7 @@ test("بند ٣٥: نائب المدير ما يعتمدش جزاء هو الل�
   const deputyMobile = `0100009${tail4(303)}`;
   const createdUser = await post("/v1/users", {
     mobile: deputyMobile, role_code: "deputy", password: deputyPassword,
-    employee_id: deputyEmployee.employee.id,
+    employee_id: deputyEmployee.id,
   }, admin);
   assert.equal(createdUser.status, 201, `إنشاء حساب النائب فشل: ${createdUser.status} ${await createdUser.clone().text()}`);
   const deputyUserId = (await createdUser.json()).user_id;

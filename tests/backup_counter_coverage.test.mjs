@@ -91,8 +91,10 @@ const importPayload = (index) => ({
 test("بند ٦٦: استيراد موظفين أثناء تشغيل نسخة = النسخة done مش verified", async () => {
   const token = await opsToken();
   const { pending, barrier, id } = await pausedBackup("cntimport");
-  const res = await post("/v1/employees/import", importPayload(1), { authorization: `Bearer ${token}` });
-  assert.equal(res.status, 201, `الاستيراد فشل: ${res.status} ${await res.clone().text()}`);
+  const payload = importPayload(1);
+  const res = await post("/v1/employees/import", payload, { authorization: `Bearer ${token}` });
+  const resBody = await res.clone().text();
+  assert.equal(res.status, 201, `الاستيراد فشل: ${res.status} — ${resBody} — الصف: ${JSON.stringify(payload.rows[0])}`);
 
   release(barrier);
   const response = await pending;
@@ -109,11 +111,13 @@ test("بند ٦٦: كتابة سجل الأخطاء (٥٠٠) أثناء تشغي
   const token = await opsToken();
   const before = one(sql("SELECT count(*) AS c FROM error_log"));
   const { pending, barrier, id } = await pausedBackup("cntlog");
-  const res = await post("/v1/employees/import", importPayload(2), {
+  const payload = importPayload(2);
+  const res = await post("/v1/employees/import", payload, {
     authorization: `Bearer ${token}`,
     "x-fault": "employee_tx",
   });
-  assert.equal(res.status, 500, `العطل لازم يرجّع ٥٠٠: ${res.status}`);
+  const resBody = await res.clone().text();
+  assert.equal(res.status, 500, `العطل لازم يرجّع ٥٠٠: ${res.status} — ${resBody} — الصف: ${JSON.stringify(payload.rows[0])}`);
   const after = one(sql("SELECT count(*) AS c FROM error_log"));
   assert.equal(after, before + 1, `سجل الأخطاء اتكتب: ${before} → ${after}`);
 

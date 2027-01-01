@@ -10,7 +10,6 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import { bootstrapAndRotate } from "./support.mjs";
 
 import { sql } from "./local-sql.mjs";
@@ -23,6 +22,7 @@ const RUN = String(10 + Math.floor(Math.random() * 90));
 const SEED = String(Date.now()).slice(-6);
 
 const __clientIp = () => `10.${Math.floor(Math.random() * 250) + 1}.${Math.floor(Math.random() * 250) + 1}.${Math.floor(Math.random() * 250) + 1}`;
+const put = (path, body, headers = {}) => call("PUT", path, body, headers);
 const post = (path, body, headers = {}) =>
   fetch(`${BASE}${path}`, {
     method: "POST",
@@ -71,27 +71,49 @@ async function pausedBackup(tag) {
 const release = (barrier) =>
   sql(`INSERT OR IGNORE INTO _test_barrier (key, tag) VALUES ('${barrier}', 'go:${barrier}')`);
 
-const fixture = JSON.parse(await readFile(new URL("./fixtures/employees-import.json", import.meta.url), "utf8"));
 let uniqueSeq = 0;
 const uniqueMobile = () => {
   uniqueSeq += 1;
   return `01${SEED.slice(0, 4)}${String(uniqueSeq).padStart(5, "0")}`;
 };
 const uniqueNationalId = () => `29${SEED.slice(0, 4)}${String(uniqueSeq).padStart(8, "0")}`;
-/** صف استيراد صالح من الـfixture بأرقام فريدة (الوظيفة/الوردية/الموقع من التأسيس). */
-const importPayload = (index) => ({
+
+/** وظيفة ووردية وموقع بيتعملوا في الاختبار نفسه — الاستيراد ما يعتمدش على بيانات مرحلة تانية. */
+async function seedRefs(headers) {
+  const tag = `${RUN}-${Date.now()}`;
+  const job = await (await post("/v1/job-titles", { name_ar: `وظيفة عدّاد ${tag}`, department: "التنفيذ" }, headers)).json();
+  const shift = await (await post("/v1/shifts", { name_ar: `وردية عدّاد ${tag}`, start_time: "08:00", duration_min: 480 }, headers)).json();
+  const site = await (await post("/v1/sites", {
+    name_ar: `موقع عدّاد ${tag}`,
+    lat: 31.2 + Math.random() * 0.3,
+    lng: 29.9 + Math.random() * 0.3,
+  }, headers)).json();
+  assert.ok(job.id, `الوظيفة ما اتخلقتش: ${JSON.stringify(job)}`);
+  assert.ok(shift.id, `الوردية ما اتخلقتش: ${JSON.stringify(shift)}`);
+  assert.ok(site.id, `الموقع ما اتخلقش: ${JSON.stringify(site)}`);
+  const attached = await put(`/v1/sites/${site.id}/shifts`, { shift_ids: [shift.id] }, headers);
+  assert.equal(attached.status, 200, `ربط الوردية: ${attached.status}`);
+  return { job: job.id, shift: shift.id, site: site.id };
+}
+
+/** صف استيراد صالح بأرقام فريدة ومراجع من نفس التشغيل. */
+const importPayload = (index, refs) => ({
   rows: [{
-    ...fixture.rows[0],
     name_ar: `موظف عدّاد ${index}`,
     mobile: uniqueMobile(),
     national_id: uniqueNationalId(),
+    job: refs.job,
+    shift: refs.shift,
+    site: refs.site,
+    hired_at: "2026-12-01",
   }],
 });
 
 test("بند ٦٦: استيراد موظفين أثناء تشغيل نسخة = النسخة done مش verified", async () => {
   const token = await opsToken();
   const { pending, barrier, id } = await pausedBackup("cntimport");
-  const payload = importPayload(1);
+  const refs = await seedRefs(await opsToken());
+  const payload = importPayload(1, refs);
   const res = await post("/v1/employees/import", payload, { authorization: `Bearer ${token}` });
   const resBody = await res.clone().text();
   assert.equal(res.status, 201, `الاستيراد فشل: ${res.status} — ${resBody} — الصف: ${JSON.stringify(payload.rows[0])}`);
@@ -111,7 +133,8 @@ test("بند ٦٦: كتابة سجل الأخطاء (٥٠٠) أثناء تشغي
   const token = await opsToken();
   const before = one(sql("SELECT count(*) AS c FROM error_log"));
   const { pending, barrier, id } = await pausedBackup("cntlog");
-  const payload = importPayload(2);
+  const refs = await seedRefs(await opsToken());
+  const payload = importPayload(2, refs);
   const res = await post("/v1/employees/import", payload, {
     authorization: `Bearer ${token}`,
     "x-fault": "employee_tx",

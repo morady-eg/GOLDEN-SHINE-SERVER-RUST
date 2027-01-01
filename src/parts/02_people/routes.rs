@@ -876,6 +876,15 @@ pub async fn set_employee_status(mut req: Request, env: &Env, id: &str) -> Resul
                     wasm_bindgen::JsValue::from_str(&current.status),
                 ],
             ),
+            // بند ٥٦: موظف مش نشط ما يفضلش مشرف على أي موقع. صفوف الإشراف بتتشال
+            // مع تغيير الحالة، والفحص في `scope_site_ids` بيمسك لو الوظيفة اتغيرت.
+            (
+                "DELETE FROM site_supervisors WHERE employee_id = ?1 AND ?2 <> 'active'",
+                vec![
+                    wasm_bindgen::JsValue::from_str(id),
+                    wasm_bindgen::JsValue::from_str(target),
+                ],
+            ),
             (
                 "INSERT INTO audit_log (actor_user_id, actor_role, action, entity_type, entity_id, old_value, new_value)
                  SELECT ?1, ?2, 'employee.status', 'employee', ?3, ?4, ?5

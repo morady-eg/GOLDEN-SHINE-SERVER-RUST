@@ -36,6 +36,28 @@ pub(super) async fn scope_site_ids(db: &worker::D1Database, actor: &UserRow) -> 
     let Some(employee_id) = actor.employee_id.as_deref() else {
         return Ok(Some(HashSet::new()));
     };
+    // بند ٥٦: الإشراف بيتسحب فورًا لو الموظف مش نشط أو وظيفته ما بقتش تسمح بالإشراف
+    // (`job_title_flags.can_supervise`)، حتى لو صف الإشراف لسه في `site_supervisors`.
+    #[derive(Deserialize)]
+    struct EligibilityRow {
+        status: String,
+        can_supervise: i64,
+    }
+    let eligibility = bound(
+        db,
+        "SELECT e.status AS status,
+                COALESCE((SELECT f.can_supervise FROM job_title_flags f WHERE f.job_id = e.job_id), 0)
+                  AS can_supervise
+           FROM employees e WHERE e.id = ?1",
+        &[wasm_bindgen::JsValue::from_str(employee_id)],
+    )?
+    .first::<EligibilityRow>(None)
+    .await
+    .map_err(|_| ApiError::Internal("failed to read supervisor eligibility"))?;
+    match eligibility {
+        Some(row) if row.status == "active" && row.can_supervise == 1 => {}
+        _ => return Ok(Some(HashSet::new())),
+    }
     let rows = bound(
         db,
         "SELECT site_id FROM site_supervisors WHERE employee_id = ?1",

@@ -1015,7 +1015,17 @@ test("بند ٣٥: نائب المدير ما يعتمدش جزاء هو الل�
   const admin = await ops();
   const worker = await makeEmployee(302);
   await setSalary(worker.employee.id, 900000);
-  const deputyEmployee = await makeEmployee(303);
+  // الموظف النائب بيتعمل مباشرة من غير makeEmployee، لأن makeEmployee بيعمل حساب
+  // بدور employee والموظف الواحد ليه حساب واحد بس.
+  const deputyEmployee = await (await post("/v1/employees", {
+    name_ar: `نائب مالية 303-${RUN}`,
+    mobile: `0100001${tail4(303)}`,
+    national_id: `29001014${tail6(303)}`,
+    job_id: JOB,
+    shift_id: SHIFT,
+    hired_at: "2026-12-01",
+  }, admin)).json();
+  assert.ok(deputyEmployee.id, `الموظف النائب ما اتخلقش: ${JSON.stringify(deputyEmployee)}`);
 
   // حساب نائب المدير: أول دخول بيطلب تغيير كلمة السر، فبنلف الدورة كاملة.
   const deputyPassword = "Deputy-Money-2026!";

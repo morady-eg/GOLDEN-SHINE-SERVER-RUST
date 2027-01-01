@@ -332,7 +332,7 @@ test("مراجعة P1-٧: بصمة بموقع وهمي (mock) بتروح مرا�
 
 test("بند ٤٥: تعديل الوردية والسماح والمعدل بعد البصمة ما بيغيّرش حسابها", async () => {
   // وردية بدأت قبل ٢٠ دقيقة: البصمة دلوقتي متأخرة ~٢٠ دقيقة.
-  const worker = await makeWorker(`${RUN}36`);
+  const worker = await makeWorker(`${RUN}39`);
   const emp = { authorization: `Bearer ${worker.token}` };
   const headers = await ops();
 

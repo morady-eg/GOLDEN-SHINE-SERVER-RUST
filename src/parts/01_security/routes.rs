@@ -317,7 +317,7 @@ async fn notify_device_pending(
 /// بينفّذ مجموعة statements في batch واحد (ذري).
 /// نقطة الزيادة المركزية لعدّاد الكتابة (بند ٦٦): كل batch كتابة بيعدّي من هنا، فالعدّاد
 /// بيزيد مرة واحدة في آخر الـbatch. مفيش موضع تاني بيلمس العدّاد، فمحدش يقدر ينساه.
-const WRITE_COUNTER_BUMP: &str = "UPDATE write_counter SET value = value + 1 WHERE id = 1";
+pub(crate) const WRITE_COUNTER_BUMP: &str = "UPDATE write_counter SET value = value + 1 WHERE id = 1";
 
 pub(crate) async fn run_batch_n(
     db: &worker::D1Database,

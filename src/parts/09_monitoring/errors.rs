@@ -45,7 +45,12 @@ pub async fn record(env: &Env, cfg: &Config, path: &str, method: &str, err: &Api
     ) else {
         return;
     };
-    let _ = statement.run().await;
+    // بند ٦٦: تسجيل الخطأ كتابة برضه — لازم يرفع عدّاد الكتابة في نفس الـbatch،
+    // وإلا نسخة احتياطية شغالة وسجل الأخطاء بيتكتب تحتها تفضل `verified` غلط.
+    let Ok(bump) = bound(&database, crate::parts::security::routes::WRITE_COUNTER_BUMP, &[]) else {
+        return;
+    };
+    let _ = database.batch(vec![statement, bump]).await;
 }
 
 /// التاريخ المسموح: `YYYY-MM-DD` أو ISO 8601 (`YYYY-MM-DDTHH:MM[:SS[.mmm]][Z|±HH:MM]`).

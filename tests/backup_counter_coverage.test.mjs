@@ -1,0 +1,122 @@
+/**
+ * بند ٦٦ (تكملة): كل مسارات الكتابة جوه التطبيق لازم ترفع عدّاد الكتابة.
+ *
+ * المراجع لاحظ إن مسارين بيفلتوا من الزيادة المركزية:
+ *  - استيراد الموظفين (`run_batch_raw` في 02_people/routes.rs).
+ *  - سجل الأخطاء (`error_log::record` في monitoring/errors.rs) — كل ٥٠٠ بيتكتب.
+ *
+ * الاختبار بيوقف نسخة احتياطية عند نقطة التحقق، بيكتب من المسارين، وبعدين يفكّ الحاجز:
+ * النسخة لازم تبقى `done` مش `verified`.
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { bootstrapAndRotate } from "./support.mjs";
+
+import { sql } from "./local-sql.mjs";
+const one = (out, key = "c") => Number((out.match(new RegExp(`"${key}":\\s*(-?\\d+)`)) || [])[1] ?? -1);
+
+const BASE = process.env.BASE_URL ?? "http://127.0.0.1:8787";
+const MIGRATE = process.env.MIGRATE_TOKEN ?? "local-dev-migrate-token";
+const PASSWORD = "Staging-Pass-1";
+const RUN = String(10 + Math.floor(Math.random() * 90));
+const SEED = String(Date.now()).slice(-6);
+
+const __clientIp = () => `10.${Math.floor(Math.random() * 250) + 1}.${Math.floor(Math.random() * 250) + 1}.${Math.floor(Math.random() * 250) + 1}`;
+const post = (path, body, headers = {}) =>
+  fetch(`${BASE}${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "cf-connecting-ip": __clientIp(), ...headers },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+
+let opsCached = null;
+async function opsToken() {
+  if (opsCached) return opsCached;
+  await bootstrapAndRotate("01000000001");
+  const res = await post("/v1/auth/login", {
+    mobile: "01000000001", password: PASSWORD, device_fingerprint: `device-counter-${RUN}`,
+  });
+  assert.equal(res.status, 200, `دخول ops فشل: ${res.status}`);
+  opsCached = (await res.json()).token;
+  return opsCached;
+}
+
+/** بيوقف نسخة احتياطية عند نقطة التحقق وبيرجّع مقبض التشغيل. */
+async function pausedBackup(tag) {
+  sql("CREATE TABLE IF NOT EXISTS _test_barrier (key TEXT NOT NULL, tag TEXT PRIMARY KEY, at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))");
+  const barrier = `${tag}-${RUN}-${Date.now()}`;
+  const pending = post("/v1/admin/backup-run?force=1", {}, {
+    "x-migrate-token": MIGRATE,
+    "x-fault": "backup_verify_pause",
+    "x-barrier": barrier,
+    "x-barrier-tag": `${tag}-${barrier}`,
+    "x-barrier-count": "1",
+    "x-barrier-go": "1",
+  });
+  let paused = 0;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    paused = one(sql(`SELECT count(*) AS c FROM _test_barrier WHERE key = '${barrier}'`));
+    if (paused > 0) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.equal(paused, 1, "النسخة وقفت عند نقطة التحقق");
+  const id = JSON.parse(
+    sql(`SELECT id FROM backup_runs WHERE status = 'pending' ORDER BY at DESC LIMIT 1`),
+  )[0].results[0].id;
+  assert.ok(id, "فيه صف pending للتشغيل");
+  return { pending, barrier, id };
+}
+
+const release = (barrier) =>
+  sql(`INSERT OR IGNORE INTO _test_barrier (key, tag) VALUES ('${barrier}', 'go:${barrier}')`);
+
+const importPayload = (index) => ({
+  rows: [{
+    name_ar: `موظف عدّاد ${index}`,
+    mobile: `012${SEED.slice(0, 5)}${String(index).padStart(3, "0")}`.slice(0, 11),
+    national_id: `2900101${SEED.slice(0, 4)}${String(index).padStart(3, "0")}`.slice(0, 14),
+    job: "11111111-1111-4111-8111-111111111111",
+    shift: "33333333-3333-4333-8333-333333333333",
+    hired_at: "2026-12-01",
+  }],
+});
+
+test("بند ٦٦: استيراد موظفين أثناء تشغيل نسخة = النسخة done مش verified", async () => {
+  const token = await opsToken();
+  const { pending, barrier, id } = await pausedBackup("cntimport");
+  const res = await post("/v1/employees/import", importPayload(1), { authorization: `Bearer ${token}` });
+  assert.equal(res.status, 201, `الاستيراد فشل: ${res.status} ${await res.clone().text()}`);
+
+  release(barrier);
+  const response = await pending;
+  const raw = await response.clone().text();
+  assert.equal(response.status, 200, `التشغيل رجع: ${response.status} ${raw}`);
+  const body = await response.json();
+  assert.equal(body.verified, false, `الكتابة عبر الاستيراد لازم تمنع verified: ${raw}`);
+  assert.equal(body.status, "done", `الحالة: ${raw}`);
+  const row = sql(`SELECT status FROM backup_runs WHERE id = '${id}'`);
+  assert.match(row, /"status":\s*"done"/, `صف التشغيل: ${row}`);
+});
+
+test("بند ٦٦: كتابة سجل الأخطاء (٥٠٠) أثناء تشغيل نسخة = النسخة done مش verified", async () => {
+  const token = await opsToken();
+  const before = one(sql("SELECT count(*) AS c FROM error_log"));
+  const { pending, barrier, id } = await pausedBackup("cntlog");
+  const res = await post("/v1/employees/import", importPayload(2), {
+    authorization: `Bearer ${token}`,
+    "x-fault": "employee_tx",
+  });
+  assert.equal(res.status, 500, `العطل لازم يرجّع ٥٠٠: ${res.status}`);
+  const after = one(sql("SELECT count(*) AS c FROM error_log"));
+  assert.equal(after, before + 1, `سجل الأخطاء اتكتب: ${before} → ${after}`);
+
+  release(barrier);
+  const response = await pending;
+  const raw = await response.clone().text();
+  assert.equal(response.status, 200, `التشغيل رجع: ${response.status} ${raw}`);
+  const body = await response.json();
+  assert.equal(body.verified, false, `كتابة سجل الأخطاء لازم تمنع verified: ${raw}`);
+  assert.equal(body.status, "done", `الحالة: ${raw}`);
+  const row = sql(`SELECT status FROM backup_runs WHERE id = '${id}'`);
+  assert.match(row, /"status":\s*"done"/, `صف التشغيل: ${row}`);
+});

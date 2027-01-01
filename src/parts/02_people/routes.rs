@@ -1741,10 +1741,16 @@ async fn run_batch_raw(
     db: &worker::D1Database,
     statements: Vec<(&str, Vec<wasm_bindgen::JsValue>)>,
 ) -> Result<Vec<u32>, String> {
-    let mut prepared = Vec::with_capacity(statements.len());
+    let mut prepared = Vec::with_capacity(statements.len() + 1);
     for (sql, values) in statements {
         prepared.push(bound(db, sql, &values).map_err(|error| error.to_string())?);
     }
+    // بند ٦٦: نفس نقطة الزيادة المركزية — أي batch كتابة في التطبيق بيرفع العدّاد،
+    // بما فيها استيراد الموظفين اللي بيمشي على المسار ده.
+    prepared.push(
+        bound(db, crate::parts::security::routes::WRITE_COUNTER_BUMP, &[])
+            .map_err(|error| error.to_string())?,
+    );
     match db.batch(prepared).await {
         Ok(results) => Ok(results
             .into_iter()

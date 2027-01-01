@@ -111,7 +111,8 @@ test("بند ٥: الموظف بيشوف ملفه بس ومن غير مرتب، 
 test("بند ٥: المشرف العام بيشوف تابعيه بس، وغير التابع 403", async () => {
   const token = await opsToken();
   const headers = { authorization: `Bearer ${token}` };
-  const supervisor = await (await post("/v1/employees", employeeBody("2010"), headers)).json();
+  // بند ٥٦: الإشراف بيتطلب وظيفة بتسمح بالإشراف — المشرف هنا بوظيفة «مشرف عام».
+  const supervisor = await (await post("/v1/employees", employeeBody("2010", { job_id: "job-gs" }), headers)).json();
   const subordinate = await (await post("/v1/employees", employeeBody("2011", { supervisor_id: supervisor.id }), headers)).json();
   const stranger = await (await post("/v1/employees", employeeBody("2012"), headers)).json();
 

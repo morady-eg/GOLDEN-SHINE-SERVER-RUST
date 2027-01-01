@@ -135,7 +135,7 @@ test("بند ٥٦: وظيفة المشرف لما تبقى مش بتسمح با�
 });
 
 test("بند ٥٦: مشرف GS موقوف ما يقدرش يقرا ملف موظف من موظفينه", async () => {
-  const { gs, employee, site } = await makeSupervisor(`${RUN}63`);
+  const { gs, employee, site } = await makeSupervisor(`${RUN}67`);
   const headers = await ops();
   // موظف تاني تحت إشرافه.
   const shift = await (await post("/v1/shifts", {
@@ -168,10 +168,10 @@ test("بند ٥٦: مشرف GS موقوف ما يقدرش يقرا حضور تا
   const { gs, employee, site } = await makeSupervisor(`${RUN}63`);
   const headers = await ops();
   const shift = await (await post("/v1/shifts", {
-    name_ar: `وردية تابع ${RUN}63`, start_time: "08:00", duration_min: 480,
+    name_ar: `وردية تابع ${RUN}67`, start_time: "08:00", duration_min: 480,
   }, headers)).json();
   const subordinate = await (await post("/v1/employees", {
-    name_ar: `تابع حضور ${RUN}63`,
+    name_ar: `تابع حضور ${RUN}67`,
     mobile: uniqueMobile(),
     national_id: `29${TOKEN}${String(seq).padStart(8, "0")}`,
     job_id: "job-marble",

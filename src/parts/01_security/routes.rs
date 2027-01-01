@@ -341,7 +341,9 @@ pub(crate) async fn run_batch_n(
     }
     prepared.push(bound(db, WRITE_COUNTER_BUMP, &[])?);
     let results = db.batch(prepared).await.map_err(|error| {
-        let text = error.to_string();
+        // نص الخطأ الحقيقي جوه `cause`، و`to_string()` على D1Error بيرجّع الشكل الخارجي بس.
+        // من غير `Debug` كان تصادم القيد بيطلع ٥٠٠ لأن الشرط تحت ما بيلاقي «UNIQUE constraint failed».
+        let text = format!("{error:?}");
         // بند ٤٩: حارس الشهر المقفول بيرمي `month_closed` جوه المعاملة نفسها (ترحيل 0075).
         // السباق بيرجع ٤٠٩ مفهوم، مش ٥٠٠.
         if text.contains("month_closed") {

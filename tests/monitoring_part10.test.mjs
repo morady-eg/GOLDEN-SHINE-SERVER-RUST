@@ -603,7 +603,8 @@ test("النسخة مش لقطة متسقة: صف اتغير أثناء التص
 
   sql(`INSERT OR IGNORE INTO _test_barrier (key, tag) VALUES ('${barrier}', 'go:${barrier}')`);
   const response = await pending;
-  assert.equal(response.status, 200, `التشغيل رجع: ${response.status} ${await response.clone().text()}`);
+  const rawBody = await response.clone().text();
+  assert.equal(response.status, 200, `التشغيل رجع: ${response.status} ${rawBody}`);
   const body = await response.json();
   assert.equal(body.verified, false, "النسخة مش متسقة ⇒ مش verified");
   assert.equal(body.status, "done", `الحالة: ${body.status}`);
@@ -699,7 +700,7 @@ test("التحقق بيكشف ملف ناقص: التشغيل يتسجل done م
   // نجيب معرّف التشغيل الشغال ونمسح chunk من جدول settings.
   const id = sql(`SELECT id FROM backup_runs WHERE status = 'pending' ORDER BY at DESC LIMIT 1`)
     .match(/"id":\s*"([^"]+)"/)?.[1];
-  assert.ok(id, "فيه صف pending للتشغيل الشغال");
+  assert.ok(id, `فيه صف pending للتشغيل الشغال — صفوف التشغيل: ${sql("SELECT id, status, forced FROM backup_runs ORDER BY at DESC LIMIT 5")}`);
   const day = new Date().toISOString().slice(0, 10);
   const removed = sql(`DELETE FROM _test_backup_objects WHERE key LIKE 'backup/${day}/run-${id}/settings/%'`);
   assert.ok(removed !== undefined);
@@ -710,7 +711,7 @@ test("التحقق بيكشف ملف ناقص: التشغيل يتسجل done م
   assert.equal(response.status, 200, `التشغيل رجع: ${response.status} ${await response.clone().text()}`);
   const body = await response.json();
   assert.equal(body.verified, false, `التحقق فشل بسبب الملف الناقص: ${JSON.stringify(body)}`);
-  assert.equal(body.status, "done", `الحالة done مش verified: ${body.status}`);
+  assert.equal(body.status, "done", `الحالة done مش verified: ${rawBody}`);
 
   const row = sql(`SELECT status, note FROM backup_runs WHERE id = '${id}'`);
   assert.match(row, /"status":\s*"done"/, `صف التشغيل: ${row}`);

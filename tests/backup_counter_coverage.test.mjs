@@ -22,7 +22,12 @@ const RUN = String(10 + Math.floor(Math.random() * 90));
 const SEED = String(Date.now()).slice(-6);
 
 const __clientIp = () => `10.${Math.floor(Math.random() * 250) + 1}.${Math.floor(Math.random() * 250) + 1}.${Math.floor(Math.random() * 250) + 1}`;
-const put = (path, body, headers = {}) => call("PUT", path, body, headers);
+const put = (path, body, headers = {}) =>
+  fetch(`${BASE}${path}`, {
+    method: "PUT",
+    headers: { "content-type": "application/json", "cf-connecting-ip": __clientIp(), ...headers },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
 const post = (path, body, headers = {}) =>
   fetch(`${BASE}${path}`, {
     method: "POST",

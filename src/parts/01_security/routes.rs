@@ -1352,6 +1352,33 @@ pub async fn create_user(mut req: Request, env: &Env, cfg: &Config) -> Result<Re
     if taken {
         return Err(ApiError::Conflict("رقم الموبايل مستخدم بالفعل"));
     }
+    // بند ٣٨: موظف واحد = حساب واحد. الربط لازم يكون لموظف موجود، ومش مربوط بحساب تاني.
+    if let Some(employee_id) = body.employee_id.as_deref() {
+        let exists = bound(
+            &db,
+            "SELECT id FROM employees WHERE id = ?1",
+            &[wasm_bindgen::JsValue::from_str(employee_id)],
+        )?
+        .first::<IdRow>(None)
+        .await
+        .map_err(|_| ApiError::Internal("failed to read employee"))?
+        .is_some();
+        if !exists {
+            return Err(ApiError::Validation("الموظف مش موجود — راجع رقم الملف"));
+        }
+        let linked = bound(
+            &db,
+            "SELECT id FROM users WHERE employee_id = ?1 LIMIT 1",
+            &[wasm_bindgen::JsValue::from_str(employee_id)],
+        )?
+        .first::<IdRow>(None)
+        .await
+        .map_err(|_| ApiError::Internal("failed to check employee link"))?
+        .is_some();
+        if linked {
+            return Err(ApiError::Conflict("الموظف ده مربوط بحساب تاني — موظف واحد = حساب واحد"));
+        }
+    }
 
     run_batch_n(
         &db,

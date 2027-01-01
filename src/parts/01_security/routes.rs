@@ -186,6 +186,7 @@ const FAULT_NAMES: &[&str] = &[
     "backup_pause",
     "backup_verify_pause",
     "backup_final_pass_pause",
+    "month_pause",
 ];
 
 /// طول كلمة المرور الأدنى: من الإعدادات بس. القيمة الناقصة أو الخارجة عن حدودها
@@ -329,6 +330,12 @@ pub(crate) async fn run_batch_n(
     }
     prepared.push(bound(db, WRITE_COUNTER_BUMP, &[])?);
     let results = db.batch(prepared).await.map_err(|error| {
+        let text = error.to_string();
+        // بند ٤٩: حارس الشهر المقفول بيرمي `month_closed` جوه المعاملة نفسها (ترحيل 0075).
+        // السباق بيرجع ٤٠٩ مفهوم، مش ٥٠٠.
+        if text.contains("month_closed") {
+            return ApiError::Conflict("الشهر ده مقفول — مينفعش تتسجل فيه حركة");
+        }
         worker::console_error!("batch failed: {error}");
         ApiError::Internal("transaction failed")
     })?;

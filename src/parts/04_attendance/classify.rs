@@ -412,6 +412,10 @@ pub async fn check_in(mut req: Request, env: &Env) -> Result<Response, ApiError>
 
     // ٤ب) الشهر المقفول ما يتسجلش فيه بصمة (الجزء ٧).
     crate::parts::money::common::ensure_month_open(&db, &choice.work_date).await?;
+    // حاجز الاختبار (بند ٤٩): بنوقف الطلب هنا — بعد الفحص المسبق وقبل الكتابة — عشان
+    // الاختبار يقفل الشهر في النص ويتأكد إن الحارس الذري بيرفض الكتابة.
+    #[cfg(feature = "fault-injection")]
+    crate::parts::security::routes::barrier(&req, env, &db, "month_pause").await?;
 
     // ٥) يوم راحة معتمد؟ البصمة فيه = حضور مدفوع + راحة حضرها + رصيد بديل.
     let rest_day = bound(

@@ -923,16 +923,23 @@ test("بند ٦٦: بعد فشل، النسخة ما بتحاولش تاني ق�
   sql(`INSERT INTO backup_runs (id, at, env, status, forced, note)
        VALUES ('${id}', strftime('%Y-%m-%dT%H:%M:%fZ','now'), '${env}', 'failed', 0, 'اختبار الحارس')`);
 
-  const skipped = await post("/v1/admin/backup-run?force=0", {}, { "x-migrate-token": MIGRATE });
-  assert.equal(skipped.status, 200, `نداء النسخة: ${skipped.status}`);
-  const skippedBody = await skipped.json();
-  assert.equal(skippedBody.status, "skipped", `بعد فشل حديث لازم skipped: ${JSON.stringify(skippedBody)}`);
-  assert.equal(
-    skippedBody.verified,
-    false,
-    `التخطي مش تحقق — verified لازم false: ${JSON.stringify(skippedBody)}`,
-  );
-  assert.equal(one(sql("SELECT count(*) AS c FROM backup_runs WHERE forced = 0")), 1, "مفيش صف جديد");
+  // ١٠ نداءات متتالية بنفس شكل الـcron (كل ٥ دقايق) — صف واحد بس مسموح.
+  for (let tick = 1; tick <= 10; tick += 1) {
+    const skipped = await post("/v1/admin/backup-run?force=0", {}, { "x-migrate-token": MIGRATE });
+    assert.equal(skipped.status, 200, `نداء النسخة رقم ${tick}: ${skipped.status}`);
+    const skippedBody = await skipped.json();
+    assert.equal(skippedBody.status, "skipped", `بعد فشل حديث لازم skipped (رقم ${tick}): ${JSON.stringify(skippedBody)}`);
+    assert.equal(
+      skippedBody.verified,
+      false,
+      `التخطي مش تحقق — verified لازم false (رقم ${tick}): ${JSON.stringify(skippedBody)}`,
+    );
+    assert.equal(
+      one(sql("SELECT count(*) AS c FROM backup_runs WHERE forced = 0")),
+      1,
+      `مفيش صف جديد بعد ${tick} نداء`,
+    );
+  }
 
   // بعد ساعتين: المحاولة بتحصل تاني (الحارس بيمنع التكرار السريع بس، مش الإصلاح).
   sql(`UPDATE backup_runs SET at = strftime('%Y-%m-%dT%H:%M:%fZ','now','-2 hours') WHERE id = '${id}'`);

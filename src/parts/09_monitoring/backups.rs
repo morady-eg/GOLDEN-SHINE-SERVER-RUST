@@ -294,7 +294,10 @@ fn is_data_table(name: &str) -> bool {
     !(name.starts_with('_')
         || name.starts_with("d1_")
         || name.starts_with("sqlite_")
-        || name == "schema_migrations")
+        || name == "schema_migrations"
+        // عدّاد الكتابة حالة تشغيل مش بيانات: بيتغيّر مع أي كتابة، فلو اتصدّر كان كل نسخة
+        // هتبقى «مش متسقة» بمجرد إن فيه طلب تاني اشتغل في نفس اللحظة.
+        || name == "write_counter")
 }
 
 async fn tables(database: &worker::D1Database) -> Result<Vec<String>, ApiError> {

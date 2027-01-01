@@ -224,6 +224,10 @@ def main():
     if os.path.exists(restored_path):
         os.remove(restored_path)
     dst = sqlite3.connect(restored_path)
+    # قيود الـFK مقفولة أثناء الاستعادة: الترحيلات بتعمل جداول بأمام بعض، و`d1 export`
+    # بيرتّب الجداول أبجديًا فبيطلع INSERT لجدول قبل CREATE TABLE لجدول تاني. من غير
+    # السطر ده أي قاعدة فيها FK للأمام (أو مستوردة من `d1 export`) بتقع في النص.
+    dst.execute("PRAGMA foreign_keys=OFF")
 
     # ١) نفس الترحيلات على قاعدة فاضية
     for path in sorted(glob.glob(os.path.join(options["migrations"], "*.sql"))):

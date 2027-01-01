@@ -913,3 +913,25 @@ test("بند ٢٦: بصمة محتوى الاستعادة بتمسك تغيير 
   });
   assert.match(output, /self-check: ok/, `الفحص الذاتي فشل: ${output}`);
 });
+
+test("بند ٦٦: بعد فشل، النسخة ما بتحاولش تاني قبل ساعة — ومفيش صف فشل كل ٥ دقايق", async () => {
+  // الـcron بيضرب كل ٥ دقايق. قبل الحارس كان كل فشل بيسجّل صف جديد (٢٨٨ صف في اليوم).
+  sql("DELETE FROM backup_runs WHERE forced = 0");
+  const env = (JSON.parse(sql("SELECT env FROM backup_runs LIMIT 1")).flatMap((block) => block.results)[0] ?? {})
+    .env ?? "test";
+  const id = `backup-throttle-${Date.now()}`;
+  sql(`INSERT INTO backup_runs (id, at, env, status, forced, note)
+       VALUES ('${id}', strftime('%Y-%m-%dT%H:%M:%fZ','now'), '${env}', 'failed', 0, 'اختبار الحارس')`);
+
+  const skipped = await post("/v1/admin/backup-run?force=0", {}, { "x-migrate-token": MIGRATE });
+  assert.equal(skipped.status, 200, `نداء النسخة: ${skipped.status}`);
+  const skippedBody = await skipped.json();
+  assert.equal(skippedBody.status, "skipped", `بعد فشل حديث لازم skipped: ${JSON.stringify(skippedBody)}`);
+  assert.equal(one(sql("SELECT count(*) AS c FROM backup_runs WHERE forced = 0")), 1, "مفيش صف جديد");
+
+  // بعد ساعتين: المحاولة بتحصل تاني (الحارس بيمنع التكرار السريع بس، مش الإصلاح).
+  sql(`UPDATE backup_runs SET at = strftime('%Y-%m-%dT%H:%M:%fZ','now','-2 hours') WHERE id = '${id}'`);
+  const again = await post("/v1/admin/backup-run?force=0", {}, { "x-migrate-token": MIGRATE });
+  const againBody = await again.json();
+  assert.notEqual(againBody.status, "skipped", `بعد ساعتين لازم يحاول تاني: ${JSON.stringify(againBody)}`);
+});

@@ -45,6 +45,11 @@ const MAX_BYTES_PER_CHUNK: usize = 1_000_000;
 const TEST_TABLE: &str = "_test_backup_objects";
 /// مدة قفل الحجز: تشغيل بيتعدّى ده بيتعتبر منتهي وبيتستعاد.
 const LEASE_MINUTES: i64 = 30;
+/// أقل مدة بين محاولتين بعد فشل (بالدقايق). الـcron بيضرب كل ٥ دقايق، ومن غير الحد ده
+/// كان كل فشل بيسجّل صف جديد كل ٥ دقايق — ٢٨٨ صف في اليوم على الفاضي.
+const RETRY_AFTER_MINUTES: i64 = 60;
+/// أقصى عدد محاولات (غير مفروضة) في اليوم الواحد. بعد كده بنستنى بكرة.
+const MAX_DAILY_ATTEMPTS: i64 = 6;
 
 fn db(env: &Env) -> Result<worker::D1Database, ApiError> {
     env.d1("DB")
@@ -849,6 +854,50 @@ async fn claim(
     .run()
     .await
     .map_err(|_| ApiError::Internal("failed to release stale backup leases"))?;
+
+    // تنضيف: صفوف الفشل القديمة ما تتراكمش للأبد (٧ أيام كفاية للتشخيص).
+    let _ = bound(
+        database,
+        "DELETE FROM backup_runs WHERE status = 'failed' AND at < ?1",
+        &[wasm_bindgen::JsValue::from_str(
+            &crate::parts::security::session::iso_after_minutes(-7 * 24 * 60),
+        )],
+    )?
+    .run()
+    .await;
+
+    // حارس التكرار: بعد فشل، محاولة تانية بعد ساعة على الأقل وبحد أقصى MAX_DAILY_ATTEMPTS في اليوم.
+    if !forced {
+        #[derive(serde::Deserialize)]
+        struct AttemptsRow {
+            attempts: i64,
+            failures: i64,
+            last_at: Option<String>,
+        }
+        let today = at.chars().take(10).collect::<String>();
+        let row = bound(
+            database,
+            "SELECT count(*) AS attempts,
+                    sum(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failures,
+                    max(at) AS last_at
+               FROM backup_runs
+              WHERE env = ?1 AND substr(at, 1, 10) = ?2 AND forced = 0",
+            &[
+                wasm_bindgen::JsValue::from_str(&cfg.environment),
+                wasm_bindgen::JsValue::from_str(&today),
+            ],
+        )?
+        .first::<AttemptsRow>(None)
+        .await
+        .map_err(|_| ApiError::Internal("failed to read today's backup attempts"))?;
+        if let Some(row) = row {
+            let cutoff = crate::parts::security::session::iso_after_minutes(-RETRY_AFTER_MINUTES);
+            let too_soon = row.failures > 0 && row.last_at.as_deref().map(|last| last > cutoff.as_str()).unwrap_or(false);
+            if too_soon || row.attempts >= MAX_DAILY_ATTEMPTS {
+                return Ok(None);
+            }
+        }
+    }
 
     let locked_until = crate::parts::security::session::iso_after_minutes(LEASE_MINUTES);
     let statement = bound(

@@ -994,3 +994,15 @@ test("بند ٦٦: db-check للقراءة فقط — GET مابيكتبش أي 
   assert.equal(after, before, "وضع القراءة فقط ما بيعملش أي جدول");
   assert.equal(one(sql("SELECT count(*) AS c FROM sqlite_master WHERE name = 'd1_check_scratch'")), 0, "مفيش جدول مؤقت");
 });
+
+test("بند ٦٦: force لازم 0 أو 1 بالظبط — أي قيمة تانية ٤٢٢", async () => {
+  for (const bad of ["abc", "2", ""]) {
+    const res = await post(`/v1/admin/backup-run?force=${bad}`, {}, { "x-migrate-token": MIGRATE });
+    assert.equal(res.status, 422, `force=${bad} لازم ٤٢٢: ${res.status} ${await res.clone().text()}`);
+    const body = await res.json();
+    assert.equal(body.error.code, "validation", `كود الرد لـforce=${bad}: ${JSON.stringify(body)}`);
+  }
+  // 0 و1 مقبولين (0 = عادي، 1 = قسري) — من غير ما ننفّذ تشغيل كامل هنا.
+  const ok = await post("/v1/admin/backup-run?force=0", {}, { "x-migrate-token": MIGRATE });
+  assert.ok([200].includes(ok.status), `force=0 لازم يعدي: ${ok.status}`);
+});

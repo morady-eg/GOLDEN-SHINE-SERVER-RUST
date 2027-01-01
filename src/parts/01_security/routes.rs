@@ -315,14 +315,19 @@ async fn notify_device_pending(
 }
 
 /// بينفّذ مجموعة statements في batch واحد (ذري).
+/// نقطة الزيادة المركزية لعدّاد الكتابة (بند ٦٦): كل batch كتابة بيعدّي من هنا، فالعدّاد
+/// بيزيد مرة واحدة في آخر الـbatch. مفيش موضع تاني بيلمس العدّاد، فمحدش يقدر ينساه.
+const WRITE_COUNTER_BUMP: &str = "UPDATE write_counter SET value = value + 1 WHERE id = 1";
+
 pub(crate) async fn run_batch_n(
     db: &worker::D1Database,
     statements: Vec<(&str, Vec<wasm_bindgen::JsValue>)>,
 ) -> Result<Vec<u32>, ApiError> {
-    let mut prepared = Vec::with_capacity(statements.len());
+    let mut prepared = Vec::with_capacity(statements.len() + 1);
     for (sql, values) in statements {
         prepared.push(bound(db, sql, &values)?);
     }
+    prepared.push(bound(db, WRITE_COUNTER_BUMP, &[])?);
     let results = db.batch(prepared).await.map_err(|error| {
         worker::console_error!("batch failed: {error}");
         ApiError::Internal("transaction failed")

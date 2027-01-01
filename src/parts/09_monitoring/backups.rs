@@ -1083,7 +1083,9 @@ pub async fn run(
     let id = uuid_like()?;
 
     if claim(&database, cfg, &id, &at, force).await?.is_none() {
-        return Ok(Outcome { status: "skipped", day, tables: 0, rows: 0, bytes: 0, verified: true });
+        // تخطي = مفيش نسخة اتعملت ولا اتحققت (سابقة ناجحة، أو فشل حديث، أو الحد اليومي).
+        // `verified` لازم تبقى false: مفيش أي دليل تحقق في الحالة دي.
+        return Ok(Outcome { status: "skipped", day, tables: 0, rows: 0, bytes: 0, verified: false });
     }
     // عدّاد الكتابة بعد الحجز مباشرة: أي كتابة عبر الـAPI بعده بتمنع `verified`.
     let counter_start = read_write_counter(&database).await?;

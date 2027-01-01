@@ -927,6 +927,11 @@ test("بند ٦٦: بعد فشل، النسخة ما بتحاولش تاني ق�
   assert.equal(skipped.status, 200, `نداء النسخة: ${skipped.status}`);
   const skippedBody = await skipped.json();
   assert.equal(skippedBody.status, "skipped", `بعد فشل حديث لازم skipped: ${JSON.stringify(skippedBody)}`);
+  assert.equal(
+    skippedBody.verified,
+    false,
+    `التخطي مش تحقق — verified لازم false: ${JSON.stringify(skippedBody)}`,
+  );
   assert.equal(one(sql("SELECT count(*) AS c FROM backup_runs WHERE forced = 0")), 1, "مفيش صف جديد");
 
   // بعد ساعتين: المحاولة بتحصل تاني (الحارس بيمنع التكرار السريع بس، مش الإصلاح).
@@ -1005,4 +1010,27 @@ test("بند ٦٦: force لازم 0 أو 1 بالظبط — أي قيمة تان
   // 0 و1 مقبولين (0 = عادي، 1 = قسري) — من غير ما ننفّذ تشغيل كامل هنا.
   const ok = await post("/v1/admin/backup-run?force=0", {}, { "x-migrate-token": MIGRATE });
   assert.ok([200].includes(ok.status), `force=0 لازم يعدي: ${ok.status}`);
+});
+
+test("بند ٦٦: تخطي بسبب وجود تشغيل سابق = status skipped وverified false", async () => {
+  sql("DELETE FROM backup_runs WHERE forced = 0");
+  // تشغيل ناجح واحد لليوم، وبعده محاولة عادية تانية ⇒ تخطي بلا تحقق.
+  const first = await post("/v1/admin/backup-run?force=1", {}, { "x-migrate-token": MIGRATE });
+  assert.equal(first.status, 200, `التشغيل الأول: ${first.status}`);
+  const firstBody = await first.json();
+  assert.ok(["done", "verified"].includes(firstBody.status), `حالة الأول: ${JSON.stringify(firstBody)}`);
+
+  // صف «مكتمل» لليوم بيمنع التكرار العادي.
+  sql("DELETE FROM backup_runs WHERE forced = 0");
+  const id = `skip-existing-${Date.now()}`;
+  const env = (JSON.parse(sql("SELECT env FROM backup_runs LIMIT 1")).flatMap((block) => block.results)[0] ?? {}).env ?? "test";
+  sql(`INSERT INTO backup_runs (id, at, env, status, forced, note)
+       VALUES ('${id}', strftime('%Y-%m-%dT%H:%M:%fZ','now'), '${env}', 'done', 0, 'اختبار تخطي')`);
+
+  const skipped = await post("/v1/admin/backup-run?force=0", {}, { "x-migrate-token": MIGRATE });
+  assert.equal(skipped.status, 200, `نداء النسخة: ${skipped.status}`);
+  const body = await skipped.json();
+  assert.equal(body.status, "skipped", `لازم skipped: ${JSON.stringify(body)}`);
+  assert.equal(body.verified, false, `التخطي مش تحقق — verified لازم false: ${JSON.stringify(body)}`);
+  assert.equal(body.tables, 0, `مفيش جداول في التخطي: ${JSON.stringify(body)}`);
 });

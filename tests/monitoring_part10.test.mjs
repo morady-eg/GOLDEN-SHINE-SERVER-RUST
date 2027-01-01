@@ -708,10 +708,11 @@ test("التحقق بيكشف ملف ناقص: التشغيل يتسجل done م
   // نفكّ الحاجز.
   sql(`INSERT OR IGNORE INTO _test_barrier (key, tag) VALUES ('${barrier}', 'go:${barrier}')`);
   const response = await pending;
-  assert.equal(response.status, 200, `التشغيل رجع: ${response.status} ${await response.clone().text()}`);
+  const raw = await response.clone().text();
+  assert.equal(response.status, 200, `التشغيل رجع: ${response.status} ${raw}`);
   const body = await response.json();
-  assert.equal(body.verified, false, `التحقق فشل بسبب الملف الناقص: ${JSON.stringify(body)}`);
-  assert.equal(body.status, "done", `الحالة done مش verified: ${rawBody}`);
+  assert.equal(body.verified, false, `التحقق فشل بسبب الملف الناقص: ${raw}`);
+  assert.equal(body.status, "done", `الحالة done مش verified: ${raw}`);
 
   const row = sql(`SELECT status, note FROM backup_runs WHERE id = '${id}'`);
   assert.match(row, /"status":\s*"done"/, `صف التشغيل: ${row}`);

@@ -1010,6 +1010,76 @@ test("بند ٣٥: جزاء ops نافذ على طول، والاعتماد ال
   }
 });
 
+test("بند ٣٥: نائب المدير ما يعتمدش جزاء هو اللي أنشأه، والجزاء يفضل معلّق", async () => {
+  await opsSession();
+  const admin = await ops();
+  const worker = await makeEmployee(296);
+  await setSalary(worker.employee.id, 900000);
+  const deputyEmployee = await makeEmployee(297);
+
+  // حساب نائب المدير: أول دخول بيطلب تغيير كلمة السر، فبنلف الدورة كاملة.
+  const deputyPassword = "Deputy-Money-2026!";
+  const deputyMobile = `0100009${tail4(297)}`;
+  const createdUser = await post("/v1/users", {
+    mobile: deputyMobile, role_code: "deputy", password: deputyPassword,
+    employee_id: deputyEmployee.employee.id,
+  }, admin);
+  assert.equal(createdUser.status, 201, `إنشاء حساب النائب فشل: ${createdUser.status} ${await createdUser.clone().text()}`);
+  const deputyUserId = (await createdUser.json()).user_id;
+
+  const firstLogin = await post("/v1/auth/login", {
+    mobile: deputyMobile, password: deputyPassword, device_fingerprint: "device-money-deputy",
+  });
+  assert.equal(firstLogin.status, 200, `دخول النائب الأول فشل: ${firstLogin.status}`);
+  const tempToken = (await firstLogin.json()).token;
+  const finalPassword = `${deputyPassword}x`;
+  const rotated = await post("/v1/auth/password",
+    { current_password: deputyPassword, new_password: finalPassword },
+    { authorization: `Bearer ${tempToken}` });
+  assert.equal(rotated.status, 200, `تغيير كلمة سر النائب فشل: ${rotated.status}`);
+  const deputyLogin = await post("/v1/auth/login", {
+    mobile: deputyMobile, password: finalPassword, device_fingerprint: "device-money-deputy",
+  });
+  assert.equal(deputyLogin.status, 200, `دخول النائب فشل: ${deputyLogin.status}`);
+  const deputyHeaders = { authorization: `Bearer ${(await deputyLogin.json()).token}` };
+
+  // الصلاحيات الثلاث بمنح صريح، عشان الاختبار يقيس حارس الاعتماد الذاتي نفسه
+  // مش صلاحيات الدور الافتراضية.
+  for (const key of ["penalties.create", "penalties.approve", "penalties.cancel"]) {
+    const granted = await put(`/v1/users/${deputyUserId}/permissions`, { key, effect: "grant" }, admin);
+    assert.equal(granted.status, 200, `منح ${key} للنائب فشل: ${granted.status} ${await granted.clone().text()}`);
+  }
+
+  const item = await makeCatalogItem(`جزاء نائب اعتماد ذاتي ${RUN}297`, 1);
+  const created = await post("/v1/penalties",
+    { employee_id: worker.employee.id, catalog_id: item.id, reason: "جزاء نائب" }, deputyHeaders);
+  assert.ok([200, 201].includes(created.status), `إنشاء جزاء النائب فشل: ${created.status} ${await created.clone().text()}`);
+  const penalty = await created.json();
+  // جزاء النائب مش نافذ على طول زي جزاء ops: لازم اعتماد.
+  assert.equal(penalty.ops_approval_status, "pending",
+    `جزاء النائب لازم يستنى اعتماد: ${JSON.stringify(penalty)}`);
+
+  const self = await post(`/v1/penalties/${penalty.id}/approve`, {}, deputyHeaders);
+  assert.equal(self.status, 403, `النائب ما يعتمدش اللي أنشأه: ${self.status} ${await self.clone().text()}`);
+  const still = sql(`SELECT ops_approval_status FROM penalties WHERE id = '${penalty.id}'`);
+  assert.match(still, /"ops_approval_status":\s*"pending"/, `الجزاء لازم يفضل معلّق: ${still}`);
+
+  // والتأكيد إن السبب مش نقص صلاحية: بند تاني أنشأه ops، والنائب بيعتمده فعلاً.
+  const opsItem = await makeCatalogItem(`جزاء يعتمده النائب ${RUN}297`, 1);
+  const opsCreated = await post("/v1/penalties",
+    { employee_id: worker.employee.id, catalog_id: opsItem.id, reason: "جزاء ops" }, admin);
+  assert.ok([200, 201].includes(opsCreated.status), `إنشاء جزاء ops فشل: ${opsCreated.status} ${await opsCreated.clone().text()}`);
+  const opsPenalty = await opsCreated.json();
+  const opsUserId = JSON.parse(sql(`SELECT id FROM users WHERE role_id = 'role-ops' LIMIT 1`))[0].results[0].id;
+  // جزاء ops نافذ على طول، فبنحوّله لمعلّق عشان نجرّب الاعتماد من النائب.
+  sql(`UPDATE penalties SET ops_approval_status = 'pending', created_by_user_id = '${opsUserId}' WHERE id = '${opsPenalty.id}'`);
+  const approved = await post(`/v1/penalties/${opsPenalty.id}/approve`, {}, deputyHeaders);
+  assert.ok([200, 204].includes(approved.status),
+    `النائب لازم يعتمد جزاء غيره: ${approved.status} ${await approved.clone().text()}`);
+
+  sql(`DELETE FROM penalties WHERE id IN ('${penalty.id}', '${opsPenalty.id}')`);
+});
+
 test("بند ٩ (حكم المراجع): بصمة متأخرة من غير وردية = رفض واضح، مش خصم صفر", async () => {
   await opsSession();
   const worker = await makeEmployee(294);

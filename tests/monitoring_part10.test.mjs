@@ -684,7 +684,8 @@ test("التحقق بيكشف ملف ناقص: التشغيل يتسجل done م
     "x-barrier-count": "1",
     "x-barrier-go": "1",
   };
-  const pending = post("/v1/admin/backup-run", {}, headers);
+  // force=1: الاختبار محتاج تشغيل خاص بيه، مش يعتمد على إن نسخة اليوم لسه ما اتعملتش.
+  const pending = post("/v1/admin/backup-run?force=1", {}, headers);
 
   // نستنى لحد ما الطلب يوصل نقطة الوقفة.
   let paused = 0;
@@ -708,7 +709,7 @@ test("التحقق بيكشف ملف ناقص: التشغيل يتسجل done م
   const response = await pending;
   assert.equal(response.status, 200, `التشغيل رجع: ${response.status} ${await response.clone().text()}`);
   const body = await response.json();
-  assert.equal(body.verified, false, "التحقق فشل بسبب الملف الناقص");
+  assert.equal(body.verified, false, `التحقق فشل بسبب الملف الناقص: ${JSON.stringify(body)}`);
   assert.equal(body.status, "done", `الحالة done مش verified: ${body.status}`);
 
   const row = sql(`SELECT status, note FROM backup_runs WHERE id = '${id}'`);

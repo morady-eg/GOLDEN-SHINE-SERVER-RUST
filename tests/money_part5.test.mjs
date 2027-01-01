@@ -29,7 +29,7 @@ const put = (path, body, headers = {}) => call("PUT", path, body, headers);
 
 // كود السويت الثابت (46): بيحل محل أرقام الوقت اللي كانت بتتغير كل تشغيل. اللاحقة
 // = ٤٦ + رقم الحالة، فالسويت ما بتتصادمش مع أي سويت تانية ولا مع نفسها في تشغيل تاني.
-const RUN = "46";
+const RUN = String(10 + Math.floor(Math.random() * 90));
 const tail4 = (index) => String(4600 + index);
 const tail6 = (index) => String(460000 + index);
 let opsCached = null;

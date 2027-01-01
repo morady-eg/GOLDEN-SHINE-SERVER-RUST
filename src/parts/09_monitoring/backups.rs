@@ -263,6 +263,75 @@ impl Storage {
         }
         Ok(response.text().await.ok())
     }
+
+    /// قراءة **بايتات** الكائن زي ما هي (مسار الاسترجاع التشخيصي).
+    /// مفيش أي كتابة هنا: GET بس.
+    async fn get_raw(&self, env: &Env, key: &str) -> Result<Option<Vec<u8>>, ApiError> {
+        if self.test_mode {
+            #[derive(Deserialize)]
+            struct Row {
+                body: Option<String>,
+            }
+            let database = db(env)?;
+            let existing = bound(
+                &database,
+                &format!("SELECT body FROM {TEST_TABLE} WHERE key = ?1"),
+                &[wasm_bindgen::JsValue::from_str(key)],
+            )?
+            .first::<Row>(None)
+            .await;
+            return Ok(match existing {
+                Ok(row) => row.and_then(|value| value.body).map(|text| text.into_bytes()),
+                Err(_) => None,
+            });
+        }
+
+        let host = self.host()?;
+        let path = self.path(key);
+        let iso = now_iso();
+        let (authorization, amz_date, payload_hash) = sigv4::sign(
+            "GET",
+            &host,
+            &path,
+            b"",
+            &iso,
+            &Credentials {
+                access_key: &self.access_key,
+                secret_key: &self.secret_key,
+                region: &self.region,
+            },
+        )?;
+        let headers = Headers::new();
+        headers
+            .set("authorization", &authorization)
+            .map_err(|_| ApiError::Internal("failed to set authorization header"))?;
+        headers
+            .set("x-amz-content-sha256", &payload_hash)
+            .map_err(|_| ApiError::Internal("failed to set payload header"))?;
+        headers
+            .set("x-amz-date", &amz_date)
+            .map_err(|_| ApiError::Internal("failed to set date header"))?;
+        let mut init = RequestInit::new();
+        init.with_method(Method::Get).with_headers(headers);
+        let url = format!("{}{}", self.endpoint, path);
+        let request = Request::new_with_init(&url, &init)
+            .map_err(|_| ApiError::Internal("failed to build storage request"))?;
+        let mut response = Fetch::Request(request)
+            .send()
+            .await
+            .map_err(|_| ApiError::Internal("failed to reach storage"))?;
+        if response.status_code() == 404 {
+            return Ok(None);
+        }
+        if !(200..300).contains(&response.status_code()) {
+            return Err(ApiError::Internal("storage rejected the download"));
+        }
+        response
+            .bytes()
+            .await
+            .map(Some)
+            .map_err(|_| ApiError::Internal("failed to read the object body"))
+    }
 }
 
 /// تقرير التشغيلات لمدير التشغيل بس: `settings.edit` **و**دور `ops`.
@@ -1423,6 +1492,59 @@ pub async fn maybe_run_daily(env: &Env, cfg: &Config) {
     if let Err(error) = run(env, cfg, false, None).await {
         crate::log::record_error(cfg, "/v1/cron/backup", "SCHEDULED", &error);
     }
+}
+
+/// أقصى حجم لكائن بيرجع من مسار القراءة: ٨ ميجابايت (الـchunks بتتقطع أصغر من كده بكتير،
+/// والحد موجود عشان طلب واحد ما يسحبش كائن ضخم على الخطة المجانية).
+const MAX_OBJECT_BYTES: usize = 8 * 1024 * 1024;
+
+/// مفتاح كائن مقبول؟ **قراءة من مساحة النسخ بس**: لازم يبدأ بـ`backup/`، ومن غير
+/// `..` ولا `//` ولا `\` ولا بايت صفر — أي محاولة خروج عن المساحة تترفض قبل أي نداء تخزين.
+fn valid_object_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= 512
+        && key.starts_with("backup/")
+        && !key.contains("..")
+        && !key.contains("//")
+        && !key.contains('\\')
+        && !key.contains('\0')
+        && !key.starts_with('/')
+}
+
+/// `GET /v1/admin/backup-object?key=backup/...` — قراءة كائن من مساحة النسخ.
+/// **قراءة بس**: بيستخدم مفاتيح الـWorker، مفيش أي كتابة على التخزين، والمفتاح محصور في `backup/`.
+pub async fn read_object(req: &Request, env: &Env, cfg: &Config) -> Result<Response, ApiError> {
+    let key = req
+        .url()
+        .ok()
+        .and_then(|url| {
+            url.query_pairs()
+                .find(|(name, _)| name == "key")
+                .map(|(_, value)| value.to_string())
+        })
+        .unwrap_or_default();
+    if !valid_object_key(&key) {
+        return Err(ApiError::Validation(
+            "مفتاح الكائن لازم يبدأ بـbackup/ ومن غير مسارات نسبية (..) أو // أو شرطة مائلة في الأول",
+        ));
+    }
+    let storage = Storage::from_env(env, cfg)?;
+    let body = storage
+        .get_raw(env, &key)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    if body.len() > MAX_OBJECT_BYTES {
+        return Err(ApiError::Validation(
+            "الكائن أكبر من الحد المسموح (٨ ميجابايت)",
+        ));
+    }
+    let response = Response::from_bytes(body)
+        .map_err(|_| ApiError::Internal("failed to build the object response"))?;
+    response
+        .headers()
+        .set("content-type", "application/octet-stream")
+        .map_err(|_| ApiError::Internal("failed to set content type"))?;
+    Ok(response)
 }
 
 /// `POST /v1/admin/backup-run?force=0|1` — تشغيل فوري (بتوكن الترحيل، زي `run-jobs`).

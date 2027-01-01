@@ -313,6 +313,52 @@ test("جداول D1 الداخلية مش في النسخة، وجدول WITHOUT
   sql("DROP TABLE IF EXISTS d1_check_scratch");
 });
 
+test("backup-object: قراءة كائن من مساحة النسخ بتوكن الإدارة بس، ومحصور في backup/", async () => {
+  // نسخة كاملة الأول عشان يبقى فيه كائن حقيقي في التخزين (وضع الاختبار).
+  const run = await post("/v1/admin/backup-run?force=1", {}, { "x-migrate-token": MIGRATE });
+  assert.equal(run.status, 200, `التصدير فشل: ${run.status} ${await run.clone().text()}`);
+  const body = await run.json();
+  const runRow = sql("SELECT id FROM backup_runs ORDER BY at DESC, id DESC LIMIT 1");
+  const runId = JSON.parse(runRow)[0].results[0].id;
+  const manifestKey = `backup/${body.day}/run-${runId}/manifest.json`;
+
+  // من غير توكن ⇒ ٤٠٣، ومفيش أي بايت بيرجع.
+  const noToken = await get(`/v1/admin/backup-object?key=${encodeURIComponent(manifestKey)}`);
+  assert.equal(noToken.status, 403, `من غير توكن = ٤٠٣: ${noToken.status}`);
+  // توكن غلط ⇒ ٤٠٣.
+  const wrongToken = await get(`/v1/admin/backup-object?key=${encodeURIComponent(manifestKey)}`,
+    { "x-migrate-token": "wrong-token-0001" });
+  assert.equal(wrongToken.status, 403, `توكن غلط = ٤٠٣: ${wrongToken.status}`);
+
+  // مفتاح موجود ⇒ البايتات زي ما هي في التخزين.
+  const allowed = await get(`/v1/admin/backup-object?key=${encodeURIComponent(manifestKey)}`,
+    { "x-migrate-token": MIGRATE });
+  assert.equal(allowed.status, 200, `مفتاح موجود = ٢٠٠: ${allowed.status}`);
+  assert.equal(allowed.headers.get("content-type"), "application/octet-stream", "نوع المحتوى ثنائي");
+  const bytes = Buffer.from(await allowed.arrayBuffer());
+  const stored = JSON.parse(sql(`SELECT body FROM _test_backup_objects WHERE key = '${manifestKey}'`))[0].results[0].body;
+  assert.equal(bytes.toString("utf8"), stored, "البايتات المرجعة = اللي في التخزين بالظبط");
+  const parsed = JSON.parse(bytes.toString("utf8"));
+  assert.equal(parsed.version, 2, "المحتوى المرجّع هو الـmanifest فعلًا");
+
+  // بره مساحة النسخ ⇒ ٤٢٢ (مش ٤٠٤، ومش قراءة).
+  for (const key of ["users.csv", "backup/../secrets", "/backup/x", "backup//x", "backup/..%2Fetc"]) {
+    const rejected = await get(`/v1/admin/backup-object?key=${encodeURIComponent(key)}`,
+      { "x-migrate-token": MIGRATE });
+    assert.equal(rejected.status, 422, `مفتاح مرفوض (${key}) = ٤٢٢: ${rejected.status}`);
+  }
+
+  // مفتاح جوه backup/ ومش موجود ⇒ ٤٠٤.
+  const missing = await get(`/v1/admin/backup-object?key=${encodeURIComponent("backup/2020-01-01/run-none/manifest.json")}`,
+    { "x-migrate-token": MIGRATE });
+  assert.equal(missing.status, 404, `كائن مش موجود = ٤٠٤: ${missing.status}`);
+
+  // مفيش أي كتابة: عدد الكائنات ما اتغيرش بعد كل النداءات.
+  const before = one(sql("SELECT count(*) AS c FROM _test_backup_objects"));
+  await get(`/v1/admin/backup-object?key=${encodeURIComponent(manifestKey)}`, { "x-migrate-token": MIGRATE });
+  assert.equal(one(sql("SELECT count(*) AS c FROM _test_backup_objects")), before, "القراءة ما بتكتبش أي كائن");
+});
+
 test("حد حجم الـchunk بيفتح chunk جديد بدل ما يقطع الجدول", async () => {
   sql("CREATE TABLE IF NOT EXISTS hotfix_big (id TEXT PRIMARY KEY, v TEXT)");
   sql("DELETE FROM hotfix_big");

@@ -16,6 +16,7 @@
 |---|---|---|---|
 | `/v1/admin/backup-run` | POST | هيدر `x-migrate-token` (زي `run-jobs`) | تشغيل تصدير فورًا. الرد: `{status, day, tables, rows, bytes, verified}`. `status` = `verified` (اتقرا الـmanifest وعدد الصفوف طابق) أو `done` (مكتوب وما اتطابقش) أو `skipped` (فيه تشغيل ناجح النهاردة) |
 | `/v1/admin/backup-runs` | GET | `settings.edit` + دور `ops` | آخر ٣٠ تشغيل: `{runs: [{id, at, env, file_key, bytes, row_counts, verified_at, restore_tested_at, status, note}]}` |
+| `/v1/admin/backup-object` | GET | هيدر `x-migrate-token` (زي `backup-run`) | قراءة كائن واحد من مساحة النسخ: `?key=backup/...`. بيرجّع البايتات زي ما هي بـ`content-type: application/octet-stream`. **قراءة بس — مفيش أي كتابة على التخزين.** المفتاح لازم يبدأ بـ`backup/` ومن غير `..` أو `//` أو `\` أو `/` في الأول (وإلا ٤٢٢)، وكائن مش موجود = ٤٠٤، وأكبر من ٨ ميجابايت = ٤٢٢، ومن غير توكن أو بتوكن غلط = ٤٠٣ |
 
 **الجدول:** `backup_runs` (`0070`) — `id`, `at`, `env`, `file_key`, `bytes`, `row_counts_json`,
 `verified_at`, `restore_tested_at`, `status` (`pending`/`done`/`failed`/`verified`), `note`.
@@ -58,3 +59,7 @@
 **حد حجم الـchunk:** لما الـchunk يوصل ~١ ميجا، بيتقفل وبيتفتح واحد جديد من آخر صف اتكتب —
 مش بيتوقف تصدير الجدول. (الخلط بين «الـchunk اتملى» و«الجدول خلص» كان بيقطع الجدول من غير ما
 يبيّن، والتحقق كان بيمسكه بـ`verified = false`.)
+
+**مسار القراءة (`backup-object`):** اتضاف عشان الاسترجاع التشخيصي من غير مفاتيح Tigris جديدة —
+بيستخدم مفاتيح الـWorker نفسها، ومحصور في مساحة `backup/` بالكامل. الحد الأقصى للكائن ٨ ميجابايت
+(الـchunks أصغر من كده بكتير)، والحد موجود عشان طلب واحد ما يسحبش كائن ضخم على الخطة المجانية.

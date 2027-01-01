@@ -73,14 +73,14 @@ async function makeSupervisor(suffix) {
   assert.equal(created.status, 201, `إنشاء حساب المشرف فشل: ${created.status} ${await created.clone().text()}`);
   const final = `Gs-Sup-${suffix}!`;
   const first = await post("/v1/auth/login", {
-    mobile, password: PASSWORD, device_fingerprint: `device-sup-${suffix}`,
+    mobile, password: PASSWORD, device_fingerprint: `device-supervisor-${suffix}-0001`,
   });
   assert.equal(first.status, 200, `دخول المشرف الأول: ${first.status} ${await first.clone().text()}`);
   await post("/v1/auth/password",
     { current_password: PASSWORD, new_password: final },
     { authorization: `Bearer ${(await first.json()).token}` });
   const login = await post("/v1/auth/login", {
-    mobile, password: final, device_fingerprint: `device-sup-${suffix}`,
+    mobile, password: final, device_fingerprint: `device-supervisor-${suffix}-0001`,
   });
   assert.equal(login.status, 200, `دخول المشرف: ${login.status}`);
   const gs = { authorization: `Bearer ${(await login.json()).token}` };

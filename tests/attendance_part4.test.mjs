@@ -19,6 +19,15 @@ const JOB = "11111111-1111-4111-8111-111111111111";
 const RUN = String(10 + Math.floor(Math.random() * 90));
 // ملح فريد لكل تحميل للملف: أسماء الورديات والمواقع ما تتصادمش لو الملف اتنفّذ أكتر من مرة.
 const SALT = String(Date.now()).slice(-6);
+// موبايلات وأرقام قومية فريدة لكل تحميل: رقم التشغيل المكوّن من رقمين بيتكرر بين
+// التمريرات والمراحل، والتصادم بيوقف الاختبارات اللي بعدها.
+const TOKEN = String(Date.now()).slice(-4);
+let uniqueSeq = 0;
+const uniqueMobile = () => {
+  uniqueSeq += 1;
+  return `01${TOKEN}${String(uniqueSeq).padStart(5, "0")}`;
+};
+const uniqueNationalId = () => `29${TOKEN}${String(uniqueSeq).padStart(8, "0")}`;
 
 const __clientIp = () => `10.${Math.floor(Math.random() * 250) + 1}.${Math.floor(Math.random() * 250) + 1}.${Math.floor(Math.random() * 250) + 1}`;
 const call = (method, path, body, headers = {}) =>
@@ -82,8 +91,8 @@ async function makeWorker(suffix, options = {}) {
   }
   const employee = await (await post("/v1/employees", {
     name_ar: `موظف بصمة ${suffix}`,
-    mobile: `0100006${suffix}`,
-    national_id: `2900101666${suffix}`,
+    mobile: uniqueMobile(),
+    national_id: uniqueNationalId(),
     job_id: JOB,
     shift_id: shift.id,
     site_id: site.id,
@@ -91,17 +100,18 @@ async function makeWorker(suffix, options = {}) {
     ...options,
   }, headers)).json();
   assert.ok(employee.id, `الموظف ما اتخلقش: ${JSON.stringify(employee)}`);
+  const userMobile = uniqueMobile();
   await post("/v1/users", {
-    mobile: `0100005${suffix}`, role_code: "employee", password: PASSWORD, employee_id: employee.id,
+    mobile: userMobile, role_code: "employee", password: PASSWORD, employee_id: employee.id,
   }, headers);
   const first = await post("/v1/auth/login", {
-    mobile: `0100005${suffix}`, password: PASSWORD, device_fingerprint: `device-emp-att-${suffix}`,
+    mobile: userMobile, password: PASSWORD, device_fingerprint: `device-emp-att-${suffix}`,
   });
   const temp = (await first.json()).token;
   const final = `Emp-Att-${suffix}!`;
   await post("/v1/auth/password", { current_password: PASSWORD, new_password: final }, { authorization: `Bearer ${temp}` });
   const login = await post("/v1/auth/login", {
-    mobile: `0100005${suffix}`, password: final, device_fingerprint: `device-emp-att-${suffix}`,
+    mobile: userMobile, password: final, device_fingerprint: `device-emp-att-${suffix}`,
   });
   return {
     token: (await login.json()).token,
@@ -355,16 +365,15 @@ test("بند ٤٥: تعديل الوردية والسماح والمعدل بع�
   assert.equal(typeof snapshotRules.shift_start, "string", `بداية الوردية في اللقطة: ${before.rules_snapshot}`);
 
   // بنحفظ القواعد الأصلية ونرجّعها في الآخر — الاختبار ده ما يغيّرش بيئة غيره.
-  const rulesBefore = JSON.parse(
-    sql("SELECT site_id, grace_minutes, late_minute_rate_piasters, late_deduction_enabled FROM attendance_rules"),
-  ).flatMap((block) => block.results);
+  const rulesBefore = snapshot(
+    "SELECT grace_minutes, late_minute_rate_piasters, late_deduction_enabled FROM attendance_rules WHERE id = 'global'",
+  );
   const restore = () => {
     sql(`UPDATE shifts SET start_time = '${worker.start}' WHERE id = '${worker.shift.id}'`);
-    for (const row of rulesBefore) {
-      const where = row.site_id === null ? "site_id IS NULL" : `site_id = '${row.site_id}'`;
-      sql(`UPDATE attendance_rules SET grace_minutes = ${Number(row.grace_minutes)},
-           late_minute_rate_piasters = ${Number(row.late_minute_rate_piasters)},
-           late_deduction_enabled = ${Number(row.late_deduction_enabled)} WHERE ${where}`);
+    if (rulesBefore) {
+      sql(`UPDATE attendance_rules SET grace_minutes = ${Number(rulesBefore.grace_minutes)},
+           late_minute_rate_piasters = ${Number(rulesBefore.late_minute_rate_piasters)},
+           late_deduction_enabled = ${Number(rulesBefore.late_deduction_enabled)} WHERE id = 'global'`);
     }
   };
 

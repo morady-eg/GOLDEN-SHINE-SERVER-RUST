@@ -877,6 +877,67 @@ async fn claim(
     Ok(owned.map(|_| ()))
 }
 
+/// قراءة عدّاد الكتابة العام (بند ٦٦، خيار المراجع أ).
+async fn read_write_counter(database: &worker::D1Database) -> Result<i64, ApiError> {
+    let rows = bound(database, "SELECT value FROM write_counter WHERE id = 1", &[])
+        .await?
+        .results::<serde_json::Value>()
+        .map_err(|error| ApiError::Internal(&format!("failed to read write counter: {error}")))?;
+    Ok(rows
+        .first()
+        .and_then(|row| row.get("value"))
+        .and_then(|value| value.as_i64())
+        .unwrap_or(0))
+}
+
+/// الاعتماد الذري (بند ٦٦): جملة واحدة بتكتب الحالة وتقارن عدّاد الكتابة في نفس اللحظة.
+/// أي كتابة في أي جدول خلال التشغيل (حتى لو الجداول كلها كانت متسقة) ⇒ `done` مش `verified`.
+async fn finish_with_counter(
+    database: &worker::D1Database,
+    id: &str,
+    lease: &str,
+    start: i64,
+    file_key: Option<&str>,
+    bytes: i64,
+    row_counts: &str,
+) -> Result<String, ApiError> {
+    let text = |value: Option<&str>| match value {
+        Some(text) => wasm_bindgen::JsValue::from_str(text),
+        None => wasm_bindgen::JsValue::NULL,
+    };
+    bound(
+        database,
+        "UPDATE backup_runs
+            SET status = CASE WHEN (SELECT value FROM write_counter WHERE id = 1) = ?3
+                              THEN 'verified' ELSE 'done' END,
+                verified_at = CASE WHEN (SELECT value FROM write_counter WHERE id = 1) = ?3
+                                   THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE NULL END,
+                file_key = ?4, bytes = ?5, row_counts_json = ?6, locked_until = NULL
+          WHERE id = ?1 AND lease = ?2",
+        &[
+            wasm_bindgen::JsValue::from_str(id),
+            wasm_bindgen::JsValue::from_str(lease),
+            wasm_bindgen::JsValue::from_f64(start as f64),
+            text(file_key),
+            wasm_bindgen::JsValue::from_f64(bytes as f64),
+            wasm_bindgen::JsValue::from_str(row_counts),
+        ],
+    )
+    .await?;
+    let rows = bound(database, "SELECT status FROM backup_runs WHERE id = ?1", &[
+        wasm_bindgen::JsValue::from_str(id),
+    ])
+    .await?
+    .results::<serde_json::Value>()
+    .map_err(|error| ApiError::Internal(&format!("failed to read backup status: {error}")))?;
+    Ok(rows
+        .first()
+        .and_then(|row| row.get("status"))
+        .and_then(|value| value.as_str())
+        .unwrap_or("done")
+        .to_string())
+}
+
 async fn finish(
     database: &worker::D1Database,
     id: &str,
@@ -951,6 +1012,8 @@ pub async fn run(
     if claim(&database, cfg, &id, &at, force).await?.is_none() {
         return Ok(Outcome { status: "skipped", day, tables: 0, rows: 0, bytes: 0, verified: true });
     }
+    // عدّاد الكتابة بعد الحجز مباشرة: أي كتابة في أي جدول بعده بتمنع `verified`.
+    let counter_start = read_write_counter(&database).await?;
 
     let prefix = format!("backup/{day}/run-{id}");
     let names = match tables(&database).await {
@@ -1115,20 +1178,34 @@ pub async fn run(
         });
     }
 
-    finish(
-        &database,
-        &id,
-        &id,
-        if verified { "verified" } else { "done" },
-        Some(&manifest_key),
-        total_bytes,
-        Some(&row_counts.to_string()),
-        if verified { None } else { Some("الملفات اترفعت بس التحقق ما تمش") },
-    )
-    .await?;
+    let final_status = if verified {
+        finish_with_counter(
+            &database,
+            &id,
+            &id,
+            counter_start,
+            Some(&manifest_key),
+            total_bytes,
+            &row_counts.to_string(),
+        )
+        .await?
+    } else {
+        finish(
+            &database,
+            &id,
+            &id,
+            "done",
+            Some(&manifest_key),
+            total_bytes,
+            Some(&row_counts.to_string()),
+            Some("الملفات اترفعت بس التحقق ما تمش"),
+        )
+        .await?;
+        "done".to_string()
+    };
 
     Ok(Outcome {
-        status: if verified { "verified" } else { "done" },
+        status: if final_status == "verified" { "verified" } else { "done" },
         day,
         tables: stats.len() as i64,
         rows: total_rows,

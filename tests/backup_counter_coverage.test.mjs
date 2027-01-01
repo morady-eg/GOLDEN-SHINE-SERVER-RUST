@@ -10,6 +10,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { bootstrapAndRotate } from "./support.mjs";
 
 import { sql } from "./local-sql.mjs";
@@ -70,14 +71,20 @@ async function pausedBackup(tag) {
 const release = (barrier) =>
   sql(`INSERT OR IGNORE INTO _test_barrier (key, tag) VALUES ('${barrier}', 'go:${barrier}')`);
 
+const fixture = JSON.parse(await readFile(new URL("./fixtures/employees-import.json", import.meta.url), "utf8"));
+let uniqueSeq = 0;
+const uniqueMobile = () => {
+  uniqueSeq += 1;
+  return `01${SEED.slice(0, 4)}${String(uniqueSeq).padStart(5, "0")}`;
+};
+const uniqueNationalId = () => `29${SEED.slice(0, 4)}${String(uniqueSeq).padStart(8, "0")}`;
+/** صف استيراد صالح من الـfixture بأرقام فريدة (الوظيفة/الوردية/الموقع من التأسيس). */
 const importPayload = (index) => ({
   rows: [{
+    ...fixture.rows[0],
     name_ar: `موظف عدّاد ${index}`,
-    mobile: `012${SEED.slice(0, 5)}${String(index).padStart(3, "0")}`.slice(0, 11),
-    national_id: `2900101${SEED.slice(0, 4)}${String(index).padStart(3, "0")}`.slice(0, 14),
-    job: "11111111-1111-4111-8111-111111111111",
-    shift: "33333333-3333-4333-8333-333333333333",
-    hired_at: "2026-12-01",
+    mobile: uniqueMobile(),
+    national_id: uniqueNationalId(),
   }],
 });
 

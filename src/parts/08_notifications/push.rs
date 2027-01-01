@@ -159,12 +159,44 @@ pub async fn deliver(
     for row in &tokens {
         match send_one(env, &account, &row.token, item, allow_test_mode).await {
             Ok(()) => sent += 1,
-            Err(message) => last_error = Some(message),
+            Err(message) => {
+                if permanent_token_failure(&message) {
+                    disable_token(db, &row.token).await?;
+                }
+                last_error = Some(message);
+            }
         }
     }
     let status = if sent > 0 { STATUS_SENT } else { STATUS_FAILED };
     set_status(db, &item.id, lease, status, if sent > 0 { None } else { last_error.as_deref() }).await?;
     Ok(status.to_string())
+}
+
+/// رد FCM اللي معناه إن التوكن نفسه مات (التطبيق اتحذف/اتعاد تثبيته).
+/// غير كده الفشل مؤقت (شبكة، ٥٠٠، حد معدل) والتوكن بيفضل شغال.
+fn permanent_token_failure(message: &str) -> bool {
+    let upper = message.to_uppercase();
+    upper.contains("UNREGISTERED")
+        || upper.contains("NOT_FOUND")
+        || upper.contains("NOT REGISTERED")
+        || upper.contains("INVALID_ARGUMENT")
+}
+
+/// تعطيل توكن بعد رد دائم من FCM (بند ٤٦). التعطيل بيتم مرة واحدة، وبعدها الإرسال
+/// ما بيحاولش عليه تاني لأن الاستعلام بيقرا `active = 1` بس.
+async fn disable_token(db: &D1Database, token: &str) -> Result<(), ApiError> {
+    run_batch_n(
+        db,
+        vec![(
+            "UPDATE push_tokens
+                SET active = 0, last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+              WHERE token = ?1 AND active = 1",
+            vec![wasm_bindgen::JsValue::from_str(token)],
+        )],
+    )
+    .await
+    .map(|_| ())
+    .map_err(|_| ApiError::Internal("failed to disable push token"))
 }
 
 async fn set_status(
@@ -217,10 +249,11 @@ async fn send_one(
         return Err("محاكاة FCM ممنوعة في الإنتاج".to_string());
     }
     if let Some(mode) = account.test.as_deref() {
-        return if mode == "ok" {
-            Ok(())
-        } else {
-            Err("فشل إرسال (اختبار)".to_string())
+        return match mode {
+            "ok" => Ok(()),
+            // رد FCM الدائم: التوكن مش صالح (التطبيق اتحذف أو اتعمل له إعادة تثبيت).
+            "unregistered" => Err("FCM رد 404: {\"error\":{\"status\":\"NOT_FOUND\",\"details\":[{\"errorCode\":\"UNREGISTERED\"}]}}".to_string()),
+            _ => Err("فشل إرسال (اختبار)".to_string()),
         };
     }
     let access = access_token(env, account).await?;

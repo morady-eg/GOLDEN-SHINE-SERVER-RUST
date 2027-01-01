@@ -452,6 +452,15 @@ test("بند ٤٥: تعديل وقت البصمة بعد تغيير الوردي
       30,
       `التأخير لازم يتحسب من بداية وردية اللقطة (٣٠ دقيقة) مش من الوردية الجديدة: ${after.late_minutes} (كان ${originalLate})`,
     );
+    // بند ٤٥ (حكم المراجع): لو المراجع بعت **نفس** وردية البصمة الأصلية مع تعديل الوقت،
+    // ده مش «تغيير وردية» — الحساب يفضل من اللقطة.
+    const sameShift = await post(`/v1/attendance/${created.id}/review/edit`,
+      { check_in_at: newCheckIn, shift_id: worker.shift.id, reason: "نفس الوردية مع تعديل الوقت" }, headers);
+    assert.equal(sameShift.status, 200,
+      `تعديل بنفس الوردية فشل: ${sameShift.status} ${await sameShift.clone().text()}`);
+    const afterSame = snap(`SELECT late_minutes, shift_id FROM attendance WHERE id = '${created.id}'`);
+    assert.equal(Number(afterSame.late_minutes), 30,
+      `نفس وردية اللقطة معناها مفيش تغيير وردية: التأخير ٣٠ من اللقطة، طلع ${afterSame.late_minutes}`);
   } finally {
     restore();
   }

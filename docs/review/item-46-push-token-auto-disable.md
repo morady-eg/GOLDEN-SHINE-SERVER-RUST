@@ -8,11 +8,15 @@
 **اللي بقى** (`src/parts/08_notifications/push.rs`):
 
 - `permanent_token_failure(message)`: بيكشف الردود الدائمة (`UNREGISTERED`، `NOT_FOUND`،
-  `NOT REGISTERED`، `INVALID_ARGUMENT`). أي فشل تاني (شبكة، ٥٠٠، حد معدل) **مش** بيعطّل التوكن.
+  `NOT REGISTERED`). و`INVALID_ARGUMENT` **لوحده مش كفاية**: بيرجّع تعطيل بس لو الرد نفسه
+  بيقول إن التوكن مش صالح (`REGISTRATION TOKEN` / `TOKEN IS NOT VALID` / `INVALID REGISTRATION`)،
+  لأن نفس الكود بيرجع لحمولات غلط في الطلب. أي فشل تاني (شبكة، ٥٠٠، حد معدل) **مش** بيعطّل التوكن.
 - `disable_token(db, token)`: `UPDATE push_tokens SET active = 0 ... WHERE token = ?1 AND active = 1`.
 - في حلقة الإرسال: أي توكن بيرد رد دائم بيتعطّل فورًا، وبالتالي الاستعلام (`active = 1`) ما
   بيجيبهوش في أي إرسال بعده.
 - مسار الاختبار (FCM مزيّف): بقى فيه وضع `"unregistered"` بيرجّع نفس شكل رد FCM الدائم.
 
 **الاختبار:** `tests/notifications_part8.test.mjs` — توكن نشط + رد FCM دائم ⇒ `active = 0`،
-وإرسال تاني ⇒ مفيش محاولة على التوكن ده.
+وإرسال تاني ⇒ مفيش محاولة على التوكن ده. وكمان اختبارين لتمييز الحالات:
+حمولة غلط (`INVALID_ARGUMENT` من غير نص التوكن) بتوكن سليم ⇒ التوكن **يفضل نشط**،
+ورد `UNREGISTERED` ⇒ التوكن **يتعطّل**.

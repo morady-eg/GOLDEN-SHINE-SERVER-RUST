@@ -879,7 +879,13 @@ pub async fn apply_review(
                 .or_else(|| row.shift_id.clone());
             // بند ٤٥: تعديل الوقت بيعيد الحساب بلقطة البصمة (ورديتها وسماحها ومعدلها).
             // تغيير الوردية نفسه قرار صريح من المراجع، فبيستخدم تعريفها الحالي.
-            let shift_changed = decision.shift_id.is_some();
+            // المقارنة بالقيمة مش بوجود الحقل: لو المراجع بعت نفس وردية البصمة الأصلية،
+            // ده مش تغيير وردية — وإلا كان أي تعديل وقت بيلغي اللقطة ويرجع للقواعد الحالية.
+            let shift_changed = match (decision.shift_id.as_deref(), row.shift_id.as_deref()) {
+                (Some(requested), Some(original)) => requested != original,
+                (Some(_), None) => true,
+                (None, _) => false,
+            };
             let snapshot = snapshot_of(row);
             let late = match (&snapshot, shift_changed) {
                 (Some(snapshot), false) => {

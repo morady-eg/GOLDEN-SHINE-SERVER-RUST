@@ -163,3 +163,39 @@ test("بند ٥٦: مشرف GS موقوف ما يقدرش يقرا ملف موظ
   const after = await get(`/v1/employees/${subordinate.id}`, gs);
   assert.equal(after.status, 403, `المشرف الموقوف ما يقراش ملفات موظفينه: ${after.status} ${await after.clone().text()}`);
 });
+
+test("بند ٥٦: مشرف GS موقوف ما يقدرش يقرا حضور تابعه، وOps بيفضل شغال", async () => {
+  const { gs, employee, site } = await makeSupervisor(`${RUN}63`);
+  const headers = await ops();
+  const shift = await (await post("/v1/shifts", {
+    name_ar: `وردية تابع ${RUN}63`, start_time: "08:00", duration_min: 480,
+  }, headers)).json();
+  const subordinate = await (await post("/v1/employees", {
+    name_ar: `تابع حضور ${RUN}63`,
+    mobile: uniqueMobile(),
+    national_id: `29${TOKEN}${String(seq).padStart(8, "0")}`,
+    job_id: "job-marble",
+    shift_id: shift.id,
+    site_id: site.id,
+    supervisor_id: employee.id,
+    hired_at: "2026-12-01",
+  }, headers)).json();
+  assert.ok(subordinate.id, `التابع ما اتخلقش: ${JSON.stringify(subordinate)}`);
+  const day = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const read = (h) => get(`/v1/attendance/day?employee_id=${subordinate.id}&date=${day}`, h);
+
+  // المشرف نشط: بيقرا حضور تابعه.
+  const before = await read(gs);
+  assert.equal(before.status, 200, `المشرف النشط لازم يقرا حضور تابعه: ${before.status} ${await before.clone().text()}`);
+
+  // نفس التوكن بعد تعليق المشرف: ٤٠٣.
+  sql(`UPDATE employees SET status = 'suspended' WHERE id = '${employee.id}'`);
+  const after = await read(gs);
+  assert.equal(after.status, 403, `المشرف الموقوف لازم ٤٠٣ على الحضور: ${after.status} ${await after.clone().text()}`);
+
+  // ومدير التشغيل بيفضل شغال على نفس الموظف.
+  const opsRead = await read(headers);
+  assert.equal(opsRead.status, 200, `Ops لازم يفضل شغال: ${opsRead.status} ${await opsRead.clone().text()}`);
+
+  sql(`UPDATE employees SET status = 'active' WHERE id = '${employee.id}'`);
+});

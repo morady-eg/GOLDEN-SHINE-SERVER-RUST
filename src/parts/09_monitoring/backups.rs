@@ -295,14 +295,18 @@ struct IdRow {
 /// `d1_check_scratch`، والاختبارات بتستخدم `_test…`. أي اسم بيبدأ بـ`_` أو `d1_` مش
 /// بيانات عمل، وكمان `sqlite_*` و`schema_migrations`. القاعدة دي **أوسع** من استثناء
 /// `_test%` القديم، لأن `_cf_KV` عدّى منه وفشّل النسخة على الإنتاج (٣١ ديسمبر ٢٠٢٦).
+/// جداول metadata تشغيل مستبعدة من النسخة بقايمة صريحة (اسم + سبب في `docs/review/item-66-verified-meaning.md`).
+const NON_DATA_TABLES: &[&str] = &["write_counter", "backup_runs"];
+
 fn is_data_table(name: &str) -> bool {
     !(name.starts_with('_')
         || name.starts_with("d1_")
         || name.starts_with("sqlite_")
         || name == "schema_migrations"
-        // عدّاد الكتابة حالة تشغيل مش بيانات: بيتغيّر مع أي كتابة، فلو اتصدّر كان كل نسخة
-        // هتبقى «مش متسقة» بمجرد إن فيه طلب تاني اشتغل في نفس اللحظة.
-        || name == "write_counter")
+        // جداول metadata تشغيل مش بيانات عمل — استثناء صريح موثّق (بند ٦٦):
+        // - write_counter: عدّاد الكتابة، بيتغيّر مع أي طلب فلو اتصدّر كل نسخة تبقى غير متسقة.
+        // - backup_runs: سجل تشغيلات النسخ نفسه، بيتكتب أثناء النسخة (حجز/حالة)، ونفس السبب.
+        || NON_DATA_TABLES.contains(&name))
 }
 
 async fn tables(database: &worker::D1Database) -> Result<Vec<String>, ApiError> {
@@ -955,6 +959,7 @@ async fn finish_with_counter(
     id: &str,
     lease: &str,
     start: i64,
+    started_at: &str,
     file_key: Option<&str>,
     bytes: i64,
     row_counts: &str,
@@ -967,8 +972,12 @@ async fn finish_with_counter(
         database,
         "UPDATE backup_runs
             SET status = CASE WHEN (SELECT value FROM write_counter WHERE id = 1) = ?3
+                               AND NOT EXISTS (SELECT 1 FROM backup_runs
+                                                WHERE id <> ?1 AND at > ?7)
                               THEN 'verified' ELSE 'done' END,
                 verified_at = CASE WHEN (SELECT value FROM write_counter WHERE id = 1) = ?3
+                                    AND NOT EXISTS (SELECT 1 FROM backup_runs
+                                                     WHERE id <> ?1 AND at > ?7)
                                    THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE NULL END,
                 file_key = ?4, bytes = ?5, row_counts_json = ?6, locked_until = NULL
           WHERE id = ?1 AND lease = ?2",
@@ -979,6 +988,7 @@ async fn finish_with_counter(
             text(file_key),
             wasm_bindgen::JsValue::from_f64(bytes as f64),
             wasm_bindgen::JsValue::from_str(row_counts),
+            wasm_bindgen::JsValue::from_str(started_at),
         ],
     )?
     .run()
@@ -1242,6 +1252,7 @@ pub async fn run(
             &id,
             &id,
             counter_start,
+            &at,
             Some(&manifest_key),
             total_bytes,
             &row_counts.to_string(),
@@ -1427,8 +1438,9 @@ pub async fn run_now(req: &Request, env: &Env, cfg: &Config) -> Result<Response,
                 .find(|(key, _)| key == "force")
                 .map(|(_, value)| value.to_string())
         })
+        // الافتراضي **مش** قسري: التشغيل القسري لازم طلب صريح `?force=1`.
         .map(|value| value != "0")
-        .unwrap_or(true);
+        .unwrap_or(false);
     let outcome = run(env, cfg, force, Some(req)).await?;
     http::json(
         &serde_json::json!({

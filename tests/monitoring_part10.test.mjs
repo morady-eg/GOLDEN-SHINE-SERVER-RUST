@@ -935,3 +935,47 @@ test("بند ٦٦: بعد فشل، النسخة ما بتحاولش تاني ق�
   const againBody = await again.json();
   assert.notEqual(againBody.status, "skipped", `بعد ساعتين لازم يحاول تاني: ${JSON.stringify(againBody)}`);
 });
+
+test("بند ٦٦: نسختان متداخلتان — التانية تبدأ جوه نافذة الأولى ⇒ الأولى مش verified", async () => {
+  sql("CREATE TABLE IF NOT EXISTS _test_barrier (key TEXT NOT NULL, tag TEXT PRIMARY KEY, at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))");
+  sql("DELETE FROM backup_runs WHERE forced = 0");
+  const barrier = `nest-${RUN}-${Date.now()}`;
+  const headers = {
+    "x-migrate-token": MIGRATE,
+    "x-fault": "backup_verify_pause",
+    "x-barrier": barrier,
+    "x-barrier-tag": `n-${barrier}`,
+    "x-barrier-count": "1",
+    "x-barrier-go": "1",
+  };
+  const first = post("/v1/admin/backup-run?force=1", {}, headers);
+  let paused = 0;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    paused = one(sql(`SELECT count(*) AS c FROM _test_barrier WHERE key = '${barrier}'`));
+    if (paused > 0) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.equal(paused, 1, "النسخة الأولى وقفت عند التحقق");
+  const firstId = JSON.parse(
+    sql("SELECT id FROM backup_runs WHERE status = 'pending' ORDER BY at DESC LIMIT 1"),
+  )[0].results[0].id;
+  assert.ok(firstId, "صف النسخة الأولى موجود");
+
+  // نسخة تانية بتشتغل كاملة جوه نافذة الأولى (قسري عشان يتخطى حارس التكرار).
+  const second = await post("/v1/admin/backup-run?force=1", {}, { "x-migrate-token": MIGRATE });
+  assert.equal(second.status, 200, `النسخة التانية: ${second.status} ${await second.clone().text()}`);
+  const secondBody = await second.json();
+  assert.ok(["done", "verified"].includes(secondBody.status), `حالة التانية: ${JSON.stringify(secondBody)}`);
+
+  sql(`INSERT OR IGNORE INTO _test_barrier (key, tag) VALUES ('${barrier}', 'go:${barrier}')`);
+  const firstResponse = await first;
+  const firstBody = await firstResponse.json();
+  assert.equal(
+    firstBody.verified,
+    false,
+    `نسخة بدأت جوه نافذة الأولى ⇒ الأولى مش verified: ${JSON.stringify(firstBody)}`,
+  );
+  assert.equal(firstBody.status, "done", `حالة الأولى: ${firstBody.status}`);
+  const row = sql(`SELECT status, verified_at FROM backup_runs WHERE id = '${firstId}'`);
+  assert.match(row, /"status":\s*"done"/, `صف الأولى: ${row}`);
+});

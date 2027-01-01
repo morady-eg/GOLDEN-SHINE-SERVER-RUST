@@ -28,6 +28,13 @@ struct Report {
 const SCRATCH: &str = "CREATE TABLE IF NOT EXISTS d1_check_scratch (id TEXT PRIMARY KEY, n INTEGER NOT NULL CHECK (n >= 0));";
 
 pub async fn run(req: &Request, env: &Env, cfg: &Config) -> Result<Response, ApiError> {
+    // أداة تشخيص مش مسار إنتاج: بيكتب في جداول مؤقتة، وممنوع يشتغل في `production`
+    // قبل أي قراءة أو كتابة (نفس مبدأ TIGRIS_TEST في النسخ).
+    if cfg.environment == "production" {
+        return Err(ApiError::Forbidden(
+            "db-check أداة تشخيص — ممنوعة في الإنتاج",
+        ));
+    }
     let expected = cfg
         .migrate_token
         .as_deref()

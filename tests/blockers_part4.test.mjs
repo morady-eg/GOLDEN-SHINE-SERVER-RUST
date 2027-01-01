@@ -92,6 +92,12 @@ async function makeWorker(suffix, options = {}) {
     ...(options.supervisorId ? { supervisor_id: options.supervisorId } : {}),
   }, headers)).json();
   assert.ok(employee.id, `الموظف ما اتخلقش: ${JSON.stringify(employee)}`);
+  const shifts = extra ? [shift, extra] : [shift];
+  // بند ٣٨: موظف واحد = حساب واحد. بعض الاختبارات بتحتاج **موظف من غير حساب**
+  // عشان تفتح عليه حساب مشرف — الخيار ده بيسيب الموظف من غير مستخدم.
+  if (options.skipUser) {
+    return { token: null, employee, site, shifts, lat, lng, start };
+  }
   const userRes = await post("/v1/users", {
     mobile: `0100005${suffix}`, role_code: "employee", password: PASSWORD, employee_id: employee.id,
   }, headers);
@@ -106,7 +112,7 @@ async function makeWorker(suffix, options = {}) {
     mobile: `0100005${suffix}`, password: final, device_fingerprint: `device-emp-blockers-${suffix}`,
   });
   assert.equal(login.status, 200, `دخول الموظف فشل: ${login.status}`);
-  return { token: (await login.json()).token, employee, site, shifts: extra ? [shift, extra] : [shift], lat, lng, start };
+  return { token: (await login.json()).token, employee, site, shifts, lat, lng, start };
 }
 
 async function restDayState(employeeId, date) {
@@ -234,8 +240,9 @@ test("مانع ٥: اعتماد المشرف ثم ops بينفّذ نفس الم
   const target = await makeWorker(`${RUN}76`, { supervisorId: supervisorWorker.employee.id });
   // الجلسة النشطة واحدة لكل حساب: توكن ops اللي فوق اتلغى بدخول تاني، فبنجيب واحد جديد.
   const admin = await ops();
+  const seat = await makeWorker(`${RUN}75s`, { skipUser: true });
   const userRes = await post("/v1/users", {
-    mobile: `0100008${RUN}75`, role_code: "gs", password: PASSWORD, employee_id: supervisorWorker.employee.id,
+    mobile: `0100008${RUN}75`, role_code: "gs", password: PASSWORD, employee_id: seat.employee.id,
   }, admin);
   assert.equal(userRes.status, 201, `إنشاء مشرف فشل: ${userRes.status}`);
   const firstRes = await post("/v1/auth/login", {
@@ -300,8 +307,9 @@ test("مانع ٣: طلب الراحة اللي عليه موافقة معلّق
   const supervisorWorker = await makeWorker(`${RUN}81`);
   const target = await makeWorker(`${RUN}82`, { supervisorId: supervisorWorker.employee.id });
   const admin = await ops();
+  const seat = await makeWorker(`${RUN}81s`, { skipUser: true });
   const userRes = await post("/v1/users", {
-    mobile: `0100008${RUN}81`, role_code: "gs", password: PASSWORD, employee_id: supervisorWorker.employee.id,
+    mobile: `0100008${RUN}81`, role_code: "gs", password: PASSWORD, employee_id: seat.employee.id,
   }, admin);
   assert.equal(userRes.status, 201, `إنشاء مشرف فشل: ${userRes.status} ${await userRes.clone().text()}`);
   const firstRes = await post("/v1/auth/login", {
@@ -367,8 +375,9 @@ test("مانع ٢: فشل محقون في معاملة الاعتماد مابي
   const supervisorWorker = await makeWorker(`${RUN}95`);
   const target = await makeWorker(`${RUN}96`, { supervisorId: supervisorWorker.employee.id });
   const admin = await ops();
+  const seat = await makeWorker(`${RUN}95s`, { skipUser: true });
   const userRes = await post("/v1/users", {
-    mobile: `0100008${RUN}95`, role_code: "gs", password: PASSWORD, employee_id: supervisorWorker.employee.id,
+    mobile: `0100008${RUN}95`, role_code: "gs", password: PASSWORD, employee_id: seat.employee.id,
   }, admin);
   assert.equal(userRes.status, 201, `إنشاء مشرف فشل: ${userRes.status}`);
   const firstRes = await post("/v1/auth/login", {
@@ -460,8 +469,9 @@ test("مراجعة الإغلاق ٢ — مانع ٢: اعتماد نقل موق
   const supervisorWorker = await makeWorker(`${RUN}98`);
   const target = await makeWorker(`${RUN}99`, { supervisorId: supervisorWorker.employee.id });
   const admin = await ops();
+  const seat = await makeWorker(`${RUN}98s`, { skipUser: true });
   const userRes = await post("/v1/users", {
-    mobile: `0100008${RUN}98`, role_code: "gs", password: PASSWORD, employee_id: supervisorWorker.employee.id,
+    mobile: `0100008${RUN}98`, role_code: "gs", password: PASSWORD, employee_id: seat.employee.id,
   }, admin);
   assert.equal(userRes.status, 201, `إنشاء مشرف فشل: ${userRes.status}`);
   const gsUserId = (await userRes.json()).user_id;

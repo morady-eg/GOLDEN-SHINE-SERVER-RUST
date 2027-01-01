@@ -266,3 +266,26 @@ test("بند ٤-١: دور الموظف ما يقدرش يحمل أي مفتاح
     { key: "final.expenses", effect: "grant" }, await ops());
   assert.equal(personGrant.status, 403, `منح ${"final.expenses"} لموظف لازم ٤٠٣: ${personGrant.status}`);
 });
+
+test("بند ٣٨: موظف واحد = حساب واحد، والربط بموظف مش موجود بيترفض", async () => {
+  const headers = await ops();
+  const employee = await makeEmployee(headers, `${RUN}38`);
+  const base = { role_code: "gs", password: PASSWORD, employee_id: employee.id };
+
+  const first = await post("/v1/users", { ...base, mobile: `010000838${RUN}`.slice(0, 15) }, headers);
+  assert.equal(first.status, 201, `أول حساب للموظف لازم ينجح: ${first.status} ${await first.clone().text()}`);
+
+  // نفس الموظف بحساب تاني ⇒ مرفوض (قيد فريد في القاعدة + فحص في المسار).
+  const second = await post("/v1/users", { ...base, mobile: `010000839${RUN}`.slice(0, 15) }, headers);
+  assert.equal(second.status, 409, `حساب تاني لنفس الموظف لازم ٤٠٩: ${second.status} ${await second.clone().text()}`);
+
+  // موظف مش موجود ⇒ 422 برسالة واضحة، مش 500 ولا حساب يتيم.
+  const ghost = await post("/v1/users",
+    { ...base, mobile: `010000840${RUN}`.slice(0, 15), employee_id: "00000000-0000-0000-0000-000000000000" }, headers);
+  assert.equal(ghost.status, 422, `ربط بموظف مش موجود لازم ٤٢٢: ${ghost.status} ${await ghost.clone().text()}`);
+
+  // الحسابات الإدارية من غير موظف لسه مسموحة (القيد جزئي).
+  const admin = await post("/v1/users",
+    { mobile: `010000841${RUN}`.slice(0, 15), role_code: "gs", password: PASSWORD }, headers);
+  assert.equal(admin.status, 201, `حساب من غير موظف لازم ينجح: ${admin.status} ${await admin.clone().text()}`);
+});

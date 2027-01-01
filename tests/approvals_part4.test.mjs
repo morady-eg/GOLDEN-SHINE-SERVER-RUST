@@ -295,9 +295,10 @@ test("بند ٣٨: حسابان متزامنان لنفس الموظف ⇒ وا�
   const headers = await ops();
   const employee = await makeEmployee(headers, `${RUN}39`);
   const base = { role_code: "employee", password: PASSWORD, employee_id: employee.id };
-  const stamp = String(Date.now()).slice(-8);
-  const attempt = (suffix) => post("/v1/users", { ...base, mobile: `01${stamp}${suffix}`.slice(0, 11) }, headers);
-  const results = await Promise.all([attempt("11"), attempt("12")]);
+  // موبايل صحيح الطول والبادىء (010 + ٧ أرقام + خانة تمييز) — «01» لوحدها بترفض ٤٢٢.
+  const stamp = String(Date.now()).slice(-7);
+  const attempt = (suffix) => post("/v1/users", { ...base, mobile: `010${stamp}${suffix}` }, headers);
+  const results = await Promise.all([attempt("1"), attempt("2")]);
   const statuses = results.map((response) => response.status).sort();
   assert.deepEqual(statuses, [201, 409], `واحد بس ينجح والتاني ٤٠٩: ${statuses}`);
   const rejected = results.find((response) => response.status === 409);

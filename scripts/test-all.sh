@@ -452,6 +452,7 @@ run_suite "تعديل الموظف" tests/employees_edit.test.mjs || true
 run_suite "وسائط وحذف الموظف" tests/employees_media_delete.test.mjs || true
 run_suite "استيراد الموظفين" tests/employees_import.test.mjs || true
 run_suite "المواقع والورديات" tests/sites_shifts.test.mjs || true
+  run_suite "سحب الإشراف (بند ٥٦)" tests/supervision_revoke_p1.test.mjs || true
 run_suite "قواعد الوقت" tests/time_rules.test.mjs || true
 run_suite "صلاحيات الجزء ٤" tests/permissions_part4.test.mjs || true
 run_suite "طلبات الموافقة (الجزء ٤)" tests/approvals_part4.test.mjs || true
@@ -627,6 +628,7 @@ wait_health "$PORT" 60 /tmp/server-month-close.log || { note "السيرفر م�
 curl -s -m 60 -o /dev/null -X POST -H "x-migrate-token: $MIGRATE_TOKEN" \
   -H 'content-type: application/json' -d '{}' "http://127.0.0.1:$PORT/v1/admin/migrate"
 run_suite "قفل الشهر والاعتماد (الجزء ٧)" tests/month_close_part7.test.mjs || true
+  run_suite "حارس الشهر المقفول (بند ٤٩)" tests/month_guard_p1.test.mjs || true
 kill_all; wait_gone || true
 
 say "٤ط) الإشعارات والمهام المجدولة (الجزء ٨) على قاعدة فاضية"
@@ -638,6 +640,7 @@ curl -s -m 60 -o /dev/null -X POST -H "x-migrate-token: $MIGRATE_TOKEN" \
 run_suite "الإشعارات والمهام (الجزء ٨)" tests/notifications_part8.test.mjs || true
 run_suite "الإعدادات وإعادة التعيين (الجزء ٩)" tests/settings_reset_part9.test.mjs || true
 run_suite "المراقبة وسجل الأخطاء (الجزء ١٠)" tests/monitoring_part10.test.mjs || true
+  run_suite "عدّاد الكتابة مع النسخ (بند ٦٦)" tests/backup_counter_coverage.test.mjs || true
 run_suite "مراجعة P1 — الدفعة الأولى" tests/review_p1_part11.test.mjs || true
 kill_all; wait_gone || true
 

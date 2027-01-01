@@ -135,6 +135,12 @@ test("بند ٨: أول مرتب بيسري من أول الشهر الحالي�
   const datedBody = await dated.text();
   assert.match(datedBody, /تاريخ سريان المرتب بيتحدد من السيرفر/,
     `الرسالة توضح إن التاريخ من السيرفر: ${datedBody.slice(0, 200)}`);
+  // نفس الرفض للاسم التاني للحقل.
+  const datedAlt = await post(`/v1/employees/${employee.id}/salary`,
+    { basic_piasters: 800000, effective_date: "2026-12-01" }, headers);
+  assert.equal(datedAlt.status, 422, `effective_date في الجسم لازم ٤٢٢: ${datedAlt.status}`);
+  assert.match(await datedAlt.text(), /تاريخ سريان المرتب بيتحدد من السيرفر/,
+    "الرسالة واضحة كمان مع effective_date");
 
   const forbidden = await post(`/v1/employees/${employee.id}/salary`,
     { basic_piasters: 900000 }, { authorization: `Bearer ${employeeToken}` });

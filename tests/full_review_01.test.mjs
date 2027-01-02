@@ -398,16 +398,17 @@ test("H-04: المشرف العام مايغيّرش حالة موظف بره إ
     job: "job-gs", shift: SHIFT, hired_at: "2026-12-01", supervisor_code: stranger.employee.code,
   };
   const bad = await post("/v1/employees/import", { rows: [otherRow] }, gsHeaders);
-  assert.equal(bad.status, 201, `الاستيراد بيرجع تقرير حتى لو الصف مرفوض: ${bad.status}`);
   const badBody = await bad.json();
-  assert.ok((badBody.errors ?? []).length > 0, `صف بمشرف تاني لازم يترفض: ${JSON.stringify(badBody).slice(0, 300)}`);
+  // الاستيراد كله أو مفيش: صف واحد مرفوض = ٤٢٢ ومفيش أي كتابة.
+  assert.equal(bad.status, 422, `صف بمشرف تاني لازم يترفض ٤٢٢: ${bad.status} ${JSON.stringify(badBody).slice(0, 200)}`);
+  assert.ok((badBody.errors ?? []).some((row) => row.field === "supervisor_code"),
+    `الخطأ لازم يقول supervisor_code: ${JSON.stringify(badBody).slice(0, 300)}`);
 
   const ownRow = { ...otherRow, name_ar: `مستورد جوّه ${n}`, mobile: mobileOf(), national_id: nationalOf(), supervisor_code: undefined };
   const good = await post("/v1/employees/import", { rows: [ownRow] }, gsHeaders);
   assert.equal(good.status, 201, `استيراد تحت إشرافه فشل: ${good.status} ${await good.clone().text()}`);
   const goodBody = await good.json();
-  assert.equal((goodBody.errors ?? []).length, 0, `مفيش أخطاء في صف سليم: ${JSON.stringify(goodBody).slice(0, 300)}`);
-  assert.equal(goodBody.created ?? goodBody.inserted ?? 1, 1, `صف واحد اتخلق: ${JSON.stringify(goodBody).slice(0, 200)}`);
+  assert.equal(goodBody.imported, 1, `صف واحد اتخلق: ${JSON.stringify(goodBody).slice(0, 200)}`);
 
   const revoked = await put("/v1/roles/gs/permissions", { revoke: ["employees.edit", "employees.create"] }, headers);
   assert.equal(revoked.status, 200, `سحب مفاتيح المشرف فشل: ${revoked.status}`);

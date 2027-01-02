@@ -904,6 +904,11 @@ test("H-03: يوم راحة اتحضر مايزوّدش يوم مدفوع (حض�
   // يوم واحد زيادة بس: البديل (تعويض الشغل يوم الراحة) — مش اتنين (راحة + بديل).
   assert.equal(one(a, "paid_days"), one(b, "paid_days") + 1, `الزيادة لازم تكون البديل بس: ${a} ≠ ${b}`);
   assert.equal(one(a, "rest_days"), 1, `راحة واحدة بس (البديل): ${a}`);
+  // المبلغ النهائي: يوم واحد زيادة بس (البديل) × اليومية.
+  assert.equal(one(a, "earned_piasters"), one(b, "earned_piasters") + 10000,
+    `المستحق لازم يزيد يوم واحد (١٠٠ جنيه) مش اتنين: ${a} ≠ ${b}`);
+  assert.equal(one(a, "net_piasters"), one(b, "net_piasters") + 10000,
+    `الصافي كمان بيزيد يوم واحد: ${a} ≠ ${b}`);
 });
 
 test("H-07: إعداد leave.paid بيوقف دفع الراحة فعلاً", async () => {
@@ -938,5 +943,57 @@ test("H-07: إعداد leave.paid بيوقف دفع الراحة فعلاً", as
   const controlRow = payslip(`${MONTH}`, control.id);
   assert.equal(one(unpaidRow, "paid_days"), one(controlRow, "paid_days"),
     `مع الإعداد المقفول الأيام المدفوعة = موظف ملوش راحة: ${unpaidRow} ≠ ${controlRow}`);
+  // المبلغ: الراحتين بيساووا ٢٠٠ جنيه (اليومية ١٠٠)، وبيختفوا من المستحق والصافي.
+  assert.equal(one(paidRow, "earned_piasters") - one(unpaidRow, "earned_piasters"), 20000,
+    `فرق المستحق لازم ٢٠٠ جنيه: ${paidRow} ≠ ${unpaidRow}`);
+  assert.equal(one(paidRow, "net_piasters") - one(unpaidRow, "net_piasters"), 20000,
+    `فرق الصافي لازم ٢٠٠ جنيه: ${paidRow} ≠ ${unpaidRow}`);
+  assert.equal(one(unpaidRow, "earned_piasters"), one(controlRow, "earned_piasters"),
+    `المستحق مع الإعداد المقفول = موظف ملوش راحة: ${unpaidRow} ≠ ${controlRow}`);
   sql("UPDATE settings SET value = '1' WHERE key = 'leave.paid'");
+});
+
+test("H-06: خصم الدقيقة ÷ ٤٨٠ من الحساب لحد كشف المرتب (٣٣٣ قرش مش ٦٦٧)", async () => {
+  await opsSession();
+  const headers = await ops();
+  // وردية ٤ ساعات: قبل الإصلاح كانت بتخلي الدقيقة بضعف القيمة.
+  const shortShift = await (await post("/v1/shifts",
+    { name_ar: `وردية ٤ ساعات H06 ${RUN}`, start_time: "08:00", duration_min: 240 }, headers)).json();
+  const worker = await (await post("/v1/employees", {
+    name_ar: `موظف تأخير H06 ${RUN}`,
+    mobile: `01000${RUN}9901`,
+    national_id: `290010${RUN}990001`,
+    job_id: JOB,
+    shift_id: shortShift.id,
+    hired_at: `${MONTH}-01`,
+  }, headers)).json();
+  await post(`/v1/employees/${worker.id}/salary`,
+    { basic_piasters: 300000, extra_shift_price_piasters: 15000 }, headers);
+  sql(`UPDATE employee_salaries SET effective_from = '${MONTH}-01' WHERE employee_id = '${worker.id}'`);
+  sql("UPDATE settings SET value = '1' WHERE key = 'late_deduction_enabled'");
+  sql("UPDATE settings SET value = '0' WHERE key = 'late_deduction_tiers_json' AND 0 = 1");
+
+  // بصمة معلّقة: ١٦ دقيقة تأخير على وردية ٢٤٠ دقيقة، من غير لقطة قواعد
+  // (الاعتماد هو اللي بيعيد حساب الخصم).
+  const attendanceId = `att-h06-${RUN}`;
+  sql(`INSERT INTO attendance (id, employee_id, work_date, check_in_at, captured_at, lat, lng, accuracy_m,
+                               status, late_minutes, review_status, late_deduction_piasters, shift_id)
+       VALUES ('${attendanceId}', '${worker.id}', '${MONTH}-05', '${MONTH}-05T08:16:00.000Z',
+               '${MONTH}-05T08:16:00.000Z', 31.2, 29.9, 10, 'review', 16, 'pending', 0, '${shortShift.id}')`);
+
+  const approved = await post(`/v1/attendance/${attendanceId}/review/approve`, { reason: "اعتماد اختبار H-06" }, headers);
+  assert.equal(approved.status, 200, `اعتماد البصمة فشل: ${approved.status} ${await approved.clone().text()}`);
+
+  const stored = Number(JSON.parse(sql(
+    `SELECT late_deduction_piasters AS v FROM attendance WHERE id = '${attendanceId}'`,
+  ))[0].results[0].v);
+  // (٣٠٠٠ ÷ ٣٠) ÷ ٤٨٠ = ٠٫٢٠٨٣ جنيه للدقيقة × ١٦ = ٣٣٣ قرش. بوردية ٢٤٠ كان بيطلع ٦٦٧.
+  assert.equal(stored, 333, `خصم التأخير المخزّن لازم ٣٣٣ قرش: ${stored}`);
+
+  // نفس اليوم حضور كامل + باقي الشهر، عشان الكشف يحسب الخصم.
+  seedAttendance(worker.id, `${MONTH}`, 29, { startDay: 6 });
+  const computed = await post(`/v1/payroll/months/${MONTH}/compute`, {}, headers);
+  assert.equal(computed.status, 200, `الحساب فشل: ${computed.status} ${await computed.clone().text()}`);
+  const row = payslip(`${MONTH}`, worker.id);
+  assert.equal(one(row, "late_deduction_piasters"), 333, `الكشف لازم يحمل ٣٣٣ قرش خصم تأخير: ${row}`);
 });

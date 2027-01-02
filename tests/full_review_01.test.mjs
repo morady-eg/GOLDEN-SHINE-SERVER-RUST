@@ -282,3 +282,125 @@ test("H-05: تعديل تاريخ التعيين بعد قفل شهر مرتب �
   const allowed = await patch(`/v1/employees/${worker.employee.id}`, { weekly_off_day: 5 }, headers);
   assert.equal(allowed.status, 200, `تعديل عادي لازم يعدي: ${allowed.status} ${await allowed.clone().text()}`);
 });
+
+test("C-02: كل المسارات المحمية مقفولة بالكلمة المؤقتة — بما فيها require_ops وpush-tokens", async () => {
+  const headers = await ops();
+  const n = tail();
+  const employee = await (await post("/v1/employees", {
+    name_ar: `موظف تغطية ${n}`,
+    mobile: mobileOf(),
+    national_id: nationalOf(),
+    job_id: "job-gs",
+    shift_id: SHIFT,
+    hired_at: "2026-12-01",
+  }, headers)).json();
+  const accountMobile = mobileOf();
+  const created = await post("/v1/users", {
+    mobile: accountMobile, role_code: "employee", password: PASSWORD, employee_id: employee.id,
+  }, headers);
+  assert.equal(created.status, 201, `إنشاء الحساب فشل: ${created.status}`);
+
+  const login = await post("/v1/auth/login", {
+    mobile: accountMobile, password: PASSWORD, device_fingerprint: `device-temp-full-${n}`,
+  });
+  assert.equal(login.status, 200, `الدخول فشل: ${login.status}`);
+  const temp = { authorization: `Bearer ${(await login.json()).token}` };
+
+  // كل مسار محمي بالتوكن المؤقت ⇒ ٤٠٣.
+  const guarded = [
+    ["GET", "/v1/me/permissions"],
+    ["GET", "/v1/me/notifications"],
+    ["GET", "/v1/me/notifications/summary"],
+    ["POST", `/v1/me/notifications/${"0".repeat(8)}/read`],
+    ["POST", "/v1/me/push-tokens"],
+    ["DELETE", "/v1/me/push-tokens"],
+    ["POST", "/v1/auth/devices"],
+    ["POST", `/v1/devices/${"0".repeat(8)}/approve`],
+    ["POST", `/v1/devices/${"0".repeat(8)}/block`],
+    ["POST", `/v1/users/${"0".repeat(8)}/reset-password`],
+  ];
+  for (const [method, path] of guarded) {
+    const res = await call(method, path, method === "DELETE" ? undefined : { fingerprint: `device-guard-${n}`, name: "x" }, temp);
+    assert.equal(res.status, 403, `${method} ${path} بكلمة سر مؤقتة لازم ٤٠٣: ${res.status}`);
+  }
+
+  // الخروج بالتوكن المؤقت نفسه شغال (استثناء مقصود).
+  const logout = await post("/v1/auth/logout", {}, temp);
+  assert.equal(logout.status, 200, `الخروج بالتوكن المؤقت لازم ٢٠٠: ${logout.status}`);
+});
+
+test("H-02: قوائم التطبيقات والجزاءات بتتحكم بمفتاح العرض", async () => {
+  const headers = await ops();
+  const worker = await makePerson(null);
+  const shift = await (await post("/v1/shifts",
+    { name_ar: `وردية قائمة ${tail()}`, start_time: "08:00", duration_min: 480 }, headers)).json();
+  const extraShift = await post("/v1/extra-shifts",
+    { employee_id: worker.employee.id, shift_id: shift.id, work_date: today() }, headers);
+  assert.ok([201, 200].includes(extraShift.status), `تطبيق وردية فشل: ${extraShift.status} ${await extraShift.clone().text()}`);
+
+  const catalog = await (await post("/v1/penalty-catalog",
+    { name_ar: `بند قائمة ${tail()}`, days: 1 }, headers)).json();
+  const penalty = await post("/v1/penalties",
+    { employee_id: worker.employee.id, catalog_id: catalog.id, work_date: today(), reason: "اختبار قائمة" }, headers);
+  assert.ok([201, 200].includes(penalty.status), `جزاء فشل: ${penalty.status} ${await penalty.clone().text()}`);
+
+  const beforeExtra = (await (await get("/v1/extra-shifts", headers)).json()).extra_shifts ?? [];
+  const beforePenalty = (await (await get("/v1/penalties", headers)).json()).penalties ?? [];
+  assert.ok(beforeExtra.length > 0, "التطبيق لازم يبان قبل سحب المفتاح");
+  assert.ok(beforePenalty.length > 0, "الجزاء لازم يبان قبل سحب المفتاح");
+
+  const opsUser = opsUserId();
+  for (const key of ["extra_shifts.view", "penalties.view"]) {
+    const revoked = await put(`/v1/users/${opsUser.id}/permissions`, { key, effect: "revoke" }, headers);
+    assert.equal(revoked.status, 200, `سحب ${key} فشل: ${revoked.status}`);
+  }
+
+  const afterExtra = (await (await get("/v1/extra-shifts", headers)).json()).extra_shifts ?? [];
+  const afterPenalty = (await (await get("/v1/penalties", headers)).json()).penalties ?? [];
+  assert.equal(afterExtra.length, 0, `من غير extra_shifts.view مفيش رؤية للكل: ${JSON.stringify(afterExtra).slice(0, 200)}`);
+  assert.equal(afterPenalty.length, 0, `من غير penalties.view مفيش رؤية للكل: ${JSON.stringify(afterPenalty).slice(0, 200)}`);
+
+  for (const key of ["extra_shifts.view", "penalties.view"]) {
+    const restored = await put(`/v1/users/${opsUser.id}/permissions`, { key, effect: "grant" }, headers);
+    assert.equal(restored.status, 200, `إرجاع ${key} فشل: ${restored.status}`);
+  }
+});
+
+test("H-04: المشرف العام مايغيّرش حالة موظف بره إشرافه، والاستيراد محصور تحت إشرافه", async () => {
+  const headers = await ops();
+  const gs = await makePerson("gs");
+  const mine = await makePerson(null, { supervisor_id: gs.employee.id });
+  const stranger = await makePerson(null);
+  const granted = await put("/v1/roles/gs/permissions", { grant: ["employees.edit", "employees.create"] }, headers);
+  assert.equal(granted.status, 200, `منح مفاتيح المشرف فشل: ${granted.status}`);
+  const gsHeaders = { authorization: `Bearer ${gs.token}` };
+
+  const outside = await post(`/v1/employees/${stranger.employee.id}/status`,
+    { status: "suspended", reason: "اختبار", op_id: `op-out-${tail()}` }, gsHeaders);
+  assert.equal(outside.status, 403, `حالة موظف بره النطاق لازم ٤٠٣: ${outside.status}`);
+
+  const inside = await post(`/v1/employees/${mine.employee.id}/status`,
+    { status: "suspended", reason: "اختبار", op_id: `op-in-${tail()}` }, gsHeaders);
+  assert.equal(inside.status, 200, `حالة موظف تابع لازم ٢٠٠: ${inside.status} ${await inside.clone().text()}`);
+
+  // الاستيراد: كود مشرف تاني مرفوض، وكوده هو مقبول.
+  const n = tail();
+  const otherRow = {
+    name_ar: `مستورد بره ${n}`, mobile: mobileOf(), national_id: nationalOf(),
+    job: "job-gs", shift: SHIFT, hired_at: "2026-12-01", supervisor_code: stranger.employee.code,
+  };
+  const bad = await post("/v1/employees/import", { rows: [otherRow] }, gsHeaders);
+  assert.equal(bad.status, 201, `الاستيراد بيرجع تقرير حتى لو الصف مرفوض: ${bad.status}`);
+  const badBody = await bad.json();
+  assert.ok((badBody.errors ?? []).length > 0, `صف بمشرف تاني لازم يترفض: ${JSON.stringify(badBody).slice(0, 300)}`);
+
+  const ownRow = { ...otherRow, name_ar: `مستورد جوّه ${n}`, mobile: mobileOf(), national_id: nationalOf(), supervisor_code: undefined };
+  const good = await post("/v1/employees/import", { rows: [ownRow] }, gsHeaders);
+  assert.equal(good.status, 201, `استيراد تحت إشرافه فشل: ${good.status} ${await good.clone().text()}`);
+  const goodBody = await good.json();
+  assert.equal((goodBody.errors ?? []).length, 0, `مفيش أخطاء في صف سليم: ${JSON.stringify(goodBody).slice(0, 300)}`);
+  assert.equal(goodBody.created ?? goodBody.inserted ?? 1, 1, `صف واحد اتخلق: ${JSON.stringify(goodBody).slice(0, 200)}`);
+
+  const revoked = await put("/v1/roles/gs/permissions", { revoke: ["employees.edit", "employees.create"] }, headers);
+  assert.equal(revoked.status, 200, `سحب مفاتيح المشرف فشل: ${revoked.status}`);
+});

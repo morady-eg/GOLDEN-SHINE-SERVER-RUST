@@ -896,6 +896,11 @@ struct StatusRow {
     status: String,
 }
 
+#[derive(Deserialize)]
+struct StatusRow2 {
+    supervisor_id: Option<String>,
+}
+
 /// `POST /v1/employees/:id/status`
 pub async fn set_employee_status(mut req: Request, env: &Env, id: &str) -> Result<Response, ApiError> {
     let actor = require(&req, env, "employees.edit").await?;
@@ -925,6 +930,50 @@ pub async fn set_employee_status(mut req: Request, env: &Env, id: &str) -> Resul
     .await
     .map_err(|_| ApiError::Internal("failed to read employee"))?
     .ok_or(ApiError::NotFound)?;
+
+    // H-04: المشرف العام بيغيّر حالة موظفينه بس.
+    if actor.role_code == "gs" {
+        let own = actor
+            .employee_id
+            .clone()
+            .ok_or(ApiError::Forbidden("حساب المشرف مش مربوط بملف موظف"))?;
+        let supervised = bound(
+            &db,
+            "SELECT supervisor_id FROM employees WHERE id = ?1",
+            &[wasm_bindgen::JsValue::from_str(id)],
+        )?
+        .first::<StatusRow2>(None)
+        .await
+        .map_err(|_| ApiError::Internal("failed to read employee"))?
+        .and_then(|row| row.supervisor_id);
+        if supervised.as_deref() != Some(own.as_str()) {
+            return Err(ApiError::Forbidden("الموظف ده مش تحت إشرافك"));
+        }
+    }
+
+    // H-05: تغيير الحالة بيأثر في المرتب (الانصراف يقفل الأيام اللي بعده)، فلو فيه
+    // شهر مرتب مقفول التغيير بيترفض بنفس رسالة حارس الشهر.
+    {
+        #[derive(Deserialize)]
+        struct ClosedRow {
+            c: i64,
+        }
+        let closed = bound(
+            &db,
+            "SELECT count(*) AS c FROM payroll_months WHERE status <> 'open'",
+            &[],
+        )?
+        .first::<ClosedRow>(None)
+        .await
+        .map_err(|_| ApiError::Internal("failed to read payroll months"))?
+        .map(|row| row.c)
+        .unwrap_or(0);
+        if closed > 0 {
+            return Err(ApiError::Conflict(
+                "فيه شهر مرتب مقفول — افتحه قبل تغيير حالة الموظف",
+            ));
+        }
+    }
 
     // الانتقالات المسموحة بس. `left` نهائية.
     let allowed = match current.status.as_str() {
@@ -1431,6 +1480,18 @@ struct NameRow {
 /// `POST /v1/employees/import`
 pub async fn import_employees(mut req: Request, env: &Env, cfg: &Config) -> Result<Response, ApiError> {
     let actor = require(&req, env, "employees.create").await?;
+    // H-04 (المراجعة الشاملة): المشرف العام بيستورد تحت إشرافه هو بس — نفس قاعدة الإنشاء
+    // المفرد. `supervisor_code` بتاعه هو المسموح، وأي كود تاني بيترفض قبل أي كتابة.
+    let gs_own: Option<String> = if actor.role_code == "gs" {
+        Some(
+            actor
+                .employee_id
+                .clone()
+                .ok_or(ApiError::Forbidden("حساب المشرف مش مربوط بملف موظف"))?,
+        )
+    } else {
+        None
+    };
     let body: ImportBody = req
         .json()
         .await
@@ -1511,8 +1572,26 @@ pub async fn import_employees(mut req: Request, env: &Env, cfg: &Config) -> Resu
                 ok = false;
             }
         }
-        let mut supervisor_id = None;
-        if let Some(code) = row.supervisor_code.as_deref().filter(|value| !value.trim().is_empty()) {
+        let mut supervisor_id = gs_own.clone();
+        if let (Some(own), Some(code)) = (gs_own.as_deref(), row.supervisor_code.as_deref().filter(|value| !value.trim().is_empty())) {
+            // المشرف العام: كود غيره مرفوض، وكوده مقبول (وهو المفروض أصلاً).
+            let found = bound(
+                &db,
+                "SELECT id FROM employees WHERE code = ?1",
+                &[wasm_bindgen::JsValue::from_str(code.trim())],
+            )?
+            .first::<IdRow>(None)
+            .await
+            .map_err(|_| ApiError::Internal("failed to read supervisor"))?;
+            if found.map(|value| value.id).as_deref() != Some(own) {
+                errors.push(ImportError {
+                    row: row_number,
+                    field: "supervisor_code".into(),
+                    reason: "المشرف العام بيستورد تحت إشرافه هو بس".into(),
+                });
+                ok = false;
+            }
+        } else if let Some(code) = row.supervisor_code.as_deref().filter(|value| !value.trim().is_empty()) {
             let found = bound(
                 &db,
                 "SELECT id FROM employees WHERE code = ?1",

@@ -159,7 +159,12 @@ if [ -n "${TEST_ALL_LINES:-}" ]; then
     sed -n "${TEST_ALL_LINES}p" "$0"
     # ملخص الشريحة: العدادات بتضيع مع العملية، فبنتأكد إن كل شريحة بتقول نتيجتها،
     # وخروجها بغير صفر لو فيها فشل (printf بيولّد السطرين للشريحة نفسها).
-    printf '\necho "## ملخص الشريحة %s: نجح=$PASS فشل=$FAIL ${FAILED_NAMES:+| الفاشلون:$FAILED_NAMES}"\n[ "$FAIL" = "0" ]\n' "${TEST_ALL_LINES}"
+    printf '\necho "## ملخص الشريحة %s: نجح=$PASS فشل=$FAIL ${FAILED_NAMES:+| الفاشلون:$FAILED_NAMES}"\n' "${TEST_ALL_LINES}"
+    # تجميع الشرائح: كل شريحة بتسيب عداداتها وصفوف مجموعاتها في ملف حالة واحد،
+    # عشان الشريحة الأخيرة تكتب تقرير كامل بأرقام التشغيل الحقيقي مش بأرقام شريحة واحدة.
+    printf 'if [ -n "${GS_RUN_STATE:-}" ]; then\n  printf "%%s|%%s\\n" "$PASS" "$FAIL" >> "$GS_RUN_STATE.counts"\n  printf "%%s" "$GROUP_ROWS" >> "$GS_RUN_STATE.rows"\n  printf "%%s\\n" "$FAILED_NAMES" >> "$GS_RUN_STATE.failed"\n  printf "%%s|%%s|%%s|%%s\\n" "${users_count:-}" "${COUNT:-}" "${local_head:-}" "${remote_head:-}" >> "$GS_RUN_STATE.vars"\nfi\n'
+    printf '[ "$FAIL" = "0" ]\n'
+
   } > "$chunk"
   ( unset TEST_ALL_LINES; bash "$chunk" )
   rc=$?
@@ -736,6 +741,20 @@ if [ "${SKIP_REMOTE_MATCH:-0}" = "1" ]; then
 elif [ "$local_head" != "$remote_head" ]; then
   note "main على GitHub مش مطابق للـHEAD المحلي — ارفع الأول."
   exit 1
+fi
+
+# استرجاع عدادات الشرائح لما التشغيل متقطّع (GS_RUN_STATE): الأرقام دي هي نفس عدادات
+# السكربت، اللي اتجمعت من الشرائح — مفيش رقم مكتوب بالنص.
+if [ -n "${GS_RUN_STATE:-}" ] && [ -f "$GS_RUN_STATE.counts" ]; then
+  PASS=$(awk -F'|' '{s+=$1} END{print s+0}' "$GS_RUN_STATE.counts")
+  FAIL=$(awk -F'|' '{s+=$2} END{print s+0}' "$GS_RUN_STATE.counts")
+  GROUP_ROWS=$(cat "$GS_RUN_STATE.rows" 2>/dev/null)
+  FAILED_NAMES=$(sed '/^[[:space:]]*$/d' "$GS_RUN_STATE.failed" 2>/dev/null | sort -u | tr '\n' ' ')
+  users_count=$(awk -F'|' '$1 != "" {print $1; exit}' "$GS_RUN_STATE.vars" 2>/dev/null)
+  COUNT=$(awk -F'|' '$2 != "" {print $2; exit}' "$GS_RUN_STATE.vars" 2>/dev/null)
+  local_head=$(awk -F'|' '$3 != "" {print $3; exit}' "$GS_RUN_STATE.vars" 2>/dev/null)
+  remote_head=$(awk -F'|' '$4 != "" {print $4; exit}' "$GS_RUN_STATE.vars" 2>/dev/null)
+  note "استرجاع عدادات الشرائح: نجح=$PASS فشل=$FAIL"
 fi
 
 say "الملخص النهائي"

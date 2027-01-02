@@ -281,6 +281,10 @@ test("H-05: تعديل تاريخ التعيين بعد قفل شهر مرتب �
   // تعديل مش تاريخي ما اتغيرش.
   const allowed = await patch(`/v1/employees/${worker.employee.id}`, { weekly_off_day: 5 }, headers);
   assert.equal(allowed.status, 200, `تعديل عادي لازم يعدي: ${allowed.status} ${await allowed.clone().text()}`);
+
+  // إرجاع الشهر مفتوح عشان الاختبارات التانية متتأثرش بالقفل.
+  const reopened = await post("/v1/payroll/months/2026-11/reopen", { note: "فتح بعد اختبار H-05" }, headers);
+  assert.ok([200, 409].includes(reopened.status), `إعادة فتح الشهر فشلت: ${reopened.status}`);
 });
 
 test("C-02: كل المسارات المحمية مقفولة بالكلمة المؤقتة — بما فيها require_ops وpush-tokens", async () => {
@@ -320,7 +324,8 @@ test("C-02: كل المسارات المحمية مقفولة بالكلمة ا�
     ["POST", `/v1/users/${"0".repeat(8)}/reset-password`],
   ];
   for (const [method, path] of guarded) {
-    const res = await call(method, path, method === "DELETE" ? undefined : { fingerprint: `device-guard-${n}`, name: "x" }, temp);
+    const body = method === "GET" ? undefined : { fingerprint: `device-guard-${n}`, name: "x" };
+    const res = await call(method, path, body, temp);
     assert.equal(res.status, 403, `${method} ${path} بكلمة سر مؤقتة لازم ٤٠٣: ${res.status}`);
   }
 
@@ -332,10 +337,10 @@ test("C-02: كل المسارات المحمية مقفولة بالكلمة ا�
 test("H-02: قوائم التطبيقات والجزاءات بتتحكم بمفتاح العرض", async () => {
   const headers = await ops();
   const worker = await makePerson(null);
-  const shift = await (await post("/v1/shifts",
-    { name_ar: `وردية قائمة ${tail()}`, start_time: "08:00", duration_min: 480 }, headers)).json();
+  const site = await (await post("/v1/sites",
+    { name_ar: `موقع قائمة ${tail()}`, lat: 31.2, lng: 29.9 }, headers)).json();
   const extraShift = await post("/v1/extra-shifts",
-    { employee_id: worker.employee.id, shift_id: shift.id, work_date: today() }, headers);
+    { employee_id: worker.employee.id, site_id: site.id, work_date: today() }, headers);
   assert.ok([201, 200].includes(extraShift.status), `تطبيق وردية فشل: ${extraShift.status} ${await extraShift.clone().text()}`);
 
   const catalog = await (await post("/v1/penalty-catalog",

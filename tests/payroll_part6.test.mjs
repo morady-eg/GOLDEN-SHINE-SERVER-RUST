@@ -979,7 +979,7 @@ test("H-06: خصم الدقيقة ÷ ٤٨٠ من الحساب لحد كشف ال
   sql(`INSERT INTO attendance (id, employee_id, work_date, check_in_at, captured_at, lat, lng, accuracy_m,
                                status, late_minutes, review_status, late_deduction_piasters, shift_id)
        VALUES ('${attendanceId}', '${worker.id}', '${MONTH}-05', '${MONTH}-05T08:16:00.000Z',
-               '${MONTH}-05T08:16:00.000Z', 31.2, 29.9, 10, 'review', 16, 'pending', 0, '${shortShift.id}')`);
+               '${MONTH}-05T08:16:00.000Z', 31.2, 29.9, 10, 'needs_review', 16, 'pending', 0, '${shortShift.id}')`);
 
   const approved = await post(`/v1/attendance/${attendanceId}/review/approve`, { reason: "اعتماد اختبار H-06" }, headers);
   assert.equal(approved.status, 200, `اعتماد البصمة فشل: ${approved.status} ${await approved.clone().text()}`);

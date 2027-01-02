@@ -349,7 +349,7 @@ test("خروج متزامن: تدقيق واحد بس وتوكن بيترفض ب
 
 test("فشل محقون جوه معاملة إعادة التعيين ما بيسيبش استهلاك ولا تغيير", async () => {
   const token = await opsToken();
-  await post("/v1/users", { mobile: "01000000301", role_code: "employee", password: "Employee-Pass-1" },
+  await post("/v1/users", { mobile: "01000000301", role_code: "employee", password: "Employee-Pass-1", must_change: false },
     { authorization: `Bearer ${token}` });
 
   // جلسة شغالة قبل إعادة التعيين: لو إلغاء الجلسات حصل، لازم ترجع مع المعاملة.

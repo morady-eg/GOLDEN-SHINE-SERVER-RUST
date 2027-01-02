@@ -147,8 +147,9 @@ test("كود إعادة التعيين بيتستخدم مرة واحدة بس",
 
 test("حساب مقفول: جلسته القديمة بتبطل فورًا (فحص الحالة جوه الاستعلام)", async () => {
   const token = await opsToken();
+  // C-02: الحساب لازم يبقى مستعمل (من غير كلمة سر مؤقتة) عشان me/permissions ترجع ٢٠٠.
   const created = await post("/v1/users", {
-    mobile: "01000000081", role_code: "employee", password: "Employee-Pass-1",
+    mobile: "01000000081", role_code: "employee", password: "Employee-Pass-1", must_change: false,
   }, { authorization: `Bearer ${token}` });
   assert.equal(created.status, 201);
   const userId = (await created.json()).user_id;

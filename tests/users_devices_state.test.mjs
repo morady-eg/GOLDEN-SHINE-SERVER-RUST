@@ -33,7 +33,8 @@ async function opsToken() {
 }
 
 async function employeeWithDevice(token, mobile, fingerprint) {
-  await post("/v1/users", { mobile, role_code: "employee", password: EMPLOYEE_PASSWORD },
+  // C-02: الحساب لازم يبقى مستعمل من غير كلمة سر مؤقتة، وإلا كل مسار محمي بيرجع ٤٠٣.
+  await post("/v1/users", { mobile, role_code: "employee", password: EMPLOYEE_PASSWORD, must_change: false },
     { authorization: `Bearer ${token}` });
   const login = await post("/v1/auth/login", {
     mobile, password: EMPLOYEE_PASSWORD, device_fingerprint: fingerprint,
@@ -42,7 +43,7 @@ async function employeeWithDevice(token, mobile, fingerprint) {
   const session = (await login.json()).token;
   const device = await post("/v1/auth/devices", { fingerprint, name: "جهاز اختبار" },
     { authorization: `Bearer ${session}` });
-  assert.equal(device.status, 201);
+  assert.equal(device.status, 201, `تسجيل الجهاز فشل: ${device.status}`);
   return { session, deviceId: (await device.json()).device_id };
 }
 

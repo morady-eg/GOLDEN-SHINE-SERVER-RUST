@@ -79,7 +79,7 @@ test("محاولات فاشلة متزامنة بتتسجل كلها والقف�
 test("دخول من جهازين في نفس اللحظة: جلسة واحدة بس بتفضل شغالة", async () => {
   const token = await ops();
   await post("/v1/users", {
-    mobile: "01000000073", role_code: "employee", password: "Employee-Pass-1",
+    mobile: "01000000073", role_code: "employee", password: "Employee-Pass-1", must_change: false,
   }, { authorization: `Bearer ${token}` });
 
   const both = await Promise.all([

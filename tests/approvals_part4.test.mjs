@@ -97,7 +97,8 @@ async function supervisor(suffix) {
 
 test("بند ٤-١: تعديل موقع الموظف من المشرف بيروح طلب معلّق مش تنفيذ", async () => {
   const gsUser = await supervisor("6001");
-  const target = await makeEmployee(await ops(), "6002", { site_id: SITE_A });
+  // H-04: المشرف بيعدّل موظفينه بس، فالموظف لازم يكون تحت إشرافه.
+  const target = await makeEmployee(await ops(), "6002", { site_id: SITE_A, supervisor_id: gsUser.employee.id });
 
   const res = await patch(`/v1/employees/${target.id}`, { site_id: "" }, gsUser.headers);
   assert.equal(res.status, 202, `التعديل الحساس لازم ٢٠٢: ${res.status}`);
@@ -122,7 +123,7 @@ test("بند ٤-١: تعديل موقع الموظف من المشرف بيرو�
 
 test("بند ٤-١: اعتماد ops بينفّذ مرة واحدة، والمشرف مايعتمدش طلبه", async () => {
   const gsUser = await supervisor("6011");
-  const target = await makeEmployee(await ops(), "6012", { site_id: SITE_A });
+  const target = await makeEmployee(await ops(), "6012", { site_id: SITE_A, supervisor_id: gsUser.employee.id });
 
   const raw = await patch(`/v1/employees/${target.id}`, { site_id: "" }, gsUser.headers);
   const rawText = await raw.text();
@@ -149,7 +150,7 @@ test("بند ٤-١: اعتماد ops بينفّذ مرة واحدة، والمش
 
 test("بند ٤-١: المرفوض يفضل مرفوض ومفيش تنفيذ", async () => {
   const gsUser = await supervisor("6021");
-  const target = await makeEmployee(await ops(), "6022");
+  const target = await makeEmployee(await ops(), "6022", { supervisor_id: gsUser.employee.id });
 
   const otherShift = await (await post("/v1/shifts",
     { name_ar: "وردية موافقات ٦٠٢٢", start_time: "20:00", duration_min: 480 }, await ops())).json();
@@ -202,7 +203,7 @@ test("بند ٤-١: مفتاح التجاوز — ops مباشرة، وحامل�
 test("بند ٤-١: مفيش خلط تعديلات في طلب واحد، والمشرف مايشوفش طلبات غيره", async () => {
   const first = await supervisor("6041");
   const second = await supervisor("6042");
-  const target = await makeEmployee(await ops(), "6043");
+  const target = await makeEmployee(await ops(), "6043", { supervisor_id: first.employee.id });
 
   const mixed = await patch(`/v1/employees/${target.id}`,
     { site_id: SITE_A, name_ar: "اسم جديد للموظف" }, first.headers);
@@ -222,7 +223,7 @@ test("بند ٤-١: مفيش خلط تعديلات في طلب واحد، وال
 
 test("بند ٤-١: مفتاح التجاوز بيتفتح للمشرف العام — للدور وللشخص", async () => {
   const gsUser = await supervisor("6051");
-  const target = await makeEmployee(await ops(), "6052");
+  const target = await makeEmployee(await ops(), "6052", { supervisor_id: gsUser.employee.id });
 
   // ١) للدور كله: ops بيفتح final.expenses لدور gs (كان ٤٢٢ قبل ترحيل 0052).
   const granted = await put("/v1/roles/gs/permissions", { grant: ["final.expenses"] }, await ops());

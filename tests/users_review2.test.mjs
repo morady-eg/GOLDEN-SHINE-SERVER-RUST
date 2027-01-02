@@ -31,7 +31,8 @@ async function opsToken() {
 }
 
 async function makeUser(token, mobile, role = "employee") {
-  const res = await post("/v1/users", { mobile, role_code: role, password: "Employee-Pass-1" },
+  // C-02: من غير must_change: false الحساب بيفضل بكلمة سر مؤقتة وكل مسار محمي بيرجع ٤٠٣.
+  const res = await post("/v1/users", { mobile, role_code: role, password: "Employee-Pass-1", must_change: false },
     { authorization: `Bearer ${token}` });
   assert.equal(res.status, 201, `إنشاء ${mobile} فشل: ${res.status}`);
   return (await res.json()).user_id;

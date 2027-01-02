@@ -1,0 +1,284 @@
+/**
+ * المراجعة الشاملة الأولى — إثبات إصلاح البنود الحرجة والعالية.
+ *
+ * كل اختبار هنا بيفشل على الكود قبل الإصلاح وينجح بعده:
+ * - C-01: `GET /v1/employees/:id` لازم يفحص `employees.view`.
+ * - C-02: حساب بكلمة سر مؤقتة مايعملش أي حاجة غير تغييرها أو الخروج.
+ * - H-01: الموظف صاحب `attendance.view.own` يقرا حضوره من day وcalendar.
+ * - H-02: قائمة المكافآت بتتحكم بمفتاح العرض مش بمفتاح الإنشاء.
+ * - H-04: المشرف العام ماينشئش/مايعدّلش بره نطاق إشرافه.
+ * - H-05: تعديل تاريخ التعيين بعد قفل شهر مرتب ⇒ ٤٠٩.
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { bootstrapAndRotate } from "./support.mjs";
+import { sql } from "./local-sql.mjs";
+
+const BASE = process.env.BASE_URL ?? "http://127.0.0.1:8787";
+const PASSWORD = "Staging-Pass-1";
+const RUN = String(10 + Math.floor(Math.random() * 90));
+
+const __clientIp = () => `10.${Math.floor(Math.random() * 250) + 1}.${Math.floor(Math.random() * 250) + 1}.${Math.floor(Math.random() * 250) + 1}`;
+const call = (method, path, body, headers = {}) =>
+  fetch(`${BASE}${path}`, {
+    method,
+    headers: { "content-type": "application/json", "cf-connecting-ip": __clientIp(), ...headers },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+const post = (path, body, headers = {}) => call("POST", path, body, headers);
+const get = (path, headers = {}) => call("GET", path, undefined, headers);
+const put = (path, body, headers = {}) => call("PUT", path, body, headers);
+const patch = (path, body, headers = {}) => call("PATCH", path, body, headers);
+
+let OPS = null;
+let SHIFT = null;
+
+async function ops() {
+  if (OPS) return { authorization: `Bearer ${OPS}` };
+  await bootstrapAndRotate("01000000001");
+  const res = await post("/v1/auth/login", {
+    mobile: "01000000001", password: PASSWORD, device_fingerprint: "device-review1-ops",
+  });
+  assert.equal(res.status, 200, `دخول مدير التشغيل فشل: ${res.status}`);
+  OPS = (await res.json()).token;
+  if (!SHIFT) {
+    const shift = await post("/v1/shifts", { name_ar: `وردية مراجعة ١ ${RUN}`, start_time: "08:00", duration_min: 480 }, await ops());
+    const body = await shift.json();
+    assert.equal(shift.status, 201, `إنشاء الوردية فشل: ${shift.status} ${JSON.stringify(body)}`);
+    SHIFT = body.id;
+  }
+  return { authorization: `Bearer ${OPS}` };
+}
+
+let SEQ = 500;
+const tail = () => String(SEQ++);
+/** موبايل ١١ رقم ورقم قومي ١٤ رقم، فريدين لكل حالة. */
+const mobileOf = () => `010${String(70_000_000 + SEQ).slice(-8)}`;
+const nationalOf = () => `29001${String(500_000_000 + SEQ).slice(-9)}`;
+
+/** موظف + (اختياريًا) حساب بدور معيّن، مع تدوير كلمة السر المؤقتة. */
+async function makePerson(role, extra = {}) {
+  const headers = await ops();
+  const n = tail();
+  const mobile = mobileOf();
+  const created = await post("/v1/employees", {
+    name_ar: `موظف مراجعة ١ ${n}`,
+    mobile,
+    national_id: nationalOf(),
+    job_id: role === "gs" ? "job-gs" : "job-gs",
+    shift_id: SHIFT,
+    hired_at: "2026-12-01",
+    ...extra,
+  }, headers);
+  const employee = await created.json();
+  assert.equal(created.status, 201, `إنشاء الموظف فشل: ${created.status} ${JSON.stringify(employee)}`);
+  if (role === null) return { employee };
+  const accountMobile = mobileOf();
+  const user = await post("/v1/users", {
+    mobile: accountMobile, role_code: role, password: PASSWORD, employee_id: employee.id,
+  }, headers);
+  assert.equal(user.status, 201, `إنشاء الحساب فشل: ${user.status} ${await user.clone().text()}`);
+  const first = await post("/v1/auth/login", {
+    mobile: accountMobile, password: PASSWORD, device_fingerprint: `device-review1-${n}`,
+  });
+  assert.equal(first.status, 200, `دخول الحساب فشل: ${first.status}`);
+  const temp = (await first.json()).token;
+  const final = `Review1-Password-${n}!`;
+  const rotated = await post("/v1/auth/password",
+    { current_password: PASSWORD, new_password: final }, { authorization: `Bearer ${temp}` });
+  assert.equal(rotated.status, 200, `تدوير كلمة السر فشل: ${rotated.status}`);
+  const login = await post("/v1/auth/login", {
+    mobile: accountMobile, password: final, device_fingerprint: `device-review1-${n}`,
+  });
+  assert.equal(login.status, 200, `إعادة الدخول فشلت: ${login.status}`);
+  return { employee, token: (await login.json()).token, mobile: accountMobile };
+}
+
+const today = () => new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString().slice(0, 10);
+
+/** معرّف الحساب من القاعدة بالبريد الوظيفي: الموظف مربوط بـ`employee_id`. */
+const userOfEmployee = (employeeId) =>
+  JSON.parse(sql(`SELECT id FROM users WHERE employee_id = '${employeeId}'`))[0].results[0];
+
+/** معرّف حساب مدير التشغيل. */
+const opsUserId = () =>
+  JSON.parse(sql("SELECT id FROM users WHERE role_id = 'role-ops' LIMIT 1"))[0].results[0];
+
+test("C-02: حساب بكلمة سر مؤقتة مقفول عن كل حاجة إلا تغيير كلمة السر والخروج", async () => {
+  const headers = await ops();
+  const n = tail();
+  const employeeMobile = mobileOf();
+  const employee = await (await post("/v1/employees", {
+    name_ar: `موظف مؤقت ${n}`,
+    mobile: employeeMobile,
+    national_id: nationalOf(),
+    job_id: "job-gs",
+    shift_id: SHIFT,
+    hired_at: "2026-12-01",
+  }, headers)).json();
+  const accountMobile = mobileOf();
+  const created = await post("/v1/users", {
+    mobile: accountMobile, role_code: "employee", password: PASSWORD, employee_id: employee.id,
+  }, headers);
+  const createdBody = await created.clone().text();
+  assert.equal(created.status, 201, `إنشاء الحساب فشل: ${created.status} ${createdBody}`);
+
+  const login = await post("/v1/auth/login", {
+    mobile: accountMobile, password: PASSWORD, device_fingerprint: `device-temp-review1-${n}`,
+  });
+  assert.equal(login.status, 200, `الدخول بكلمة السر المؤقتة فشل: ${login.status}`);
+  const temp = { authorization: `Bearer ${(await login.json()).token}` };
+
+  const permissions = await get("/v1/me/permissions", temp);
+  assert.equal(permissions.status, 403, `me/permissions بكلمة سر مؤقتة لازم ٤٠٣: ${permissions.status}`);
+
+  const notifications = await get("/v1/me/notifications", temp);
+  assert.equal(notifications.status, 403, `الإشعارات بكلمة سر مؤقتة لازم ٤٠٣: ${notifications.status}`);
+
+  const summary = await get("/v1/me/notifications/summary", temp);
+  assert.equal(summary.status, 403, `ملخص الإشعارات لازم ٤٠٣: ${summary.status}`);
+
+  // الاستثناءان: تغيير كلمة السر شغال، والخروج شغال.
+  const changed = await post("/v1/auth/password",
+    { current_password: PASSWORD, new_password: `Temp-Fixed-Password-${n}!` }, temp);
+  const changedBody = await changed.clone().text();
+  assert.equal(changed.status, 200, `تغيير كلمة السر لازم يعدي: ${changed.status} ${changedBody}`);
+
+  const second = await post("/v1/auth/login", {
+    mobile: accountMobile, password: `Temp-Fixed-Password-${n}!`, device_fingerprint: `device-temp-review1-${n}`,
+  });
+  const live = { authorization: `Bearer ${(await second.json()).token}` };
+  const logout = await post("/v1/auth/logout", {}, live);
+  assert.equal(logout.status, 200, `الخروج لازم يعدي: ${logout.status}`);
+});
+
+test("C-01: سحب employees.view من شخص يمنع قراءة ملف موظف", async () => {
+  const headers = await ops();
+  const target = await makePerson(null);
+  const gs = await makePerson("gs");
+  // الموظف تحت إشراف المشرف ده، فالنطاق كان بيسمح له بالقراءة.
+  const assigned = await patch(`/v1/employees/${target.employee.id}`,
+    { supervisor_id: gs.employee.id }, headers);
+  assert.equal(assigned.status, 200, `ربط المشرف فشل: ${assigned.status} ${await assigned.clone().text()}`);
+
+  const gsHeaders = { authorization: `Bearer ${gs.token}` };
+  const before = await get(`/v1/employees/${target.employee.id}`, gsHeaders);
+  assert.equal(before.status, 200, `المشرف لازم يقرا موظف تحت إشرافه: ${before.status}`);
+
+  const gsUser = userOfEmployee(gs.employee.id);
+  assert.ok(gsUser?.id, "حساب المشرف مش موجود في القاعدة");
+
+  const revoked = await put(`/v1/users/${gsUser.id}/permissions`,
+    { key: "employees.view", effect: "revoke" }, headers);
+  const revokedBody = await revoked.clone().text();
+  assert.equal(revoked.status, 200, `سحب الصلاحية فشل: ${revoked.status} ${revokedBody}`);
+
+  const after = await get(`/v1/employees/${target.employee.id}`, gsHeaders);
+  assert.equal(after.status, 403, `بعد سحب employees.view لازم ٤٠٣: ${after.status}`);
+});
+
+test("H-01: الموظف بيقرا حضوره الشخصي من day وcalendar بمفتاح attendance.view.own", async () => {
+  const employee = await makePerson("employee");
+  const headers = { authorization: `Bearer ${employee.token}` };
+
+  const day = await get(`/v1/attendance/day?employee_id=${employee.employee.id}&date=${today()}`, headers);
+  assert.equal(day.status, 200, `حضور اليوم الشخصي لازم ٢٠٠: ${day.status} ${await day.clone().text()}`);
+
+  const calendar = await get(`/v1/attendance/calendar?employee_id=${employee.employee.id}&month=${today().slice(0, 7)}`, headers);
+  assert.equal(calendar.status, 200, `تقويم الشهر الشخصي لازم ٢٠٠: ${calendar.status}`);
+
+  // موظف تاني لسه ٤٠٣.
+  const other = await makePerson("employee");
+  const foreign = await get(`/v1/attendance/day?employee_id=${other.employee.id}&date=${today()}`, headers);
+  assert.equal(foreign.status, 403, `حضور موظف تاني لازم ٤٠٣: ${foreign.status}`);
+});
+
+test("H-02: قائمة المكافآت بتتحكم بمفتاح العرض مش بمفتاح الإنشاء", async () => {
+  const headers = await ops();
+  const worker = await makePerson(null);
+  const created = await post("/v1/bonuses",
+    { employee_id: worker.employee.id, amount_piasters: 5000, reason: "مكافأة اختبار القائمة" }, headers);
+  assert.equal(created.status, 201, `إنشاء المكافأة فشل: ${created.status} ${await created.clone().text()}`);
+
+  const all = await get("/v1/bonuses", headers);
+  assert.equal(all.status, 200, `قائمة المكافآت فشلت: ${all.status}`);
+  const before = (await all.json()).bonuses ?? [];
+  assert.ok(before.length > 0, "المكافأة لازم تبان لمدير التشغيل قبل سحب المفتاح");
+
+  const opsUser = opsUserId();
+  assert.ok(opsUser?.id, "حساب مدير التشغيل مش موجود");
+
+  const revoked = await put(`/v1/users/${opsUser.id}/permissions`,
+    { key: "bonuses.view", effect: "revoke" }, headers);
+  assert.equal(revoked.status, 200, `سحب bonuses.view فشل: ${revoked.status}`);
+
+  const scoped = await get("/v1/bonuses", headers);
+  assert.equal(scoped.status, 200, `قائمة المكافآت بعد السحب فشلت: ${scoped.status}`);
+  const after = (await scoped.json()).bonuses ?? [];
+  assert.equal(after.length, 0, `من غير bonuses.view مفيش رؤية للكل: ${JSON.stringify(after).slice(0, 300)}`);
+
+  const restored = await put(`/v1/users/${opsUser.id}/permissions`,
+    { key: "bonuses.view", effect: "grant" }, headers);
+  assert.equal(restored.status, 200, `إرجاع bonuses.view فشل: ${restored.status}`);
+});
+
+test("H-04: المشرف العام ماينشئش ولا يعدّل بره نطاق إشرافه", async () => {
+  const headers = await ops();
+  const gs = await makePerson("gs");
+  const stranger = await makePerson(null);
+
+  // المفتاح ممنوح للدور عشان التجربة تكون على النطاق مش على الصلاحية.
+  const granted = await put("/v1/roles/gs/permissions", { grant: ["employees.create", "employees.edit"] }, headers);
+  assert.equal(granted.status, 200, `منح المفاتيح فشل: ${granted.status} ${await granted.clone().text()}`);
+
+  const gsHeaders = { authorization: `Bearer ${gs.token}` };
+  const n = tail();
+  const outside = await post("/v1/employees", {
+    name_ar: `موظف بره النطاق ${n}`,
+    mobile: mobileOf(),
+    national_id: nationalOf(),
+    job_id: "job-gs",
+    shift_id: SHIFT,
+    hired_at: "2026-12-01",
+    supervisor_id: stranger.employee.id,
+  }, gsHeaders);
+  assert.equal(outside.status, 403, `مشرف ينشئ تحت مشرف تاني لازم ٤٠٣: ${outside.status}`);
+
+  const inside = await post("/v1/employees", {
+    name_ar: `موظف تحت المشرف ${n}`,
+    mobile: mobileOf(),
+    national_id: nationalOf(),
+    job_id: "job-gs",
+    shift_id: SHIFT,
+    hired_at: "2026-12-01",
+  }, gsHeaders);
+  const created = await inside.json();
+  assert.equal(inside.status, 201, `مشرف ينشئ لنفسه لازم ٢٠١: ${inside.status} ${JSON.stringify(created)}`);
+
+  const profile = await (await get(`/v1/employees/${created.id}`, headers)).json();
+  assert.equal(profile.supervisor_id, gs.employee.id, "الموظف الجديد لازم يبقى تحت المشرف اللي أنشأه");
+
+  const foreign = await patch(`/v1/employees/${stranger.employee.id}`, { name_ar: "اسم ممنوع" }, gsHeaders);
+  assert.equal(foreign.status, 403, `تعديل موظف بره النطاق لازم ٤٠٣: ${foreign.status}`);
+
+  const transfer = await patch(`/v1/employees/${created.id}`, { supervisor_id: stranger.employee.id }, gsHeaders);
+  assert.equal(transfer.status, 403, `نقل موظف لمشرف تاني لازم ٤٠٣: ${transfer.status}`);
+
+  const revoked = await put("/v1/roles/gs/permissions", { revoke: ["employees.create", "employees.edit"] }, headers);
+  assert.equal(revoked.status, 200, `سحب مفاتيح المشرف فشل: ${revoked.status}`);
+});
+
+test("H-05: تعديل تاريخ التعيين بعد قفل شهر مرتب ⇒ ٤٠٩", async () => {
+  const headers = await ops();
+  const worker = await makePerson(null);
+
+  const close = await post("/v1/payroll/months/2026-11/close", { note: "قفل اختبار H-05" }, headers);
+  assert.equal(close.status, 200, `قفل الشهر فشل: ${close.status} ${await close.clone().text()}`);
+
+  const blocked = await patch(`/v1/employees/${worker.employee.id}`, { hired_at: "2026-11-01" }, headers);
+  assert.equal(blocked.status, 409, `تعديل تاريخ التعيين في شهر مقفول لازم ٤٠٩: ${blocked.status} ${await blocked.clone().text()}`);
+
+  // تعديل مش تاريخي ما اتغيرش.
+  const allowed = await patch(`/v1/employees/${worker.employee.id}`, { weekly_off_day: 5 }, headers);
+  assert.equal(allowed.status, 200, `تعديل عادي لازم يعدي: ${allowed.status} ${await allowed.clone().text()}`);
+});

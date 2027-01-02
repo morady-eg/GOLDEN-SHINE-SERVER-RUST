@@ -429,7 +429,7 @@ async function tempAccount(roleCode) {
   assert.equal(login.status, 200, `دخول ${roleCode} فشل: ${login.status}`);
   const body = await login.json();
   assert.equal(body.must_change_password, true, `الحساب لازم يبدأ بكلمة سر مؤقتة (${roleCode})`);
-  return { token: body.token, mobile, headers: { authorization: `Bearer ${body.token}` } };
+  return { token: body.token, mobile, employeeId: employee.id, headers: { authorization: `Bearer ${body.token}` } };
 }
 
 test("C-02 (أ): الموظف على كلمة سر مؤقتة بيدخل ويشتغل عادي — الحارس على الإدارة بس", async () => {
@@ -442,9 +442,9 @@ test("C-02 (أ): الموظف على كلمة سر مؤقتة بيدخل ويش�
   const summary = await get("/v1/me/notifications/summary", account.headers);
   assert.equal(summary.status, 200, `ملخص الإشعارات لازم ٢٠٠: ${summary.status}`);
 
-  // والبصمة: يومه بيتقرا عادي.
-  const day = await get(`/v1/attendance/day?employee_id=${"x"}&date=${today()}`, account.headers);
-  assert.ok([200, 404, 422].includes(day.status), `مسار الحضور مفتوح للموظف: ${day.status}`);
+  // يوم حضوره بيتقرا عادي.
+  const day = await get(`/v1/attendance/day?employee_id=${account.employeeId}&date=${today()}`, account.headers);
+  assert.equal(day.status, 200, `مسار الحضور مفتوح للموظف: ${day.status}`);
 
   // الخروج شغال.
   const logout = await post("/v1/auth/logout", {}, account.headers);
@@ -481,4 +481,61 @@ test("C-02 (أ): بعد تغيير كلمة السر حساب ops بيرجع ي�
   const live = { authorization: `Bearer ${(await login.json()).token}` };
   const allowed = await get("/v1/me/permissions", live);
   assert.equal(allowed.status, 200, `بعد تغيير الكلمة لازم ٢٠٠: ${allowed.status}`);
+});
+
+/** الوقت الحالي بتوقيت القاهرة (شتوي +٢). */
+const cairoNow = () => new Date(Date.now() + 2 * 3600 * 1000);
+const hhmm = (date) => `${String(date.getUTCHours()).padStart(2, "0")}:${String(date.getUTCMinutes()).padStart(2, "0")}`;
+
+test("C-02 (أ): الموظف على كلمة سر مؤقتة بيعمل بصمة حقيقية", async () => {
+  const headers = await ops();
+  const n = tail();
+  // وردية بدأت قبل ٢٠ دقيقة (النافذة مفتوحة) + موقع، والموظف مربوط بيهم.
+  const shift = await (await post("/v1/shifts", {
+    name_ar: `وردية بصمة حارس ${n}`, start_time: hhmm(new Date(cairoNow().getTime() - 20 * 60 * 1000)), duration_min: 480,
+  }, headers)).json();
+  const lat = 31.05 + (Number(n) % 50) * 0.02;
+  const lng = 29.75 + (Number(n) % 50) * 0.02;
+  const site = await (await post("/v1/sites", {
+    name_ar: `موقع بصمة حارس ${n}`, lat, lng,
+  }, headers)).json();
+  const attached = await put(`/v1/sites/${site.id}/shifts`, { shift_ids: [shift.id] }, headers);
+  assert.equal(attached.status, 200, `ربط الوردية بالموقع فشل: ${attached.status}`);
+
+  const employee = await (await post("/v1/employees", {
+    name_ar: `موظف بصمة حارس ${n}`,
+    mobile: mobileOf(),
+    national_id: nationalOf(),
+    job_id: "job-gs",
+    shift_id: shift.id,
+    site_id: site.id,
+    hired_at: "2026-12-01",
+  }, headers)).json();
+
+  // حساب على كلمة سر مؤقتة (must_change = true) — زي أول دخول حقيقي.
+  const accountMobile = mobileOf();
+  const created = await post("/v1/users", {
+    mobile: accountMobile, role_code: "employee", password: PASSWORD, employee_id: employee.id,
+  }, headers);
+  assert.equal(created.status, 201, `إنشاء الحساب فشل: ${created.status} ${await created.clone().text()}`);
+  const login = await post("/v1/auth/login", {
+    mobile: accountMobile, password: PASSWORD, device_fingerprint: `device-temp-checkin-${n}`,
+  });
+  assert.equal(login.status, 200, `الدخول فشل: ${login.status}`);
+  const body = await login.json();
+  assert.equal(body.must_change_password, true, "الحساب لازم يبدأ بكلمة سر مؤقتة");
+  const temp = { authorization: `Bearer ${body.token}` };
+
+  const checkIn = await post("/v1/attendance/check-in", {
+    lat, lng, accuracy_m: 15, captured_at: new Date().toISOString().replace(/\.\d+Z$/, "Z"),
+  }, temp);
+  const checkInBody = await checkIn.clone().text();
+  assert.equal(checkIn.status, 201, `البصمة بحساب مؤقت لازم ٢٠١: ${checkIn.status} ${checkInBody}`);
+
+  // سجل حضور حقيقي في القاعدة، مش رد ٢٠٠ بس.
+  const row = JSON.parse(sql(
+    `SELECT status, check_in_at FROM attendance WHERE employee_id = '${employee.id}' AND work_date = '${today()}'`,
+  ))[0].results;
+  assert.equal(row.length, 1, `سطر حضور واحد في القاعدة: ${JSON.stringify(row)}`);
+  assert.ok(row[0].check_in_at, `البصمة مسجّلة بوقتها: ${JSON.stringify(row[0])}`);
 });

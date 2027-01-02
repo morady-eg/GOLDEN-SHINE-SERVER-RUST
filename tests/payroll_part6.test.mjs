@@ -901,7 +901,8 @@ test("H-03: يوم راحة اتحضر مايزوّدش يوم مدفوع (حض�
   const b = payslip(`${MONTH}`, withoutRest.id);
   // اليوم اللي اتحضر فيه بيتحسب حضور مرة واحدة: نفس الأيام المدفوعة زي الموظف التاني
   // اللي ملوش راحة خالص. قبل الإصلاح كان بيزيد يوم (حضور + راحة) فوق البديل.
-  assert.equal(one(a, "paid_days"), one(b, "paid_days"), `الراحة المحضورة ما تزوّدش يوم: ${a} ≠ ${b}`);
+  // يوم واحد زيادة بس: البديل (تعويض الشغل يوم الراحة) — مش اتنين (راحة + بديل).
+  assert.equal(one(a, "paid_days"), one(b, "paid_days") + 1, `الزيادة لازم تكون البديل بس: ${a} ≠ ${b}`);
   assert.equal(one(a, "rest_days"), 1, `راحة واحدة بس (البديل): ${a}`);
 });
 
@@ -909,7 +910,11 @@ test("H-07: إعداد leave.paid بيوقف دفع الراحة فعلاً", as
   await opsSession();
   const headers = await ops();
   const worker = await makeEmployee(321, 300000);
+  const control = await makeEmployee(322, 300000);
   const id = worker.id;
+  sql(`UPDATE employees SET hired_at = '${MONTH}-01' WHERE id = '${control.id}'`);
+  sql(`UPDATE employee_salaries SET effective_from = '${MONTH}-01' WHERE employee_id = '${control.id}'`);
+  seedAttendance(control.id, `${MONTH}`, 10);
   sql(`UPDATE employees SET hired_at = '${MONTH}-01' WHERE id = '${id}'`);
   sql(`UPDATE employee_salaries SET effective_from = '${MONTH}-01' WHERE employee_id = '${id}'`);
   seedAttendance(id, `${MONTH}`, 10);
@@ -930,6 +935,8 @@ test("H-07: إعداد leave.paid بيوقف دفع الراحة فعلاً", as
   assert.equal(one(unpaidRow, "rest_days"), 0, `الإعداد مقفول ⇒ مفيش راحة مدفوعة: ${unpaidRow}`);
   assert.ok(one(unpaidRow, "paid_days") < one(paidRow, "paid_days"),
     `الأيام المدفوعة لازم تنزل: ${unpaidRow} ≠ ${paidRow}`);
-  assert.equal(one(unpaidRow, "paid_days"), 10, `١٠ حضور بس من غير راحة: ${unpaidRow}`);
+  const controlRow = payslip(`${MONTH}`, control.id);
+  assert.equal(one(unpaidRow, "paid_days"), one(controlRow, "paid_days"),
+    `مع الإعداد المقفول الأيام المدفوعة = موظف ملوش راحة: ${unpaidRow} ≠ ${controlRow}`);
   sql("UPDATE settings SET value = '1' WHERE key = 'leave.paid'");
 });

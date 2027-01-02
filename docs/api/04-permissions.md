@@ -88,8 +88,20 @@
 | `/v1/attendance/day?employee_id=&date=` | GET | `attendance.view.all` أو `attendance.view.own` لنفسه | `present` / `late` / `absent` / `rest` / `review` / `not_recorded` / `outside_employment` |
 | `/v1/attendance/calendar?employee_id=&month=` | GET | نفس السابق | كل أيام الشهر بحالتها |
 
+> **H-01 (٢ يناير ٢٠٢٧):** المسارين بقوا مصادقة + فحص نطاق واحد (`can_view`)، فصاحب البصمة
+> بمفتاح `attendance.view.own` بيقرا `day` و`calendar` بتوعه. قبل كده كانوا بيطلبوا
+> `attendance.view.all` فيرفضوه ٤٠٣ رغم إن التوثيق بيقول العكس.
+
 **قواعد التصنيف (كل قيمة من الإعدادات):** النطاق لكل موقع (`sites.radius_m` + النقطة التانية)،
 `attendance.max_accuracy_m` (الحد شامل)، `attendance.max_reading_age_seconds`، `attendance.review_on_offline`،
 `attendance.nearest_shift_max_minutes`، `attendance.nearest_shift_tie_minutes`،
 `attendance.review_when_site_has_no_shifts`، `attendance.reject_outside_company`،
 `attendance.reject_out_of_site`، ونافذة الوردية والسماحية من `attendance_rules`.
+
+## حارس كلمة السر المؤقتة (C-02، ٢ يناير ٢٠٢٧)
+
+أي حساب لسه على كلمة السر المؤقتة (`must_change = 1`) مسموح له **بس**:
+`POST /v1/auth/password` و`POST /v1/auth/logout`. كل مسار تاني — بما فيه `/v1/me/permissions`،
+`/v1/me/notifications` وملخصها وتعليم المقروء، `push-tokens`، `auth/devices`،
+`devices/:id/block`، `devices/:id/approve`، و`users/:id/reset-password` — بيرجع **٤٠٣**.
+الحارس واحد في `current_user`، والاستثناءان بيستخدموا `current_user_session`.

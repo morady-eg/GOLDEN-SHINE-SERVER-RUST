@@ -2,7 +2,8 @@
 //!
 //! القواعد (٨ و١١ و١٧ و٢٠ و٢٢ و٢٣ و٢٨ ديسمبر ٢٠٢٦):
 //! - المصاريف هي السلفة الوحيدة، والوصف ثابت «مصاريف».
-//! - الطلب من الموظف لنفسه أو من المشرف العام لموظفينه، ومدير التشغيل مايعملش طلب لغيره.
+//! - الطلب من الموظف لنفسه، أو من المشرف العام لموظفينه بس (`gs_owns`)، أو من مدير التشغيل
+//!   لأي موظف (قرار ٢ يناير ٢٠٢٧ — الترحيل `0079`).
 //! - طلب واحد في اليوم (`expenses.daily_limit`)، والمرفوض أو الملغي مايقفلش اليوم.
 //! - تعديل أو إلغاء الموظف جوّه `expenses.edit_window_minutes` وقبل أول موافقة بس.
 //! - اعتماد المشرف العام مبدئي، واعتماد مدير التشغيل نهائي، وحامل `final.expenses` بيتجاوز.
@@ -112,7 +113,8 @@ pub async fn create(mut req: Request, env: &Env) -> Result<Response, ApiError> {
         if !permissions.iter().any(|key| key == "expenses.request.for_employee") {
             return Err(ApiError::Forbidden("مش معاك صلاحية طلب مصاريف لموظف تاني"));
         }
-        if !gs_owns(&actor, &employee) {
+        // المشرف العام بيتعامل مع موظفينه بس؛ مدير التشغيل لأي موظف (قرار ٢ يناير ٢٠٢٧، ترحيل 0079).
+        if actor.role_code == "gs" && !gs_owns(&actor, &employee) {
             return Err(ApiError::Forbidden("الموظف ده مش تحت إشرافك"));
         }
     }
@@ -185,6 +187,18 @@ pub async fn create(mut req: Request, env: &Env) -> Result<Response, ApiError> {
         "none",
         &format!("amount:{}", body.amount_piasters),
     ));
+    // طلب لموظف تاني (مدير التشغيل لأي موظف، أو المشرف لموظف من موظفينه): سطر تدقيق
+    // مستقل بيقول مين عمل الطلب لمين، بالمبلغ والتاريخ — عشان يبان مين عمل إيه.
+    if !own {
+        statements.push(audit(
+            &actor,
+            "expense.requested_for_employee",
+            "expense",
+            &id,
+            "none",
+            &format!("employee:{employee_id};amount:{};date:{date}", body.amount_piasters),
+        ));
+    }
     let data = serde_json::json!({ "expense_id": id, "amount_piasters": body.amount_piasters });
     match supervisor_user_id(&db, &employee).await? {
         Some(supervisor) => statements.push(notify_user(

@@ -84,4 +84,5 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: "0076_attendance_rules_snapshot", sql: include_str!("../migrations/0076_attendance_rules_snapshot.sql") },
     Migration { version: "0077_password_iterations_live", sql: include_str!("../migrations/0077_password_iterations_live.sql") },
     Migration { version: "0078_guard_abort", sql: include_str!("../migrations/0078_guard_abort.sql") },
+    Migration { version: "0079_expenses_ops_request_for_employee", sql: include_str!("../migrations/0079_expenses_ops_request_for_employee.sql") },
 ];

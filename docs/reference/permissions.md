@@ -30,7 +30,10 @@
 | `payroll.payslip.all` | payroll | يشوف كشوف كل الموظفين | التشغيل، العام | ⭐ |
 | `payroll.lock` | payroll | يقفل/يفتح شهر | التشغيل، العام | ⭐ |
 | `expenses.request.own` | expenses | يطلب مصاريف لنفسه | التشغيل، الموظف |  |
-| `expenses.request.for_employee` | expenses | يطلب مصاريف لموظف تحت إيده | المشرف بس (اتشال من التشغيل في `0016`) |  |
+| `expenses.request.for_employee` | expenses | يطلب مصاريف لموظف (التشغيل: أي موظف، المشرف: موظفينه) | التشغيل، المشرف |  |
+
+> **قرار ٢ يناير ٢٠٢٧:** الصلاحية دي كانت اتشالت من دور التشغيل في الترحيل `0016` (قرار ٢٨ ديسمبر ٢٠٢٦)،
+> ورجعت له في الترحيل `0079`. المشرف العام زي ما هو: موظفينه بس (`gs_owns`).
 | `expenses.approve.first` | expenses | موافقة أولى | التشغيل، المشرف |  |
 | `expenses.approve.final` | expenses | اعتماد نهائي | التشغيل | ⭐ |
 | `expenses.cancel` | expenses | يلغي طلب | التشغيل |  |

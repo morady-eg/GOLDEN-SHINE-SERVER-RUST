@@ -1281,3 +1281,64 @@ test("بند ١٠ (حكم المراجع): إلغاء المكافأة ما بي
   assert.match(row, /"status":\s*"active"/, `المكافأة لازم تفضل نشطة: ${row}`);
   sql(`DELETE FROM payroll_months WHERE month = '${month}'`);
 });
+
+test("المصاريف: مدير التشغيل يسجّل لأي موظف (0079)، والمشرف لموظفينه بس", async () => {
+  await opsSession();
+  const headers = await ops();
+
+  // موظف تحت مشرف عام (مش تحت مدير التشغيل) + موظف من غير مشرف + موظف عادي لغيره.
+  const underBoss = await makeEmployee(311);
+  await setSalary(underBoss.employee.id, 300000);
+  const noBoss = await makeEmployee(312);
+  await setSalary(noBoss.employee.id, 300000);
+  const outsider = await makeEmployee(313);
+  await setSalary(outsider.employee.id, 300000);
+  const boss = await makeSupervisor(314, underBoss.employee.id);
+
+  // ١) ops لموظف تابع لمشرف تاني: ٢٠١ (مفيش فحص ملكية على ops).
+  const byOps = await post("/v1/expenses", { employee_id: underBoss.employee.id, amount_piasters: 4000 }, headers);
+  const opsBody = await byOps.json();
+  assert.equal(byOps.status, 201, `ops لازم يسجّل لأي موظف: ${byOps.status} ${JSON.stringify(opsBody)}`);
+  assert.equal(opsBody.employee_id, underBoss.employee.id, "المصروف اتسجل على الموظف المطلوب");
+  assert.equal(opsBody.status, "pending", "الحالة تفضل pending");
+
+  // ٢) سطر التدقيق: مين عمل الطلب، لمين، المبلغ، التاريخ.
+  const auditRows = JSON.parse(sql(`SELECT actor_user_id, actor_role, old_value, new_value FROM audit_log
+                                     WHERE action = 'expense.requested_for_employee' AND entity_id = '${opsBody.id}'`))[0].results;
+  assert.equal(auditRows.length, 1, `لازم سطر تدقيق واحد للطلب: ${JSON.stringify(auditRows)}`);
+  assert.equal(auditRows[0].actor_role, "ops", "سطر التدقيق بيقول الدور");
+  assert.ok(auditRows[0].actor_user_id, "سطر التدقيق فيه مين عمل الطلب");
+  assert.match(auditRows[0].new_value, new RegExp(`employee:${underBoss.employee.id}`), "سطر التدقيق فيه الموظف");
+  assert.match(auditRows[0].new_value, /amount:4000/, "سطر التدقيق فيه المبلغ");
+  assert.match(auditRows[0].new_value, /date:\d{4}-\d{2}-\d{2}/, "سطر التدقيق فيه التاريخ");
+
+  // ٣) ops لموظف من غير مشرف: ٢٠١ برضه.
+  const byOpsFree = await post("/v1/expenses", { employee_id: noBoss.employee.id, amount_piasters: 3000 }, headers);
+  assert.equal(byOpsFree.status, 201, `ops على موظف من غير مشرف: ${byOpsFree.status} ${await byOpsFree.clone().text()}`);
+
+  // ٤) المشرف العام لموظف تابع له: ٢٠١ زي ما هو.
+  const byGsOwn = await post("/v1/expenses", { employee_id: underBoss.employee.id, amount_piasters: 2000 },
+    { authorization: `Bearer ${boss.token}` });
+  assert.equal(byGsOwn.status, 409, `طلب تاني لنفس الموظف في نفس اليوم لازم ٤٠٩: ${byGsOwn.status}`);
+  // موظف تاني تحت نفس المشرف، عشان اليوم يبقى فاضي.
+  const underBoss2 = await makeEmployee(315);
+  await setSalary(underBoss2.employee.id, 300000);
+  await patch(`/v1/employees/${underBoss2.employee.id}`, { supervisor_id: boss.employee.id }, headers);
+  const byGs = await post("/v1/expenses", { employee_id: underBoss2.employee.id, amount_piasters: 2000 },
+    { authorization: `Bearer ${boss.token}` });
+  assert.equal(byGs.status, 201, `المشرف لموظف تابع له لازم ٢٠١: ${byGs.status} ${await byGs.clone().text()}`);
+
+  // ٥) المشرف العام لموظف مش تابع له: ٤٠٣ (gs_owns لسه شغال).
+  const byGsOutsider = await post("/v1/expenses", { employee_id: outsider.employee.id, amount_piasters: 2000 },
+    { authorization: `Bearer ${boss.token}` });
+  assert.equal(byGsOutsider.status, 403, `المشرف لموظف مش تابع له لازم ٤٠٣: ${byGsOutsider.status}`);
+
+  // ٦) موظف عادي بيحاول يسجّل لغيره: ٤٠٣.
+  const byEmployee = await post("/v1/expenses", { employee_id: outsider.employee.id, amount_piasters: 2000 },
+    { authorization: `Bearer ${underBoss.token}` });
+  assert.equal(byEmployee.status, 403, `موظف لغيره لازم ٤٠٣: ${byEmployee.status}`);
+
+  // ٧) قواعد المصروف نفسه ما اتغيرتش لـops: مبلغ أكبر من السقف ⇒ ٤٢٢.
+  const overCap = await post("/v1/expenses", { employee_id: outsider.employee.id, amount_piasters: 10_000_001 }, headers);
+  assert.equal(overCap.status, 422, `السقف لسه شغال على ops: ${overCap.status}`);
+});

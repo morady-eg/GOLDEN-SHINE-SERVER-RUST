@@ -878,3 +878,56 @@ test("بند ٥٧/٦١: الغياب بيخصم من ٣٠، ويوم المرا�
   assert.equal(one(slip("2026-11", partialId), "paid_days"), 21, "شهر جزئي: ٢١ يوم حضور");
   assert.equal(one(slip("2026-11", partialId), "earned_piasters"), 294000, "٢١ × ١٤٠ = ٢٩٤٠ جنيه");
 });
+
+test("H-03: يوم راحة اتحضر مايتحسبش راحة كمان (حضور + راحة + بديل = دفع مرتين)", async () => {
+  await opsSession();
+  const headers = await ops();
+  const worker = await makeEmployee(311, 300000); // ٣٠٠٠ جنيه ⇒ ١٠٠ جنيه/يوم
+  const id = worker.id;
+  sql(`UPDATE employees SET hired_at = '${MONTH}-01' WHERE id = '${id}'`);
+  sql(`UPDATE employee_salaries SET effective_from = '${MONTH}-01' WHERE employee_id = '${id}'`);
+  // ١١ يوم حضور، منها يوم ١١ اللي كان يوم راحة واتحضر.
+  seedAttendance(id, `${MONTH}`, 11);
+  sql(`INSERT INTO rest_days (id, employee_id, work_date, status, source) VALUES
+        ('rd-h03-${RUN}', '${id}', '${MONTH}-11', 'attended', 'request')`);
+  // البديل اللي بيتولد لما الموظف يشتغل يوم راحته: يوم مدفوع تعويضي.
+  sql(`INSERT INTO rest_day_substitutes (id, employee_id, rest_day_id, work_date, month, status) VALUES
+        ('sub-h03-${RUN}', '${id}', 'rd-h03-${RUN}', '${MONTH}-25', '${MONTH}', 'available')`);
+
+  const computed = await post(`/v1/payroll/months/${MONTH}/compute`, {}, headers);
+  assert.equal(computed.status, 200, `الحساب فشل: ${computed.status} ${await computed.clone().text()}`);
+  const row = payslip(`${MONTH}`, id);
+  // الراحة المحضورة بتتحسب حضور، فمايتحسبش راحة كمان: راحة = ١ (البديل) بس.
+  assert.equal(one(row, "rest_days"), 1, `يوم الراحة المحضور مايتحسبش راحة: ${row}`);
+  assert.equal(one(row, "paid_days"), 12, `مدفوع ١٢ = ١١ حضور + ١ بديل: ${row}`);
+  assert.equal(one(row, "earned_piasters"), 120000, `المستحق ١٢٠٠ جنيه: ${row}`);
+});
+
+test("H-07: إعداد leave.paid بيوقف دفع الراحة فعلاً", async () => {
+  await opsSession();
+  const headers = await ops();
+  const worker = await makeEmployee(321, 300000);
+  const id = worker.id;
+  sql(`UPDATE employees SET hired_at = '${MONTH}-01' WHERE id = '${id}'`);
+  sql(`UPDATE employee_salaries SET effective_from = '${MONTH}-01' WHERE employee_id = '${id}'`);
+  seedAttendance(id, `${MONTH}`, 10);
+  sql(`INSERT INTO rest_days (id, employee_id, work_date, status, source) VALUES
+        ('rd-h07-${RUN}-1', '${id}', '${MONTH}-11', 'approved', 'request'),
+        ('rd-h07-${RUN}-2', '${id}', '${MONTH}-12', 'approved', 'request')`);
+
+  const paid = await post(`/v1/payroll/months/${MONTH}/compute`, {}, headers);
+  assert.equal(paid.status, 200, `الحساب فشل: ${paid.status}`);
+  const paidRow = payslip(`${MONTH}`, id);
+  assert.equal(one(paidRow, "rest_days"), 2, `الراحة مدفوعة والإعداد مفتوح: ${paidRow}`);
+  assert.equal(one(paidRow, "paid_days"), 12, `١٠ حضور + ٢ راحة: ${paidRow}`);
+
+  // قفل الدفع: الراحة تفضل مسجلة، بس مش مدفوعة.
+  sql("UPDATE settings SET value = '0' WHERE key = 'leave.paid'");
+  const unpaid = await post(`/v1/payroll/months/${MONTH}/compute`, {}, headers);
+  assert.equal(unpaid.status, 200, `إعادة الحساب فشلت: ${unpaid.status} ${await unpaid.clone().text()}`);
+  const unpaidRow = payslip(`${MONTH}`, id);
+  assert.equal(one(unpaidRow, "rest_days"), 0, `الإعداد مقفول ⇒ مفيش راحة مدفوعة: ${unpaidRow}`);
+  assert.equal(one(unpaidRow, "paid_days"), 10, `١٠ حضور بس: ${unpaidRow}`);
+  assert.equal(one(unpaidRow, "earned_piasters"), 100000, `المستحق ١٠٠٠ جنيه: ${unpaidRow}`);
+  sql("UPDATE settings SET value = '1' WHERE key = 'leave.paid'");
+});

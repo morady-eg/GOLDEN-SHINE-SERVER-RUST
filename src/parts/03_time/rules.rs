@@ -447,8 +447,10 @@ mod tests {
         assert_eq!(late_amount_from_daily(&rules, 16, 600_000, 480), 667);
         // ٩٠٠٠ جنيه ⇒ ١٠٠٠ قرش.
         assert_eq!(late_amount_from_daily(&rules, 16, 900_000, 480), 1000);
-        // نفس الراتب بوردية ٢٤٠ دقيقة (٤ ساعات): الدقيقة بضعف القيمة ⇒ ٦٦٧.
-        assert_eq!(late_amount_from_daily(&rules, 16, 300_000, 240), 667);
+        // H-06 (المراجعة الشاملة): دقايق الوردية ما بتغيّرش قيمة الدقيقة — المقام ٤٨٠ دايمًا.
+        // نفس الراتب بوردية ٢٤٠ دقيقة لازم يطلع نفس الرقم بتاع وردية ٤٨٠ (٣٣٣)، مش ٦٦٧.
+        assert_eq!(late_amount_from_daily(&rules, 16, 300_000, 240), 333);
+        assert_eq!(late_amount_from_daily(&rules, 16, 300_000, 720), 333);
         // مفيش تأخير أو الخصم مقفول = صفر.
         assert_eq!(late_amount_from_daily(&rules, 0, 300_000, 480), 0);
         rules.late_deduction_enabled = 0;

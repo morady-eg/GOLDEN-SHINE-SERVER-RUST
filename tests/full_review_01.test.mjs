@@ -104,54 +104,6 @@ const userOfEmployee = (employeeId) =>
 const opsUserId = () =>
   JSON.parse(sql("SELECT id FROM users WHERE role_id = 'role-ops' LIMIT 1"))[0].results[0];
 
-test("C-02: حساب بكلمة سر مؤقتة مقفول عن كل حاجة إلا تغيير كلمة السر والخروج", async () => {
-  const headers = await ops();
-  const n = tail();
-  const employeeMobile = mobileOf();
-  const employee = await (await post("/v1/employees", {
-    name_ar: `موظف مؤقت ${n}`,
-    mobile: employeeMobile,
-    national_id: nationalOf(),
-    job_id: "job-gs",
-    shift_id: SHIFT,
-    hired_at: "2026-12-01",
-  }, headers)).json();
-  const accountMobile = mobileOf();
-  const created = await post("/v1/users", {
-    mobile: accountMobile, role_code: "employee", password: PASSWORD, employee_id: employee.id,
-  }, headers);
-  const createdBody = await created.clone().text();
-  assert.equal(created.status, 201, `إنشاء الحساب فشل: ${created.status} ${createdBody}`);
-
-  const login = await post("/v1/auth/login", {
-    mobile: accountMobile, password: PASSWORD, device_fingerprint: `device-temp-review1-${n}`,
-  });
-  assert.equal(login.status, 200, `الدخول بكلمة السر المؤقتة فشل: ${login.status}`);
-  const temp = { authorization: `Bearer ${(await login.json()).token}` };
-
-  const permissions = await get("/v1/me/permissions", temp);
-  assert.equal(permissions.status, 403, `me/permissions بكلمة سر مؤقتة لازم ٤٠٣: ${permissions.status}`);
-
-  const notifications = await get("/v1/me/notifications", temp);
-  assert.equal(notifications.status, 403, `الإشعارات بكلمة سر مؤقتة لازم ٤٠٣: ${notifications.status}`);
-
-  const summary = await get("/v1/me/notifications/summary", temp);
-  assert.equal(summary.status, 403, `ملخص الإشعارات لازم ٤٠٣: ${summary.status}`);
-
-  // الاستثناءان: تغيير كلمة السر شغال، والخروج شغال.
-  const changed = await post("/v1/auth/password",
-    { current_password: PASSWORD, new_password: `Temp-Fixed-Password-${n}!` }, temp);
-  const changedBody = await changed.clone().text();
-  assert.equal(changed.status, 200, `تغيير كلمة السر لازم يعدي: ${changed.status} ${changedBody}`);
-
-  const second = await post("/v1/auth/login", {
-    mobile: accountMobile, password: `Temp-Fixed-Password-${n}!`, device_fingerprint: `device-temp-review1-${n}`,
-  });
-  const live = { authorization: `Bearer ${(await second.json()).token}` };
-  const logout = await post("/v1/auth/logout", {}, live);
-  assert.equal(logout.status, 200, `الخروج لازم يعدي: ${logout.status}`);
-});
-
 test("C-01: سحب employees.view من شخص يمنع قراءة ملف موظف", async () => {
   const headers = await ops();
   const target = await makePerson(null);
@@ -284,53 +236,6 @@ test("H-05: تعديل تاريخ التعيين بعد قفل شهر مرتب �
 
   // إرجاع الشهر مفتوح عشان الاختبارات التانية متتأثرش بالقفل (حذف صف الشهر = مفتوح).
   sql("DELETE FROM payroll_months WHERE month = '2026-11'");
-});
-
-test("C-02: كل المسارات المحمية مقفولة بالكلمة المؤقتة — بما فيها require_ops وpush-tokens", async () => {
-  const headers = await ops();
-  const n = tail();
-  const employee = await (await post("/v1/employees", {
-    name_ar: `موظف تغطية ${n}`,
-    mobile: mobileOf(),
-    national_id: nationalOf(),
-    job_id: "job-gs",
-    shift_id: SHIFT,
-    hired_at: "2026-12-01",
-  }, headers)).json();
-  const accountMobile = mobileOf();
-  const created = await post("/v1/users", {
-    mobile: accountMobile, role_code: "employee", password: PASSWORD, employee_id: employee.id,
-  }, headers);
-  assert.equal(created.status, 201, `إنشاء الحساب فشل: ${created.status}`);
-
-  const login = await post("/v1/auth/login", {
-    mobile: accountMobile, password: PASSWORD, device_fingerprint: `device-temp-full-${n}`,
-  });
-  assert.equal(login.status, 200, `الدخول فشل: ${login.status}`);
-  const temp = { authorization: `Bearer ${(await login.json()).token}` };
-
-  // كل مسار محمي بالتوكن المؤقت ⇒ ٤٠٣.
-  const guarded = [
-    ["GET", "/v1/me/permissions"],
-    ["GET", "/v1/me/notifications"],
-    ["GET", "/v1/me/notifications/summary"],
-    ["POST", `/v1/me/notifications/${"0".repeat(8)}/read`],
-    ["POST", "/v1/me/push-tokens"],
-    ["DELETE", "/v1/me/push-tokens"],
-    ["POST", "/v1/auth/devices"],
-    ["POST", `/v1/devices/${"0".repeat(8)}/approve`],
-    ["POST", `/v1/devices/${"0".repeat(8)}/block`],
-    ["POST", `/v1/users/${"0".repeat(8)}/reset-password`],
-  ];
-  for (const [method, path] of guarded) {
-    const body = method === "GET" ? undefined : { fingerprint: `device-guard-${n}`, name: "x" };
-    const res = await call(method, path, body, temp);
-    assert.equal(res.status, 403, `${method} ${path} بكلمة سر مؤقتة لازم ٤٠٣: ${res.status}`);
-  }
-
-  // الخروج بالتوكن المؤقت نفسه شغال (استثناء مقصود).
-  const logout = await post("/v1/auth/logout", {}, temp);
-  assert.equal(logout.status, 200, `الخروج بالتوكن المؤقت لازم ٢٠٠: ${logout.status}`);
 });
 
 test("H-02: قوائم التطبيقات والجزاءات بتتحكم بمفتاح العرض", async () => {
@@ -487,4 +392,93 @@ test("H-04: ملف استيراد مختلط (صف سليم + صف بمشرف ت
 
   const revoked = await put("/v1/roles/gs/permissions", { revoke: ["employees.create"] }, headers);
   assert.equal(revoked.status, 200, `سحب employees.create فشل: ${revoked.status}`);
+});
+const GUARDED = [
+  ["GET", "/v1/me/permissions"],
+  ["GET", "/v1/me/notifications"],
+  ["GET", "/v1/me/notifications/summary"],
+  ["POST", `/v1/me/notifications/${"0".repeat(8)}/read`],
+  ["POST", "/v1/me/push-tokens"],
+  ["DELETE", "/v1/me/push-tokens"],
+  ["POST", "/v1/auth/devices"],
+  ["POST", `/v1/devices/${"0".repeat(8)}/approve`],
+  ["POST", `/v1/devices/${"0".repeat(8)}/block`],
+  ["POST", `/v1/users/${"0".repeat(8)}/reset-password`],
+];
+
+/** حساب بكلمة سر مؤقتة بدور معيّن، بيرجّع توكن الدخول الأول (قبل تغيير الكلمة). */
+async function tempAccount(roleCode) {
+  const headers = await ops();
+  const n = tail();
+  const employee = await (await post("/v1/employees", {
+    name_ar: `موظف حارس ${roleCode} ${n}`,
+    mobile: mobileOf(),
+    national_id: nationalOf(),
+    job_id: "job-gs",
+    shift_id: SHIFT,
+    hired_at: "2026-12-01",
+  }, headers)).json();
+  const mobile = mobileOf();
+  const created = await post("/v1/users", {
+    mobile, role_code: roleCode, password: PASSWORD, employee_id: employee.id,
+  }, headers);
+  assert.equal(created.status, 201, `إنشاء حساب ${roleCode} فشل: ${created.status} ${await created.clone().text()}`);
+  const login = await post("/v1/auth/login", {
+    mobile, password: PASSWORD, device_fingerprint: `device-temp-${roleCode}-${n}`,
+  });
+  assert.equal(login.status, 200, `دخول ${roleCode} فشل: ${login.status}`);
+  const body = await login.json();
+  assert.equal(body.must_change_password, true, `الحساب لازم يبدأ بكلمة سر مؤقتة (${roleCode})`);
+  return { token: body.token, mobile, headers: { authorization: `Bearer ${body.token}` } };
+}
+
+test("C-02 (أ): الموظف على كلمة سر مؤقتة بيدخل ويشتغل عادي — الحارس على الإدارة بس", async () => {
+  const account = await tempAccount("employee");
+  // الموظف: كل مساراته شغالة (٢٠٠) رغم الكلمة المؤقتة.
+  const permissions = await get("/v1/me/permissions", account.headers);
+  assert.equal(permissions.status, 200, `me/permissions للموظف لازم ٢٠٠: ${permissions.status}`);
+  const notifications = await get("/v1/me/notifications", account.headers);
+  assert.equal(notifications.status, 200, `إشعارات الموظف لازم ٢٠٠: ${notifications.status}`);
+  const summary = await get("/v1/me/notifications/summary", account.headers);
+  assert.equal(summary.status, 200, `ملخص الإشعارات لازم ٢٠٠: ${summary.status}`);
+
+  // والبصمة: يومه بيتقرا عادي.
+  const day = await get(`/v1/attendance/day?employee_id=${"x"}&date=${today()}`, account.headers);
+  assert.ok([200, 404, 422].includes(day.status), `مسار الحضور مفتوح للموظف: ${day.status}`);
+
+  // الخروج شغال.
+  const logout = await post("/v1/auth/logout", {}, account.headers);
+  assert.equal(logout.status, 200, `الخروج لازم ٢٠٠: ${logout.status}`);
+});
+
+test("C-02 (أ): حسابات الإدارة (ops وdeputy) على كلمة سر مؤقتة مقفولة عن المسارات المحمية", async () => {
+  for (const role of ["ops", "deputy"]) {
+    const account = await tempAccount(role);
+    for (const [method, path] of GUARDED) {
+      const body = method === "GET" ? undefined : { fingerprint: `device-guard-${role}`, name: "x" };
+      const res = await call(method, path, body, account.headers);
+      assert.equal(res.status, 403, `${role}: ${method} ${path} لازم ٤٠٣: ${res.status}`);
+    }
+    const logout = await post("/v1/auth/logout", {}, account.headers);
+    assert.equal(logout.status, 200, `${role}: الخروج لازم ٢٠٠: ${logout.status}`);
+  }
+});
+
+test("C-02 (أ): بعد تغيير كلمة السر حساب ops بيرجع يشتغل", async () => {
+  const account = await tempAccount("ops");
+  const blocked = await get("/v1/me/permissions", account.headers);
+  assert.equal(blocked.status, 403, `قبل التغيير لازم ٤٠٣: ${blocked.status}`);
+
+  const fresh = `Admin-Fixed-Password-${tail()}!`;
+  const changed = await post("/v1/auth/password",
+    { current_password: PASSWORD, new_password: fresh }, account.headers);
+  assert.equal(changed.status, 200, `تغيير كلمة السر لازم ٢٠٠: ${changed.status} ${await changed.clone().text()}`);
+
+  const login = await post("/v1/auth/login", {
+    mobile: account.mobile, password: fresh, device_fingerprint: "device-admin-fixed-000001",
+  });
+  assert.equal(login.status, 200, `إعادة الدخول فشلت: ${login.status}`);
+  const live = { authorization: `Bearer ${(await login.json()).token}` };
+  const allowed = await get("/v1/me/permissions", live);
+  assert.equal(allowed.status, 200, `بعد تغيير الكلمة لازم ٢٠٠: ${allowed.status}`);
 });

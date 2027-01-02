@@ -1128,12 +1128,18 @@ pub async fn current_user_session(env: &Env, token: &str) -> Result<Option<UserR
     Ok(row)
 }
 
-/// نفس `current_user_session` + حارس كلمة السر المؤقتة: حساب لسه بكلمة سر مؤقتة
-/// مسموح له بس يغيّرها أو يخرج (C-02 من المراجعة الشاملة).
+/// نفس `current_user_session` + حارس كلمة السر المؤقتة **لحسابات الإدارة بس** (C-02).
+///
+/// قرار صاحب النظام (٢ يناير ٢٠٢٧، الخيار أ): الحارس على `ops` و`deputy` — دول اللي
+/// بيوصلوا المسارات الإدارية الحساسة (اعتماد أجهزة، إعادة تعيين كلمات سر، إدارة مستخدمين).
+/// الموظف والمشرف العام على كلمة سر مؤقتة بيعدّوا عادي: التطبيق بيدخل ويبصم من غير شاشة
+/// تغيير كلمة سر (اتشالت في 216)، وقفلهم كان هيقفلهم عن الشغل كله.
 pub async fn current_user(env: &Env, token: &str) -> Result<Option<UserRow>, ApiError> {
     let user = current_user_session(env, token).await?;
     if let Some(user) = user.as_ref() {
-        require_password_changed(user)?;
+        if matches!(user.role_code.as_str(), "ops" | "deputy") {
+            require_password_changed(user)?;
+        }
     }
     Ok(user)
 }
@@ -1313,8 +1319,8 @@ struct PermissionBody {
 /// مصادقة بس (بدون فحص صلاحية): بترجّع صاحب التوكن لو الجلسة سارية.
 pub(crate) async fn authenticate(req: &Request, env: &Env) -> Result<UserRow, ApiError> {
     let token = bearer(req).ok_or(ApiError::Unauthorized)?;
+    // الحارس (كلمة السر المؤقتة) جوه `current_user` ومقصور على ops/deputy.
     let user = current_user(env, &token).await?.ok_or(ApiError::Unauthorized)?;
-    require_password_changed(&user)?;
     Ok(user)
 }
 
@@ -1334,7 +1340,6 @@ pub(crate) async fn permissions_of(env: &Env, user_id: &str) -> Result<Vec<Strin
 pub(crate) async fn require(req: &Request, env: &Env, permission: &str) -> Result<UserRow, ApiError> {
     let token = bearer(req).ok_or(ApiError::Unauthorized)?;
     let user = current_user(env, &token).await?.ok_or(ApiError::Unauthorized)?;
-    require_password_changed(&user)?;
     let permissions = permissions_for(env, &user.id).await?;
     if !permissions.iter().any(|key| key == permission) {
         return Err(ApiError::Forbidden("missing permission"));

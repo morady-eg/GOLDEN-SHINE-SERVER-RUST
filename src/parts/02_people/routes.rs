@@ -60,10 +60,25 @@ struct CodeRow {
 /// `POST /v1/employees` — إنشاء موظف بكود مولَّد على السيرفر.
 pub async fn create_employee(mut req: Request, env: &Env, cfg: &Config) -> Result<Response, ApiError> {
     let actor = require(&req, env, "employees.create").await?;
-    let body: CreateBody = req
+    let mut body: CreateBody = req
         .json()
         .await
         .map_err(|_| ApiError::Validation("بيانات الموظف غير صحيحة"))?;
+
+    // H-04 (المراجعة الشاملة): المشرف العام بينشئ موظف تحت إشرافه **هو** بس،
+    // حتى لو المفتاح اتمنح له فرديًا. ops/deputy ما اتغيروش.
+    if actor.role_code == "gs" {
+        let own = actor
+            .employee_id
+            .clone()
+            .ok_or(ApiError::Forbidden("حساب المشرف مش مربوط بملف موظف"))?;
+        if let Some(sent) = body.supervisor_id.as_deref().filter(|value| !value.is_empty()) {
+            if sent != own {
+                return Err(ApiError::Forbidden("المشرف العام بينشئ موظف تحت إشرافه هو بس"));
+            }
+        }
+        body.supervisor_id = Some(own);
+    }
 
     // ١) الكود من العميل مرفوض — حتى لو NULL صريح.
     if body.code.is_some() {
@@ -378,6 +393,12 @@ pub async fn get_employee(req: &Request, env: &Env, id: &str) -> Result<Response
     } else {
         true
     };
+    // C-01 (المراجعة الشاملة): مفتاح `employees.view` لازم يتحكم في العرض فعلاً،
+    // وإلا سحب الصلاحية من شخص بعينه مايبقاش له أثر. صاحب الملف نفسه مش محتاج
+    // المفتاح (دور الموظف مش حامله)، وده بيخليه يقرا ملفه زي ما هو.
+    if !is_self && !permissions.iter().any(|key| key == "employees.view") {
+        return Err(ApiError::Forbidden("مش معاك صلاحية عرض ملفات الموظفين"));
+    }
     let can_view = is_full || is_self || (actor.role_code == "gs" && supervises && supervisor_eligible);
     if !can_view {
         return Err(ApiError::Forbidden("مش مسموح تشوف ملف الموظف ده"));
@@ -524,6 +545,44 @@ pub async fn patch_employee(mut req: Request, env: &Env, id: &str) -> Result<Res
     .await
     .map_err(|_| ApiError::Internal("failed to read employee"))?
     .ok_or(ApiError::NotFound)?;
+
+    // H-04: المشرف العام يعدّل موظفينه بس، وممنوع يغيّر مشرف الموظف أو ينقله لمشرف تاني.
+    if actor.role_code == "gs" {
+        let own = actor
+            .employee_id
+            .clone()
+            .ok_or(ApiError::Forbidden("حساب المشرف مش مربوط بملف موظف"))?;
+        if current.supervisor_id.as_deref() != Some(own.as_str()) {
+            return Err(ApiError::Forbidden("الموظف ده مش تحت إشرافك"));
+        }
+        if body.supervisor_id.is_some() {
+            return Err(ApiError::Forbidden("المشرف العام مايغيّرش مشرف الموظف"));
+        }
+    }
+
+    // H-05: تعديل تاريخي في ملف الموظف (تعيين/حالة) بعد قفل أي شهر ممنوع — التريجرز
+    // في 0075 بتحرس جداول الحركات والحضور والراحة، والموظف نفسه مش من الجداول دي.
+    if body.hired_at.is_some() {
+        #[derive(Deserialize)]
+        struct ClosedRow {
+            c: i64,
+        }
+        let closed = bound(
+            &db,
+            "SELECT count(*) AS c FROM payroll_months WHERE status <> 'open'",
+            &[],
+        )?
+        .first::<ClosedRow>(None)
+        .await
+        .map_err(|_| ApiError::Internal("failed to read payroll months"))?
+        .map(|row| row.c)
+        .unwrap_or(0);
+        if closed > 0 {
+            return Err(ApiError::Conflict(
+                "فيه شهر مرتب مقفول — افتحه قبل تعديل تاريخ التعيين",
+            ));
+        }
+    }
 
     // بند ٤-١ (تكملة): تعديل موقع الموظف أو ورديته فعل حساس — بيروح لطلب موافقة
     // مدير التشغيل إلا لو اللي بيعمل التعديل معاه مفتاح التجاوز بتاع النوع ده.

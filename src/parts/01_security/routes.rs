@@ -1094,8 +1094,10 @@ struct CountRow {
     c: i64,
 }
 
-/// بيدوّر على الجلسة من التوكن، ويرجّع المستخدم لو الجلسة سارية.
-pub async fn current_user(env: &Env, token: &str) -> Result<Option<UserRow>, ApiError> {
+/// بيدوّر على الجلسة من التوكن، ويرجّع المستخدم لو الجلسة سارية — **من غير** فحص
+/// `must_change`. مقصورة على المسارين المسموحين لصاحب كلمة السر المؤقتة:
+/// تغيير كلمة السر والخروج. أي مسار تاني لازم يستخدم [`current_user`].
+pub async fn current_user_session(env: &Env, token: &str) -> Result<Option<UserRow>, ApiError> {
     let db = env
         .d1("DB")
         .map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
@@ -1126,6 +1128,16 @@ pub async fn current_user(env: &Env, token: &str) -> Result<Option<UserRow>, Api
     Ok(row)
 }
 
+/// نفس `current_user_session` + حارس كلمة السر المؤقتة: حساب لسه بكلمة سر مؤقتة
+/// مسموح له بس يغيّرها أو يخرج (C-02 من المراجعة الشاملة).
+pub async fn current_user(env: &Env, token: &str) -> Result<Option<UserRow>, ApiError> {
+    let user = current_user_session(env, token).await?;
+    if let Some(user) = user.as_ref() {
+        require_password_changed(user)?;
+    }
+    Ok(user)
+}
+
 /// `POST /v1/auth/logout`
 pub async fn logout(req: &Request, env: &Env, cfg: &Config) -> Result<Response, ApiError> {
     let token = bearer(req).ok_or(ApiError::Unauthorized)?;
@@ -1133,7 +1145,7 @@ pub async fn logout(req: &Request, env: &Env, cfg: &Config) -> Result<Response, 
         .d1("DB")
         .map_err(|_| ApiError::Internal("D1 binding DB is missing"))?;
     // توكن مش موجود أو ملغي = 401، مش نجاح كاذب.
-    let actor = current_user(env, &token).await?.ok_or(ApiError::Unauthorized)?;
+    let actor = current_user_session(env, &token).await?.ok_or(ApiError::Unauthorized)?;
     if fault(req, cfg, "audit")? {
         return Err(ApiError::Internal("audit write failed"));
     }
@@ -1209,7 +1221,7 @@ struct PermissionView {
 /// `POST /v1/auth/password` — تغيير كلمة المرور، وبيقطع كل الجلسات.
 pub async fn change_password(mut req: Request, env: &Env, cfg: &Config) -> Result<Response, ApiError> {
     let token = bearer(&req).ok_or(ApiError::Unauthorized)?;
-    let user = current_user(env, &token).await?.ok_or(ApiError::Unauthorized)?;
+    let user = current_user_session(env, &token).await?.ok_or(ApiError::Unauthorized)?;
     let body: ChangePasswordBody = req
         .json()
         .await

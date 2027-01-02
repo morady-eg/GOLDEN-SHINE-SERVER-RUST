@@ -613,7 +613,9 @@ pub async fn list(req: &Request, env: &Env) -> Result<Response, ApiError> {
         "SELECT {LIST_COLUMNS} FROM penalties p JOIN employees m ON m.id = p.employee_id WHERE 1 = 1"
     );
     let mut values: Vec<wasm_bindgen::JsValue> = Vec::new();
-    let see_all = permissions.iter().any(|key| key == "penalties.cancel");
+    // H-02: رؤية الكل بمفتاح العرض + نطاق مدير التشغيل/النائب — مش بمفتاح الإلغاء.
+    let see_all = permissions.iter().any(|key| key == "penalties.view")
+        && matches!(actor.role_code.as_str(), "ops" | "deputy");
     if !see_all {
         if actor.role_code == "gs" {
             sql.push_str(" AND m.supervisor_id = ?1");

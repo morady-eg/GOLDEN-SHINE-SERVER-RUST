@@ -586,7 +586,9 @@ pub async fn list(req: &Request, env: &Env) -> Result<Response, ApiError> {
     let status = pairs.get("status").cloned().unwrap_or_default();
     let month = pairs.get("month").cloned().unwrap_or_default();
 
-    let see_all = permissions.iter().any(|key| key == "extra_shifts.approve.final");
+    // H-02: رؤية الكل بمفتاح العرض + نطاق مدير التشغيل/النائب — مش بمفتاح الاعتماد.
+    let see_all = permissions.iter().any(|key| key == "extra_shifts.view")
+        && matches!(actor.role_code.as_str(), "ops" | "deputy");
     let mut sql = format!(
         "SELECT {LIST_COLUMNS} FROM extra_shifts x JOIN employees m ON m.id = x.employee_id WHERE 1 = 1"
     );

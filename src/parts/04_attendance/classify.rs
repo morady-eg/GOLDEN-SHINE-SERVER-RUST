@@ -1311,7 +1311,9 @@ fn query_param(req: &Request, name: &str) -> String {
 
 /// `GET /v1/attendance/day?employee_id=&date=`
 pub async fn get_day(req: &Request, env: &Env) -> Result<Response, ApiError> {
-    let actor = require(req, env, "attendance.view.all").await?;
+    // H-01: النطاق بيتحدد في `can_view` (ops / المشرف / صاحب البصمة بمفتاح
+    // `attendance.view.own`)، فالمصادقة بس هنا — مش `attendance.view.all`.
+    let actor = crate::parts::security::routes::authenticate(req, env).await?;
     let db = db(env)?;
     let employee_id = query_param(req, "employee_id");
     let date = query_param(req, "date");
@@ -1331,7 +1333,8 @@ pub async fn get_day(req: &Request, env: &Env) -> Result<Response, ApiError> {
 
 /// `GET /v1/attendance/calendar?employee_id=&month=YYYY-MM`
 pub async fn get_calendar(req: &Request, env: &Env) -> Result<Response, ApiError> {
-    let actor = require(req, env, "attendance.view.all").await?;
+    // H-01: نفس قاعدة `get_day` — النطاق في `can_view`.
+    let actor = crate::parts::security::routes::authenticate(req, env).await?;
     let db = db(env)?;
     let employee_id = query_param(req, "employee_id");
     let month = query_param(req, "month");

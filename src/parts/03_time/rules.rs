@@ -306,14 +306,17 @@ pub fn late_amount(rules: &Rules, minutes: i64) -> i64 {
 }
 
 /// بند ٩ (قرار محمد ٣١ ديسمبر ٢٠٢٦): خصم الدقيقة من **يومية الموظف**:
-/// (الأساسي ÷ ٣٠) ÷ دقايق ورديته. الشرائح لو متسجّلة بتفضل زي ما هي.
-/// مفيش أي رقم مكتوب هنا: الـ٣٠ قاعدة الشهر، ودقايق الوردية بتيجي من جدول الورديات،
+/// (الأساسي ÷ ٣٠) ÷ ٤٨٠. الشرائح لو متسجّلة بتفضل زي ما هي.
+/// الـ٤٨٠ هي يوم العمل المعتمد (٨ ساعات) — **مش** دقايق وردية الموظف: وردية ٢٤٠ أو
+/// ٧٢٠ كانت بتغيّر قيمة الدقيقة، وده اللي اتصلح في H-06 من المراجعة الشاملة.
 /// والسماح بيتطبق قبل النداء (`rules.grace_minutes`)، ولو اتجاوزه بيتحسب كل الدقايق.
+pub const MINUTES_PER_WORK_DAY: i64 = 480;
+
 pub fn late_amount_from_daily(
     rules: &Rules,
     minutes: i64,
     basic_piasters: i64,
-    shift_minutes: i64,
+    _shift_minutes: i64,
 ) -> i64 {
     if minutes <= 0 || rules.late_deduction_enabled == 0 {
         return 0;
@@ -321,10 +324,10 @@ pub fn late_amount_from_daily(
     if let Some(amount) = tier_amount(rules, minutes) {
         return amount;
     }
-    if basic_piasters <= 0 || shift_minutes <= 0 {
+    if basic_piasters <= 0 {
         return 0;
     }
-    let denom = 30 * shift_minutes;
+    let denom = 30 * MINUTES_PER_WORK_DAY;
     // تقريب مرة واحدة (half up) زي باقي المرتب.
     (minutes * basic_piasters * 2 + denom) / (2 * denom)
 }

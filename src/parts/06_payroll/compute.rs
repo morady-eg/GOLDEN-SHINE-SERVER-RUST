@@ -637,9 +637,11 @@ const PAYSLIPS_INSERT: &str = concat!(
                                                           AND json_extract(j.value, '$[2]'))) AS attended,
               -- أيام الراحة **المسجلة فعلاً** (معتمدة أو اتحضرت) اللي عدّت، + رصيد البديل
               -- المتاح في الشهر. الأيام الفاضية لوحدها مش راحة: الغياب يفضل غير مدفوع.
+              -- H-03: يوم الراحة اللي اتحضر خلاص بيتحسب في `attended` فوق، فمايتحسبش
+              -- راحة كمان — غير كده اليوم الواحد يتدفع مرتين (حضور + راحة + بديل).
               (SELECT count(*) FROM rest_days r
                 WHERE r.employee_id = b.employee_id
-                  AND r.status IN ('approved','attended')
+                  AND r.status = 'approved' 
                   AND r.work_date BETWEEN b.r_start AND b.r_end
                   AND r.work_date <= ?5
                   AND NOT EXISTS (SELECT 1 FROM json_each(?4) j
@@ -672,9 +674,13 @@ const PAYSLIPS_INSERT: &str = concat!(
          FROM counted c
      ), days AS (
        SELECT c.*,
-              MAX(0, MIN(c.rest_cap, c.recorded_rest)) AS recorded_used,
-              MAX(0, MIN(c.rest_cap - MAX(0, MIN(c.rest_cap, c.recorded_rest)), c.substitute_rest))
-                AS substitute_used
+              -- H-07: إعداد `leave.paid` لازم يتحكم في الدفع فعلاً. لو صفر، أيام الراحة
+              -- (المسجلة والبديل) مش مدفوعة، والقيمة بتتنقل لباقي الحساب من هنا.
+              CASE WHEN CAST((SELECT value FROM settings WHERE key = 'leave.paid') AS INTEGER) = 1
+                   THEN MAX(0, MIN(c.rest_cap, c.recorded_rest)) ELSE 0 END AS recorded_used,
+              CASE WHEN CAST((SELECT value FROM settings WHERE key = 'leave.paid') AS INTEGER) = 1
+                   THEN MAX(0, MIN(c.rest_cap - MAX(0, MIN(c.rest_cap, c.recorded_rest)), c.substitute_rest))
+                   ELSE 0 END AS substitute_used
          FROM capped c
      ), paid AS (
        SELECT d.*,

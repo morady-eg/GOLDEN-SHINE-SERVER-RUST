@@ -743,6 +743,7 @@ elif [ "$local_head" != "$remote_head" ]; then
   exit 1
 fi
 
+say "الملخص النهائي"
 # استرجاع عدادات الشرائح لما التشغيل متقطّع (GS_RUN_STATE): الأرقام دي هي نفس عدادات
 # السكربت، اللي اتجمعت من الشرائح — مفيش رقم مكتوب بالنص.
 if [ -n "${GS_RUN_STATE:-}" ] && [ -f "$GS_RUN_STATE.counts" ]; then
@@ -754,10 +755,11 @@ if [ -n "${GS_RUN_STATE:-}" ] && [ -f "$GS_RUN_STATE.counts" ]; then
   COUNT=$(awk -F'|' '$2 != "" {print $2; exit}' "$GS_RUN_STATE.vars" 2>/dev/null)
   local_head=$(awk -F'|' '$3 != "" {print $3; exit}' "$GS_RUN_STATE.vars" 2>/dev/null)
   remote_head=$(awk -F'|' '$4 != "" {print $4; exit}' "$GS_RUN_STATE.vars" 2>/dev/null)
+  local_head=${local_head:-$(git rev-parse HEAD)}
+  remote_head=${remote_head:-غير متاح}
   note "استرجاع عدادات الشرائح: نجح=$PASS فشل=$FAIL"
 fi
 
-say "الملخص النهائي"
 note "نجح: $PASS"
 note "فشل: $FAIL"
 [ -n "$FAILED_NAMES" ] && note "الفاشلون:$FAILED_NAMES"

@@ -98,10 +98,18 @@
 `attendance.review_when_site_has_no_shifts`، `attendance.reject_outside_company`،
 `attendance.reject_out_of_site`، ونافذة الوردية والسماحية من `attendance_rules`.
 
-## حارس كلمة السر المؤقتة (C-02، ٢ يناير ٢٠٢٧)
+## حارس كلمة السر المؤقتة (C-02، ٢ يناير ٢٠٢٧ — الخيار أ)
 
-أي حساب لسه على كلمة السر المؤقتة (`must_change = 1`) مسموح له **بس**:
-`POST /v1/auth/password` و`POST /v1/auth/logout`. كل مسار تاني — بما فيه `/v1/me/permissions`،
-`/v1/me/notifications` وملخصها وتعليم المقروء، `push-tokens`، `auth/devices`،
-`devices/:id/block`، `devices/:id/approve`، و`users/:id/reset-password` — بيرجع **٤٠٣**.
+الحارس بيتطبق على **حسابات الإدارة بس**: `ops` و`deputy`. أي حساب إداري لسه على كلمة السر
+المؤقتة (`must_change = 1`) مسموح له **بس** بـ`POST /v1/auth/password` و`POST /v1/auth/logout`؛
+كل مسار تاني — بما فيه `/v1/me/permissions`، `/v1/me/notifications` وملخصها وتعليم المقروء،
+`push-tokens`، `auth/devices`، `devices/:id/block`، `devices/:id/approve`،
+و`users/:id/reset-password` — بيرجع **٤٠٣**.
+
+**الموظف والمشرف العام** على كلمة سر مؤقتة بيعدّوا عادي: بيدخلوا ويبصموا ويشتغلوا من غير
+شاشة تغيير كلمة سر (شاشة التغيير اتشالت من التطبيق في 216)، وقفلهم كان هيقفلهم عن الشغل كله.
+
 الحارس واحد في `current_user`، والاستثناءان بيستخدموا `current_user_session`.
+
+**`must_change` عند إنشاء الحساب:** الحقل اختياري في `POST /v1/users` — اللي عنده صلاحية
+إنشاء حساب (مدير التشغيل) يقدر يحدده. ده قرار مدير التشغيل ومفيش منع في الكود.

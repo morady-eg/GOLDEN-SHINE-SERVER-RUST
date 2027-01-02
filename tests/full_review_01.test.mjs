@@ -282,9 +282,8 @@ test("H-05: تعديل تاريخ التعيين بعد قفل شهر مرتب �
   const allowed = await patch(`/v1/employees/${worker.employee.id}`, { weekly_off_day: 5 }, headers);
   assert.equal(allowed.status, 200, `تعديل عادي لازم يعدي: ${allowed.status} ${await allowed.clone().text()}`);
 
-  // إرجاع الشهر مفتوح عشان الاختبارات التانية متتأثرش بالقفل.
-  const reopened = await post("/v1/payroll/months/2026-11/reopen", { note: "فتح بعد اختبار H-05" }, headers);
-  assert.ok([200, 409].includes(reopened.status), `إعادة فتح الشهر فشلت: ${reopened.status}`);
+  // إرجاع الشهر مفتوح عشان الاختبارات التانية متتأثرش بالقفل (حذف صف الشهر = مفتوح).
+  sql("DELETE FROM payroll_months WHERE month = '2026-11'");
 });
 
 test("C-02: كل المسارات المحمية مقفولة بالكلمة المؤقتة — بما فيها require_ops وpush-tokens", async () => {
@@ -342,6 +341,10 @@ test("H-02: قوائم التطبيقات والجزاءات بتتحكم بمف
   const extraShift = await post("/v1/extra-shifts",
     { employee_id: worker.employee.id, site_id: site.id, work_date: today() }, headers);
   assert.ok([201, 200].includes(extraShift.status), `تطبيق وردية فشل: ${extraShift.status} ${await extraShift.clone().text()}`);
+
+  const salary = await post(`/v1/employees/${worker.employee.id}/salary`,
+    { basic_piasters: 300000, extra_shift_price_piasters: 15000 }, headers);
+  assert.equal(salary.status, 201, `تسجيل المرتب فشل: ${salary.status} ${await salary.clone().text()}`);
 
   const catalog = await (await post("/v1/penalty-catalog",
     { name_ar: `بند قائمة ${tail()}`, days: 1 }, headers)).json();

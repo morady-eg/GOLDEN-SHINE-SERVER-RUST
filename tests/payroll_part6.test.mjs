@@ -970,8 +970,9 @@ test("H-06: خصم الدقيقة ÷ ٤٨٠ من الحساب لحد كشف ال
   await post(`/v1/employees/${worker.id}/salary`,
     { basic_piasters: 300000, extra_shift_price_piasters: 15000 }, headers);
   sql(`UPDATE employee_salaries SET effective_from = '${MONTH}-01' WHERE employee_id = '${worker.id}'`);
-  sql("UPDATE settings SET value = '1' WHERE key = 'late_deduction_enabled'");
-  sql("UPDATE settings SET value = '0' WHERE key = 'late_deduction_tiers_json' AND 0 = 1");
+  // القواعد العامة في `attendance_rules` (مش جدول الإعدادات)، والشرائح بتتشال عشان
+  // الحساب يمشي على اليومية.
+  sql("UPDATE attendance_rules SET late_deduction_enabled = 1, late_deduction_tiers_json = NULL WHERE id = 'global'");
 
   // بصمة معلّقة: ١٦ دقيقة تأخير على وردية ٢٤٠ دقيقة، من غير لقطة قواعد
   // (الاعتماد هو اللي بيعيد حساب الخصم).

@@ -643,6 +643,7 @@ run_suite "المراقبة وسجل الأخطاء (الجزء ١٠)" tests/mon
   run_suite "عدّاد الكتابة مع النسخ (بند ٦٦)" tests/backup_counter_coverage.test.mjs || true
 run_suite "مراجعة P1 — الدفعة الأولى" tests/review_p1_part11.test.mjs || true
 run_suite "المراجعة الشاملة ١" tests/full_review_01.test.mjs || true
+run_suite "مسارات حسابي" tests/me_routes.test.mjs || true
 kill_all; wait_gone || true
 
 say "٤ي) pepper: من غير مفتاح أو بمفتاح فاضي = مفيش تأسيس ولا دخول"

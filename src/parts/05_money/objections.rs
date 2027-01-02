@@ -408,6 +408,32 @@ pub async fn decide(mut req: Request, env: &Env, id: &str) -> Result<Response, A
     )
 }
 
+/// `GET /v1/me/objections` — اعتراضاتي أنا بس، من غير أي شرط مفتاح عرض.
+/// الموظف مفتاحه `objections.view` موجود أصلاً، بس المسار ده لصاحبه تحديدًا
+/// فمايحتاجش مفتاح: هو بيشوف حاجة واحدة بس — اعتراضاته.
+pub async fn list_own(req: &Request, env: &Env) -> Result<Response, ApiError> {
+    let actor = authenticate(req, env).await?;
+    let employee_id = actor
+        .employee_id
+        .clone()
+        .ok_or(ApiError::Forbidden("الحساب ده مش مربوط بملف موظف"))?;
+    let db = db(env)?;
+    let rows = bound(
+        &db,
+        &format!(
+            "SELECT {LIST_COLUMNS} FROM objections o JOIN employees m ON m.id = o.employee_id
+              WHERE o.employee_id = ?1 ORDER BY o.created_at DESC LIMIT 200"
+        ),
+        &[text(&employee_id)],
+    )?
+    .all()
+    .await
+    .map_err(|_| ApiError::Internal("failed to read objections"))?
+    .results::<ObjectionRow>()
+    .map_err(|_| ApiError::Internal("failed to read objections"))?;
+    http::json(&serde_json::json!({ "objections": rows }), 200)
+}
+
 /// `GET /v1/objections` — الموظف اعتراضاته، والمشرف اعتراضات موظفينه، وops الكل.
 pub async fn list(req: &Request, env: &Env) -> Result<Response, ApiError> {
     let actor = authenticate(req, env).await?;

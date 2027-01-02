@@ -5,5 +5,6 @@
 pub mod field_crypto;
 pub mod mobile;
 pub mod hash;
+pub mod me;
 pub mod routes;
 pub mod session;

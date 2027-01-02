@@ -429,7 +429,7 @@ struct ChangePasswordBody {
 #[derive(Deserialize)]
 pub(crate) struct UserRow {
     pub(crate) id: String,
-    mobile_enc: String,
+    pub(crate) mobile_enc: String,
     pub(crate) role_code: String,
     pub(crate) employee_id: Option<String>,
     pub(crate) must_change: i64,

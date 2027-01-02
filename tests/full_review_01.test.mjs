@@ -413,3 +413,77 @@ test("H-04: المشرف العام مايغيّرش حالة موظف بره إ
   const revoked = await put("/v1/roles/gs/permissions", { revoke: ["employees.edit", "employees.create"] }, headers);
   assert.equal(revoked.status, 200, `سحب مفاتيح المشرف فشل: ${revoked.status}`);
 });
+
+test("H-05: تغيير حالة موظف لـleft بعد قفل شهر ⇒ ٤٠٩ ومفيش أي أثر", async () => {
+  const headers = await ops();
+  const worker = await makePerson(null);
+  const id = worker.employee.id;
+
+  const count = (sqlText) => Number(JSON.parse(sql(sqlText))[0].results[0].c);
+  const before = {
+    employees: count("SELECT count(*) AS c FROM employees"),
+    history: count(`SELECT count(*) AS c FROM employee_status_history WHERE employee_id = '${id}'`),
+    audit: count(`SELECT count(*) AS c FROM audit_log WHERE entity_id = '${id}' AND action LIKE 'employee.status%'`),
+  };
+
+  const close = await post("/v1/payroll/months/2026-11/close", { note: "قفل اختبار H-05 الحقيقي" }, headers);
+  assert.equal(close.status, 200, `قفل الشهر فشل: ${close.status} ${await close.clone().text()}`);
+
+  const blocked = await post(`/v1/employees/${id}/status`,
+    { status: "left", reason: "اختبار الحارس", op_id: `op-h05-${tail()}` }, headers);
+  assert.equal(blocked.status, 409, `تغيير الحالة في شهر مقفول لازم ٤٠٩: ${blocked.status} ${await blocked.clone().text()}`);
+
+  // مفيش أي أثر: نفس الحالة، نفس left_at، نفس سجل الحالة، ومفيش سطر تدقيق.
+  const row = JSON.parse(sql(
+    `SELECT status, left_at FROM employees WHERE id = '${id}'`,
+  ))[0].results[0];
+  assert.equal(row.status, "active", `الحالة ما اتغيرتش: ${JSON.stringify(row)}`);
+  assert.equal(row.left_at ?? null, null, `left_at لسه فاضي: ${JSON.stringify(row)}`);
+
+  const after = {
+    employees: count("SELECT count(*) AS c FROM employees"),
+    history: count(`SELECT count(*) AS c FROM employee_status_history WHERE employee_id = '${id}'`),
+    audit: count(`SELECT count(*) AS c FROM audit_log WHERE entity_id = '${id}' AND action LIKE 'employee.status%'`),
+  };
+  assert.deepEqual(after, before, `مفيش أي صف اتكتب: ${JSON.stringify({ before, after })}`);
+
+  sql("DELETE FROM payroll_months WHERE month = '2026-11'");
+});
+
+test("H-04: ملف استيراد مختلط (صف سليم + صف بمشرف تاني) ⇒ ٤٢٢ ومفيش أي كتابة", async () => {
+  const headers = await ops();
+  const gs = await makePerson("gs");
+  const stranger = await makePerson(null);
+  const granted = await put("/v1/roles/gs/permissions", { grant: ["employees.create"] }, headers);
+  assert.equal(granted.status, 200, `منح employees.create فشل: ${granted.status}`);
+
+  const count = (sqlText) => Number(JSON.parse(sql(sqlText))[0].results[0].c);
+  const snapshot = () => ({
+    employees: count("SELECT count(*) AS c FROM employees"),
+    reservations: count("SELECT count(*) AS c FROM employee_code_reservations"),
+    history: count("SELECT count(*) AS c FROM employee_status_history"),
+    imports: count("SELECT count(*) AS c FROM audit_log WHERE action = 'employee.import'"),
+  });
+  const before = snapshot();
+
+  const n = tail();
+  const good = {
+    name_ar: `مستورد سليم ${n}`, mobile: mobileOf(), national_id: nationalOf(),
+    job: "job-gs", shift: SHIFT, hired_at: "2026-12-01",
+  };
+  const bad = {
+    name_ar: `مستورد بره ${n}`, mobile: mobileOf(), national_id: nationalOf(),
+    job: "job-gs", shift: SHIFT, hired_at: "2026-12-01", supervisor_code: stranger.employee.code,
+  };
+  const mixed = await post("/v1/employees/import", { rows: [good, bad] }, { authorization: `Bearer ${gs.token}` });
+  const mixedBody = await mixed.json();
+  assert.equal(mixed.status, 422, `ملف مختلط لازم ٤٢٢: ${mixed.status} ${JSON.stringify(mixedBody).slice(0, 300)}`);
+  assert.ok((mixedBody.errors ?? []).some((row) => row.field === "supervisor_code"),
+    `الخطأ لازم يقول supervisor_code: ${JSON.stringify(mixedBody).slice(0, 300)}`);
+
+  const after = snapshot();
+  assert.deepEqual(after, before, `صفر كتابة بعد الملف المختلط: ${JSON.stringify({ before, after })}`);
+
+  const revoked = await put("/v1/roles/gs/permissions", { revoke: ["employees.create"] }, headers);
+  assert.equal(revoked.status, 200, `سحب employees.create فشل: ${revoked.status}`);
+});
